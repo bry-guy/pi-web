@@ -1352,7 +1352,6 @@ export class RealSupervisor {
     // Out of the map first: a request during the shutdown loads it afresh instead of using a session being disposed.
     this.live.delete(id);
     this.opened?.delete(id);
-    if (st) await this._disposeLiveState(st, "quit");
   }
 
   async rehome(id, newCwd) {
