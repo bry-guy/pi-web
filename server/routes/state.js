@@ -1,4 +1,4 @@
-import { knownConversations, labelProjects, labelSessions, piSyncState } from "../pi-sync.js";
+import { conversationsSoon, labelProjects, labelSessions, piSyncState } from "../pi-sync.js";
 import { STARTED_AT } from "../version.js";
 import { saveConfig } from "../config.js";
 import { listPiProjects, piProjectsDir, reconcile } from "../pi-projects.js";
@@ -53,7 +53,7 @@ export function register(api, deps) {
     // Each pi project's own folder is listed like a repository, so its sessions need no repository.
     if (!remoteState) for (const group of listPiProjects()) projects.push(await folderState(group, sup));
     // Where each session stands with sync, when this process reads session files and the sync server has answered.
-    const synced = !remoteState && sup.syncCopy ? knownConversations() : null;
+    const synced = !remoteState && sup.syncCopy ? await conversationsSoon() : null;
     if (synced) labelProjects(projects, synced, id => sup.syncCopy(id));
     const { chats, ended: endedChats } = remoteState || await chatsListing(sup);
     // Chats, open or closed, read the same way.
