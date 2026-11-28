@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import agySignIn, { checkSignedIn, signIn, stripAnsi } from "../server/extensions/agy-sign-in.js";
 
-// Like agy: `models` fails until signed in; bare, it draws a login menu, prints a URL, and reads the code.
+// Like agy: `models` fails until signed in; `acp --login` prints a URL (in chunks) and reads the code from stdin.
 const FAKE_AGY = `#!/usr/bin/env node
 const fs = require("node:fs");
 const token = process.env.FAKE_AGY_TOKEN;
@@ -15,15 +15,11 @@ if (process.argv[2] === "models") {
   console.error("Authentication required: run agy and sign in"); process.exit(1);
 }
 if (mode === "app") { process.stdout.write("\\x1b[2JWelcome to Antigravity\\n> "); setInterval(() => {}, 1000); return; }
+if (process.argv.slice(2).join(" ") !== "acp --login") { console.error("needs a terminal"); process.exit(3); }
 const rl = require("node:readline").createInterface({ input: process.stdin });
-process.stdout.write("\\x1b[1mSelect login\\x1b[0m \\x1b[1mmethod\\x1b[0m\\n\\x1b[36m> Google\\x1b[0m\\n  Other\\n");
-let step = 0;
+process.stdout.write("Open https://accounts.goo");
+setTimeout(() => process.stdout.write("gle.com/o/oauth2/auth?client_id=x\\nEnter code: "), 50);
 rl.on("line", line => {
-  if (step++ === 0) {
-    process.stdout.write("Open https://accounts.goo");
-    setTimeout(() => process.stdout.write("gle.com/o/oauth2/auth?client_id=x&cols=" + process.stdout.columns + "\\nEnter code: "), 50);
-    return;
-  }
   if (line.trim() !== "good-code") { console.log("Invalid code"); process.exit(2); }
   fs.writeFileSync(token, "ok");
   console.log("Signed in");
@@ -68,7 +64,7 @@ test("sign-in picks Google, relays the URL and the code, and waits for agy", asy
   const result = await signIn(ui, { bin });
   assert.deepEqual(result, { ok: true, message: "Antigravity is signed in." });
   assert.equal(ui.notes.length, 1);
-  assert.match(ui.notes[0][0], /open https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?client_id=x&cols=4000 and copy/);
+  assert.match(ui.notes[0][0], /open https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?client_id=x and copy/);
   assert.equal(ui.prompts.length, 1);
   assert.equal(ui.prompts[0].timeout, 10 * 60_000);
   assert.equal(await checkSignedIn({ bin }), true);
