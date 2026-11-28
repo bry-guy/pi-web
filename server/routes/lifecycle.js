@@ -16,10 +16,11 @@ export function register(api, deps) {
       const operation = reporter.finish({ httpStatus: 200, message: `${body.kind === "chat" ? "Chat" : "Session"} closed. No Git branch or worktree was changed.` });
       return c.json({ ok: true, ...result, cleanup, operation });
     } catch (e) {
-      const statuses = { session_streaming: 409, main_worktree_external: 409 };
+      const statuses = { session_streaming: 409, session_queued: 409, main_worktree_external: 409 };
       const status = statuses[e.code] || 500;
       const operation = reporter.finish({ status: "error", httpStatus: status, message: e.detail || e.message || e.code || "Session close failed." });
       if (e.code === "session_streaming") return err(c, 409, "session_streaming", { operation });
+      if (e.code === "session_queued") return err(c, 409, "session_queued", { message: "This conversation has queued messages. Send or clear them before closing it.", operation });
       if (e.code === "main_worktree_external") return err(c, 409, e.code, { workspacePath: e.workspacePath, operation });
       throw e;
     }

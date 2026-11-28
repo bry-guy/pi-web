@@ -1,9 +1,8 @@
 // A conversation has no lifecycle: closing one only takes it off the sidebar, and
 // opening it puts it back. Worktrees and branches are never touched by either.
 import path from "node:path";
-import { loadBindings, loadClosed, loadConfig, saveBindings, saveClosed, syncConfig } from "./config.js";
+import { loadBindings, loadClosed, loadConfig, saveBindings, saveClosed } from "./config.js";
 import { sessionWorkspace, sessionsUsingWorkspaceAsync } from "./domain.js";
-import { syncedConversations } from "./pi-sync.js";
 import * as ws from "./workspaces.js";
 
 
@@ -66,6 +65,9 @@ export async function closeSession(sup, hub, sessionId, { report = null } = {}) 
   report?.({ type: "phase", phase: "closed-read", message: "Reading the list of closed conversations." });
   // Read first: a corrupt list fails before anything is stopped.
   loadClosed();
+  // Messages queued behind a turn live only in the loaded session, and a stopped turn does not send them.
+  // Unloading would drop them, so they are sent or cleared first.
+  if (sessionIds.some(id => { const queue = sup.queue?.(id); return queue?.steering?.length || queue?.followUp?.length; })) throw failure("session_queued");
   for (const id of sessionIds) {
     if (sup.isStreaming?.(id)) {
       report?.({ type: "phase", phase: "stop", message: `Stopping the running turn in ${id}.` });
@@ -100,45 +102,28 @@ export async function cleanupCandidate(sup, workspacePath) {
   return { projectId: found.project.id, branch: context.branch, primaryBranch };
 }
 
-// Shares `ids` again with pi-sync's attach, which works in the session's own file: it uploads what this copy
-// added, or takes the server's copy when that is newer (turns only this copy has are kept as a separate
-// conversation). Returns { attached: ids, syncError }.
-export async function attachSynced(sup, ids) {
-  const attached = [];
-  for (const id of ids) {
-    try { await sup.command(id, "/sync attach"); attached.push(id); }
-    catch (error) { return { attached, syncError: `This conversation is not syncing: ${error.message || error}. Run /sync attach in it.` }; }
-  }
-  return { attached };
-}
-
 // Opens a closed conversation: it and its forks go back on the sidebar, and pi-sync catches them up when they
-// load, as it does any conversation. Only a copy that still carries a detach (what closing wrote before) and that
-// the sync server lists is attached first; when that fails nothing opens, since typing into the stale copy would
-// fork the conversation. Returns { restored, attached?, syncError? }.
-export async function restoreSession(sup, hub, sessionId, { listed = syncedConversations } = {}) {
+// load, as it does any conversation. A detached copy is loaded first, which attaches it when the sync server lists
+// the conversation (the supervisor does that for every load); when that fails nothing opens, since typing into the
+// stale copy would fork the conversation. Returns { restored, syncError? }.
+export async function restoreSession(sup, hub, sessionId) {
   if (!loadClosed().has(sessionId)) return { restored: false };
   const ids = [sessionId, ...(await descendantsOf(sup, sessionId))];
-  const detached = syncConfig().serverUrl ? ids.filter(id => sup.syncCopy?.(id)?.detached) : [];
-  let attached;
-  if (detached.length) {
-    let items;
-    try { items = await listed(); }
-    catch (error) { return { restored: false, syncError: `This conversation was detached from sync, and the sync server did not answer (${error.message || error}). Try again.` }; }
-    const sync = await attachSynced(sup, detached.filter(id => items?.has(id)));
-    if (sync.syncError) {
-      // The attach loaded them; let go again, so nothing holds or polls a conversation that stays closed.
-      for (const id of detached) await sup.unload?.(id).catch(() => undefined);
-      return { restored: false, ...sync };
+  const loaded = [];
+  for (const id of ids.filter(id => sup.syncCopy?.(id)?.detached)) {
+    try { await sup.load(id); loaded.push(id); }
+    catch (error) {
+      // Those attached before it are let go again: nothing holds or polls a conversation that stays closed.
+      for (const done of loaded) await sup.unload?.(done).catch(() => undefined);
+      return { restored: false, syncError: error.message || String(error) };
     }
-    attached = sync.attached;
   }
   // Read and written with nothing awaited between, so a close or an open running beside this one is not lost.
   const closed = loadClosed();
   for (const id of ids) closed.delete(id);
   saveClosed(closed);
   hub.emit(sessionId, "session_meta", {});
-  return { restored: true, ...(attached ? { attached } : {}) };
+  return { restored: true };
 }
 
 function failure(code, extra = {}) {

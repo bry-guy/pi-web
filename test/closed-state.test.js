@@ -92,3 +92,17 @@ test("a conversation that cannot be unloaded is closed all the same", async () =
   assert.deepEqual([...loadClosed()], ["root"]);
   assert.ok(reports.some(event => event.type === "warning" && /stuck/.test(event.message)));
 });
+
+test("a conversation or fork holding queued messages is not closed, and nothing is stopped for it", async () => {
+  const calls = [];
+  const sup = {
+    allSessions: () => [{ id: "child", parentSessionId: "root" }],
+    isStreaming: () => true,
+    queue: id => id === "child" ? { steering: ["wait"], followUp: [] } : { steering: [], followUp: [] },
+    stop: async id => { calls.push(["stop", id]); },
+    unload: async id => { calls.push(["unload", id]); },
+  };
+  await assert.rejects(closeSession(sup, { emit: () => {} }, "root"), { code: "session_queued" });
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...loadClosed()], []);
+});
