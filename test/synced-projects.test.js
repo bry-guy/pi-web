@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { createRemoteWorkspaces, registerRemoteRoutes } from "../server/remote-workspaces.js";
 import { EventHub } from "../server/events.js";
 import { syncListServer } from "./helpers/sync-list-server.js";
-import { attachDetached, boundSessions, copyFacts, elsewhere, knownConversations, labelProjects, syncStanding } from "../server/pi-sync.js";
+import { attachDetached, boundSessions, conversationsSoon, copyFacts, elsewhere, knownConversations, labelProjects, syncStanding } from "../server/pi-sync.js";
 
 test("web lists pi projects other devices synced, next to project workers, without asking pi-sync on every refresh", async () => {
   const workers = [{ name: "ws-alpha", repository: "project:alpha", state: "sleeping" }];
@@ -123,6 +123,23 @@ test("the sync server's list is read without waiting, and is unknown after no an
   read(Date.now() + 31_000);
   await settle();
   assert.equal(read(Date.now()), null, "no sync server set");
+});
+
+test("an answer waits briefly for the sync server's list being read, so the first one after an idle minute has it", async () => {
+  const items = new Map([served("c", "e1")]);
+  let delay = 30;
+  const list = () => new Promise(resolve => setTimeout(() => resolve(items), delay));
+  const soon = (waitMs, ahead) => conversationsSoon(waitMs, { list, device: async () => "web", now: Date.now() + ahead });
+  // Nothing under a minute old is held (the clock is put ahead): reading without waiting would say null.
+  assert.equal((await soon(500, 3600_000))?.items, undefined, "a list stamped an hour before `now` is too old to show");
+  assert.equal((await soon(500, 31_000))?.items, items, "it waited for the read and shows the list");
+  await new Promise(resolve => setTimeout(resolve, 60));
+  // A sync server slower than the wait does not hold the answer up.
+  delay = 300;
+  const started = Date.now();
+  assert.equal(await soon(20, 3600_000), null);
+  assert.ok(Date.now() - started < 200, "the wait is bounded");
+  await new Promise(resolve => setTimeout(resolve, 320));
 });
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
