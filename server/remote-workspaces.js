@@ -233,6 +233,8 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   // (one per worker, at most `stateLimitMs`) and its answer serves the next call.
   const answers = new Map();
   const asking = new Map();
+  // Workers whose answer a caller stopped waiting for while it had no fresh one to show.
+  const owed = new Set();
   // Requests and forgets in order: an answer asked for before a close would list the closed session again.
   let tick = 0;
   const forgot = new Map();
@@ -241,13 +243,20 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       const asked = ++tick;
       asking.set(name, call(workerPath(name, "/state"), { signal: AbortSignal.timeout(stateLimitMs) })
         .then(res => res.ok ? res.json() : null)
-        .then(state => { if (state && asked > (forgot.get(name) || 0)) answers.set(name, { at: Date.now(), state }); }, () => {})
-        .finally(() => asking.delete(name)));
+        .then(state => {
+          if (!state || asked <= (forgot.get(name) || 0)) return;
+          answers.set(name, { at: Date.now(), state });
+          // Outside a project the browser does not poll, so it would keep the sidebar it drew without sync words.
+          if (owed.delete(name)) hub.emit(null, "state_changed", { workspace: name });
+        }, () => {})
+        .finally(() => { asking.delete(name); owed.delete(name); }));
     }
     let timer;
     await Promise.race([asking.get(name), new Promise(resolve => { timer = setTimeout(resolve, stateTimeoutMs); })]);
     clearTimeout(timer);
-    return answers.get(name) || null;
+    const shown = answers.get(name) || null;
+    if (asking.has(name) && !speaks(shown)) owed.add(name);
+    return shown;
   }
 
   function remember(name, projects) {

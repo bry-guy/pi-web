@@ -444,6 +444,11 @@ function applyUiEvent(evt) {
     if (id) void openTranscript(id, { scrollToLatest: false });
     return true;
   }
+  // A slow worker answered after the sidebar was drawn without it (see remote-workspaces.js workerState).
+  if (evt.type === "state_changed") {
+    if (!store.state.sessionPicker && !store.state.confirm) void refreshState().catch(() => {});
+    return true;
+  }
   if (evt.type === "session_switched" && evt.toSessionId) {
     // pi-sync catches up in place: the same id reloads its transcript, a different id selects the replacement.
     if (evt.toSessionId === evt.sessionId) {
