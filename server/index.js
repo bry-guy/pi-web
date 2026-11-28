@@ -147,7 +147,7 @@ export function createApp({ uiOnly = uiOnlyEnabled() } = {}) {
     c.header("x-request-id", requestId);
     const code = typeof error?.code === "string" ? error.code : "";
     const status = Number(error?.status);
-    if (status >= 400 && status < 500 && ["session_busy", "session_streaming", "session_compacting", "sync_open_failed", "workspace_mismatch", "workspace_required"].includes(code)) {
+    if (status >= 400 && status < 500 && ["session_busy", "session_streaming", "session_compacting", "sync_open_failed", "sync_detached", "workspace_mismatch", "workspace_required"].includes(code)) {
       return c.json({ error: code, ...(error.message ? { message: error.message } : {}), ...(error.details ? { details: error.details } : {}) }, status);
     }
     return c.json({ error: "internal_error", requestId }, 500);

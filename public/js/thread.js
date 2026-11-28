@@ -961,7 +961,9 @@ class PiContextMeter extends HTMLElement {
       if (id !== store.activeKey()) return;
       this.info = info;
       this.render();
-    } catch {
+    } catch (err) {
+      // A detached copy the server could not attach as it loaded: say so now, not only when a message fails.
+      if (err?.error === "sync_detached" && id === store.activeKey()) store.setError(err.message);
       if (id === store.activeKey()) { this.info = null; this.render(); }
     }
   }

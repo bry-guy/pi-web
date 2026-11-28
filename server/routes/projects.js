@@ -135,14 +135,18 @@ export function register(api, deps) {
     }, reporter);
   });
 
-  // End every session tree with no activity for a day and nothing running in it.
-  // Remove a project: end its sessions and drop it from the list. The checkout on disk is kept.
+  // Remove a project: close its sessions and drop it from the list. The checkout on disk is kept.
   api.delete("/projects/:id", async c => {
     const cfg = loadConfig();
     const project = cfg.projects.find(p => p.id === c.req.param("id"));
     if (!project) return err(c, 404, "no_such_project");
     const { sessions } = await projectState(project, sup);
-    for (const session of sessions) await closeSession(sup, hub, session.id);
+    try { for (const session of sessions) await closeSession(sup, hub, session.id); }
+    catch (e) {
+      // Nothing is removed while a session still holds messages the user queued.
+      if (e.code === "session_queued") return err(c, 409, e.code, { message: "A session of this project has queued messages. Send or clear them before removing it." });
+      throw e;
+    }
     const latest = loadConfig();
     latest.projects = latest.projects.filter(p => p.id !== project.id);
     saveConfig(latest);
@@ -153,14 +157,20 @@ export function register(api, deps) {
     return c.json({ ok: true, id: project.id, endedSessions: sessions.length });
   });
 
+  // Close every session tree with no activity for a day and nothing running in it.
   api.post("/projects/:id/end-idle", async c => {
     const project = loadConfig().projects.find(p => p.id === c.req.param("id"));
     if (!project) return err(c, 404, "no_such_project");
     const cutoff = Date.now() - IDLE_MS;
     const busy = node => node.streaming || (node.children || []).some(busy);
     const idle = (await projectState(project, sup)).sessions.filter(node => !busy(node) && Date.parse(node.activityAt || 0) < cutoff);
-    for (const node of idle) await closeSession(sup, hub, node.id);
-    return c.json({ ok: true, ended: idle.map(node => node.id) });
+    // `ended` is the answer's name from when closing ended a session. One with queued messages is left open.
+    const closed = [];
+    for (const node of idle) {
+      try { await closeSession(sup, hub, node.id); closed.push(node.id); }
+      catch (e) { if (e.code !== "session_queued") throw e; }
+    }
+    return c.json({ ok: true, ended: closed });
   });
 
   api.get("/projects/:id/synced-sessions", async c => {

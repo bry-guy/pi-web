@@ -157,11 +157,13 @@ async function openPrime(agent) {
   }
 }
 
-// A closed run is in no list state sends: open it on the server first, then select it.
+// A closed run is in no list state sends: open it on the server first, then select it. One the server could not
+// open (a detached copy it could not attach) is not selected: its copy here may be stale.
 async function openRun(id) {
   if (selectSessionById(id, { showOperation: true })) return;
   try {
-    await api.restore(id);
+    const result = await api.restore(id);
+    if (result.syncError) { store.setError(result.syncError); return; }
     await refreshState();
     selectSessionById(id, { showOperation: true });
   } catch (err) {
@@ -361,6 +363,7 @@ export async function newProjectSession(projectId) {
 const closesInFlight = new Set();
 const closeErrorMessage = error => ({
   session_streaming: "Stop the current response before closing this conversation.",
+  session_queued: "This conversation has queued messages. Send or clear them before closing it.",
   workspace_starting: "This project's worker is starting. Try again in a few seconds.",
 }[error?.error] || error?.detail || error?.message || error?.error || "Could not close this conversation.");
 
@@ -699,7 +702,7 @@ class PiSidebar extends HTMLElement {
       }
       if (!p.runs.length) primeRows.push(`<div class="row-wrap nested" style="margin-left:20px"><div class="row prime-activity-empty"><span class="lbl">No runs yet</span></div></div>`);
       for (const r of p.runs) {
-        const state = r.running ? "running" : r.failed ? "failed" : "ended";
+        const state = r.running ? "running" : r.failed ? "failed" : "done";
         const active = s.view === "chat" && s.sessionId === r.id && !s.chatId;
         primeRows.push(`<div class="row-wrap nested" style="margin-left:20px">
           <div class="row ${active ? "active " : ""}${r.running ? "streaming " : ""}" role="button" tabindex="0" data-act="prime-run" data-id="${esc(r.id)}" data-state="${state}">
