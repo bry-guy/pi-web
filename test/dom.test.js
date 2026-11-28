@@ -1634,7 +1634,32 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const closeButton = root.querySelector("[data-id='sibling'] .row-close");
   assert.deepEqual([closeButton.title, closeButton.getAttribute("aria-label").startsWith("Close ")], ["Close", true], "a conversation is closed, not ended");
   assert.ok(closeButton);
-  closeButton.click();
+  // A conversation with queued messages is not closed: the server refuses, and the reason is said.
+  const closingFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => String(input).endsWith("/api/sessions/sibling/close")
+    ? new Response(JSON.stringify({ error: "session_queued" }), { status: 409, headers: { "content-type": "application/json" } })
+    : closingFetch(input, options);
+  try {
+    closeButton.click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } finally { globalThis.fetch = closingFetch; }
+  assert.match(store.state.error, /queued messages\. Send or clear them before closing/);
+  assert.ok(root.querySelector("[data-id='sibling'] .row-close"), "it stays on the sidebar");
+  store.set({ error: null });
+  // A detached copy the server could not attach as it loaded says so when it is selected, not only when a send fails.
+  const shownKey = store.activeKey();
+  const shownModel = store.state.model;
+  globalThis.fetch = async (input, options) => String(input) === `/api/sessions/${shownKey}/context`
+    ? new Response(JSON.stringify({ error: "sync_detached", message: "This conversation is not syncing: pi-sync did not attach it. Try again." }), { status: 409, headers: { "content-type": "application/json" } })
+    : closingFetch(input, options);
+  try {
+    store.set({ model: `${shownModel || "model"}-other` });
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } finally { globalThis.fetch = closingFetch; }
+  assert.ok(shownKey, "a conversation is open");
+  assert.match(store.state.error || "", /not syncing: pi-sync did not attach it/);
+  store.set({ error: null, model: shownModel });
+  root.querySelector("[data-id='sibling'] .row-close").click();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(store.state.confirm, null, "Closing a session does not open a warning modal");
   assert.equal(root.querySelector(".confirm-modal"), null);
@@ -1900,6 +1925,28 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     }
     assert.deepEqual(restored, ["POST"]);
     assert.equal(store.state.sessionId, "run3");
+    // A closed run whose copy the server could not attach is not opened: the reason shows instead.
+    store.set({ error: null, primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
+      { id: "run4", name: "labrat: detached", started: "2026-11-20T08:00:00.000Z", running: false, failed: false },
+    ] }] });
+    globalThis.fetch = async (input, options) => {
+      if (String(input) !== "/api/sessions/run4/restore") return bootFetch(input, options);
+      state.projects.find(p => p.id === "p1").sessions.push({ id: "run4", title: "labrat: detached", agent: "labrat", agentKind: "run", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] });
+      return new Response(JSON.stringify({ ok: true, restored: false, syncError: "This conversation is not syncing: pi-sync is down. Try again." }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      section().querySelector("[data-act='prime-run'][data-id='run4']").click();
+      for (let i = 0; i < 50 && !store.state.error; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 30));
+    } finally {
+      globalThis.fetch = bootFetch;
+      const live = state.projects.find(p => p.id === "p1").sessions;
+      if (live.some(n => n.id === "run4")) live.splice(live.findIndex(n => n.id === "run4"), 1);
+    }
+    assert.match(store.state.error, /not syncing: pi-sync is down/);
+    assert.equal(store.state.sessionId, "run3", "the run that could not be opened is not selected");
+    assert.equal(section().querySelector("[data-act='prime-run'][data-id='run4']").dataset.state, "done", "a finished run is done, not ended");
+    store.set({ error: null });
 
     // Pending follow-ups head the Activity list; each has a cancel button, and cancelling asks web, then reloads state.
     store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [

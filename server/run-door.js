@@ -206,7 +206,7 @@ export function createPrimes({ entries, remote, dm = () => {}, log = console.log
     if (known) {
       const meta = await remote.sessionGet(known, "/meta");
       if (meta.status < 300) {
-        // End idle may have archived it; restoring a live session does nothing.
+        // Close idle may have closed it; opening one that is open does nothing.
         await remote.sessionPost(known, "/restore", {});
         return known;
       }
