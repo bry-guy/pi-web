@@ -200,7 +200,9 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   }).sort((a, b) => String(b.started).localeCompare(String(a.started)));
   const conversationOf = agent => Object.keys(agents).find(id => agents[id]?.kind === "conversation" && agents[id].agent === agent) || null;
   // A session's sync words (`sync`) are the worker's reading of its files against the sync server. They only pass
-  // on from an answer under a minute old (`live`): from an older one they could say "synced" of a stale copy.
+  // on while that reading is under a minute old (`live`): older, they could say "synced" of a stale copy. Its age
+  // is the answer's age plus the age the sync server's list already had on the worker (`syncAge`).
+  const speaks = answer => !!answer && Date.now() - answer.at + (answer.state.syncAge || 0) < stateFreshMs;
   const flagged = (nodes, live) => nodes?.map(({ sync, ...n }) => {
     const flag = agentOf(n.id);
     return { ...n, ...(live && sync ? { sync } : {}), ...(flag ? { agent: flag.agent, agentKind: flag.kind } : {}), ...(n.children ? { children: flagged(n.children, live) } : {}) };
@@ -258,10 +260,16 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     }
   }
 
-  // A closed session must not come back from the last answer or the kept snapshot of a slow or sleeping worker.
-  function forgetSession(name, id) {
+  // What a worker answered before a change (a close, an open, its removal) no longer describes it: neither the
+  // answer kept nor one still on its way is used.
+  function forgetAnswer(name) {
     answers.delete(name);
     forgot.set(name, ++tick);
+  }
+
+  // A closed session must not come back from the last answer or the kept snapshot of a slow or sleeping worker.
+  function forgetSession(name, id) {
+    forgetAnswer(name);
     if (name === CHATS) {
       chatSnapshot = chatSnapshot.filter(s => s.id !== id);
       saveChats();
@@ -316,7 +324,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
         }
       }
       const shown = fresh || snapshots[w.name];
-      if (shown) return shown.map(p => tag(w, p, !!fresh && Date.now() - answer.at < stateFreshMs));
+      if (shown) return shown.map(p => tag(w, p, !!fresh && speaks(answer)));
       return [tag(w, { id: `workspace:${w.name}`, name: w.name, pending: true, branches: [], sessions: [], contexts: [], worktrees: {}, workspaceStatus: {} })];
     }));
     if (changed) saveSnapshots();
@@ -343,20 +351,27 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     chatsAwake = (w.state || (w.ready ? "running" : "starting")) === "running";
     if (!chatsAwake) {
       unsubscribe(w.name);
+      // Asleep: nothing reads its copies now, so nothing is said of sync.
+      answers.delete(w.name);
+      chatsEnded = wordless(chatsEnded);
       return chatSnapshot;
     }
     subscribe(w.name);
-    const state = (await workerState(w.name))?.state;
+    const answer = await workerState(w.name);
+    const state = answer?.state;
+    const live = speaks(answer);
     if (state?.piConfiguration) chatsPi = state.piConfiguration;
     if (state?.endedChats) {
-      chatsEnded = state.endedChats;
+      chatsEnded = live ? state.endedChats : wordless(state.endedChats);
       for (const chat of chatsEnded) owners.session.set(chat.id, w.name);
     }
     const fresh = state?.chats;
     if (!fresh) return chatSnapshot;
     for (const chat of fresh) owners.session.set(chat.id, w.name);
-    if (JSON.stringify(fresh) !== JSON.stringify(chatSnapshot)) { chatSnapshot = fresh; saveChats(); }
-    return fresh;
+    // As for projects, the kept snapshot holds no sync words.
+    const snapshot = wordless(fresh);
+    if (JSON.stringify(snapshot) !== JSON.stringify(chatSnapshot)) { chatSnapshot = snapshot; saveChats(); }
+    return live ? fresh : snapshot;
   }
 
   // Creates the chats worker the first time it is needed, and waits until it answers.
@@ -457,6 +472,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     const res = await call(`/workspaces/${encodeURIComponent(name)}${purge ? "?purge=1" : ""}`, { method: "DELETE" });
     if (!res.ok) return { status: res.status, body: await res.json().catch(() => ({ error: "workspaced_unavailable" })) };
     unsubscribe(name);
+    forgetAnswer(name);
     delete snapshots[name];
     saveSnapshots();
     if (name === CHATS) { chatSnapshot = []; saveChats(); }
@@ -534,6 +550,8 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     }
     const closed = c.req.method === "POST" && rest.match(/^\/sessions\/([^/]+)\/close$/);
     if (res.ok && closed) forgetSession(name, decodeURIComponent(closed[1]));
+    // After an open, an answer from before it would still list the conversation as closed.
+    if (res.ok && c.req.method === "POST" && /^\/sessions\/[^/]+\/restore$/.test(rest)) forgetAnswer(name);
     if (res.ok && c.req.method === "GET" && /^\/sessions\/[^/]+\/transcript$/.test(rest)) {
       const snap = await res.json();
       snap.seq = webSeq(name, Number(snap.seq));

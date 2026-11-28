@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { createRemoteWorkspaces, registerRemoteRoutes } from "../server/remote-workspaces.js";
 import { EventHub } from "../server/events.js";
 import { syncListServer } from "./helpers/sync-list-server.js";
-import { copyFacts, elsewhere, knownConversations, labelProjects, syncStanding } from "../server/pi-sync.js";
+import { attachDetached, boundSessions, copyFacts, elsewhere, knownConversations, labelProjects, syncStanding } from "../server/pi-sync.js";
 
 test("web lists pi projects other devices synced, next to project workers, without asking pi-sync on every refresh", async () => {
   const workers = [{ name: "ws-alpha", repository: "project:alpha", state: "sleeping" }];
@@ -55,7 +55,12 @@ test("a copy reads synced only when it ends in the entry the sync server's copy 
   assert.equal(standing(copyFacts(entries("e1", "e2", "e3", link("d1", true)))), "not synced", "detached here, and the server has nothing more");
   assert.equal(standing(copyFacts(entries("e1", "e2", link("d1", true)))), "on laptop · 2h", "detached here and continued elsewhere: where it went on says more");
   assert.equal(syncStanding(new Map([served("c", "e3", { leaseHolder: "phone" })]), "c", copyFacts(entries("e1", "e2", "e3", link("d1", true))), "web"), "on phone · 2h", "detached here and held elsewhere");
-  assert.equal(standing(copyFacts(entries("e1", link("d1", true), "e2", link("d2", false), "e3"))), "synced", "attached again since");
+  // A binding, not the marker, is what makes pi-sync sync a turn.
+  const bound = (...items) => copyFacts(entries(...items), null, true);
+  assert.equal(standing(bound("e1", link("d1", true), "e2", link("d2", false), "e3")), "synced", "attached again since");
+  assert.equal(standing(bound("e1", link("d1", true), "e2", "e3")), "synced", "a bound copy syncs whatever a stale marker says");
+  assert.equal(standing(copyFacts(entries("e1", "e2", "e3", link("d1", true), link("d2", false)))), "not synced", "a cleared marker with no binding is an attach that never finished");
+  assert.deepEqual([copyFacts(entries("e1")).detached, bound("e1", link("d1", true)).detached, copyFacts(entries("e1", link("d1", false))).detached], [false, false, true]);
   assert.equal(syncStanding(items, "other", copyFacts(entries("e1"))), "not synced", "not on the server");
   assert.equal(standing(null), null, "a copy that was not read gets no words");
   assert.equal(standing(copyFacts([])), null);
@@ -105,10 +110,12 @@ test("the sync server's list is read without waiting, and is unknown after no an
   await settle();
   // The fetch stamps its answer with the clock, so later readings are placed after it.
   const t1 = Date.now();
-  assert.deepEqual(read(t1), { items, self: "web" });
+  const first = read(t1);
+  assert.deepEqual([first.items, first.self], [items, "web"]);
+  assert.ok(Math.abs(first.at - t1) < 1_000, "it says when the list was read");
   assert.equal(calls, 1);
   answer = new Error("pi-sync down");
-  assert.deepEqual(read(t1 + 31_000), { items, self: "web" }, "an answer under a minute old still serves while the next is fetched");
+  assert.deepEqual(read(t1 + 31_000), first, "an answer under a minute old still serves while the next is fetched");
   await settle();
   assert.equal(calls, 2);
   assert.equal(read(Date.now()), null, "no answer: nothing is known, the old list is not kept");
@@ -244,4 +251,125 @@ test("web lists a conversation its project's worker holds but no longer lists wi
       else process.env[name] = value;
     }
   }
+});
+
+test("pi-sync's ready bindings are read from its file, again when it changes", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "piweb-bindings-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const file = path.join(dir, "sync-bindings.json");
+  const binding = (nativeSessionId, state) => ({ nativeSessionId, state, serverUrl: "http://sync.test", canonicalSessionId: nativeSessionId, lastEtag: "1", materializedFile: `/s/${nativeSessionId}.jsonl` });
+  try {
+    assert.deepEqual([...boundSessions()], [], "no file: nothing is bound");
+    writeFileSync(file, JSON.stringify({ version: 1, bindings: [binding("a", "ready"), binding("b", "setup_required")] }));
+    assert.deepEqual([...boundSessions()], ["a"], "a binding waiting for /sync attach is not syncing");
+    writeFileSync(file, JSON.stringify({ version: 1, bindings: [binding("a", "ready"), binding("b", "ready"), binding("c", "ready")] }));
+    assert.deepEqual([...boundSessions()], ["a", "b", "c"]);
+    // A torn read keeps the last reading.
+    writeFileSync(file, "{");
+    utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+    assert.deepEqual([...boundSessions()], ["a", "b", "c"]);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("a detached copy the sync server lists is attached before use, and only a ready binding proves it", async () => {
+  const previous = { url: process.env.PI_SYNC_SERVER_URL, home: process.env.PI_WEB_HOME };
+  process.env.PI_SYNC_SERVER_URL = "http://sync.test";
+  process.env.PI_WEB_HOME = mkdtempSync(path.join(tmpdir(), "piweb-attach-"));
+  const detached = copyFacts(entries("e1", link("d1", true)));
+  const listed = async () => new Map([served("c", "e9")]);
+  const refused = pattern => error => error.code === "sync_detached" && error.status === 409 && pattern.test(error.message);
+  let ran = 0;
+  const attach = async () => { ran++; };
+  try {
+    assert.equal(await attachDetached("c", detached, attach, { listed, bound: () => new Set(["c"]) }), true);
+    assert.equal(ran, 1);
+    // pi-sync's command came back without an error, but took nothing up: no binding, so the copy is still detached.
+    await assert.rejects(attachDetached("c", detached, attach, { listed, bound: () => new Set() }), refused(/^This conversation is not syncing: pi-sync did not attach it\. Try again\.$/));
+    await assert.rejects(attachDetached("c", detached, async () => { throw new Error("The synchronization server could not be reached."); }, { listed, bound: () => new Set(["c"]) }),
+      refused(/not syncing: The synchronization server could not be reached\. Try again\./));
+    ran = 0;
+    await assert.rejects(attachDetached("c", detached, attach, { listed: async () => { throw new Error("timeout"); }, bound: () => new Set() }), refused(/the sync server did not answer \(timeout\)/));
+    assert.equal(await attachDetached("other", detached, attach, { listed, bound: () => new Set() }), false, "one the sync server does not list stays local");
+    assert.equal(ran, 0, "neither is attached");
+    // A cleared marker with no binding is what a failed attach leaves: it is attached again, not taken for attached.
+    assert.equal(await attachDetached("c", copyFacts(entries("e1", link("d1", true), link("d2", false))), attach, { listed, bound: () => new Set(["c"]) }), true);
+    assert.equal(ran, 1);
+    const never = async () => { throw new Error("must not be asked"); };
+    assert.equal(await attachDetached("c", copyFacts(entries("e1", link("d1", true)), null, true), never, { listed: never }), false, "a bound copy needs nothing, and the sync server is not asked");
+    assert.equal(await attachDetached("c", copyFacts(entries("e1")), never, { listed: never }), false);
+    delete process.env.PI_SYNC_SERVER_URL;
+    assert.equal(await attachDetached("c", detached, never, { listed: never }), false, "no sync server set");
+  } finally {
+    for (const [name, value] of [["PI_SYNC_SERVER_URL", previous.url], ["PI_WEB_HOME", previous.home]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test("sync words count the age the sync server's list already had on the worker", async () => {
+  let hang = false;
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/v1/workspaces")) return Response.json({ workspaces: [{ name: "ws-eco", repository: "project:eco", state: "running" }] });
+    if (String(url).endsWith("/api/state")) {
+      if (hang) await new Promise((resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+      // The worker read the sync server's list 400 ms before it answered.
+      return Response.json({ projects: [{ id: "pp-eco", sessions: [{ id: "s1", sync: "synced", children: [] }], closed: [] }], syncAge: 400 });
+    }
+    return new Response("{}", { status: 503 });
+  };
+  const remote = createRemoteWorkspaces({ url: "http://workspaced", hub: new EventHub(), fetchImpl, modelAuthSyncMs: 0, stateTimeoutMs: 20, stateLimitMs: 500, stateFreshMs: 600 });
+  try {
+    assert.equal((await remote.refresh()).projects[0].sessions[0].sync, "synced");
+    hang = true;
+    await pause(300);
+    // The answer is 300 ms old and the list behind it 700 ms: over the limit, though the answer alone is not.
+    assert.equal("sync" in (await remote.refresh()).projects[0].sessions[0], false);
+  } finally { remote.stop(); }
+});
+
+test("after an open, or a worker's removal, what the worker answered before is not used", async () => {
+  let workers = [{ name: "ws-eco", repository: "project:eco", state: "running" }];
+  let listed = ["old"];
+  const waiting = [];
+  let asked = 0;
+  const fetchImpl = async (url, init) => {
+    const p = new URL(url).pathname;
+    if (p === "/v1/workspaces") return Response.json({ workspaces: workers });
+    if (p === "/v1/workspaces/ws-eco" && init?.method === "DELETE") return Response.json({ ok: true });
+    if (p.endsWith("/api/state")) {
+      const sessions = listed.map(id => ({ id, children: [] }));
+      if (++asked > 1) await new Promise(resolve => waiting.push(resolve));
+      return Response.json({ projects: [{ id: "pp-eco", sessions, closed: [] }] });
+    }
+    if (p.endsWith("/api/sessions/old/restore") && init?.method === "POST") return Response.json({ ok: true, restored: true });
+    return new Response("{}", { status: 503 });
+  };
+  const remote = createRemoteWorkspaces({ url: "http://workspaced", hub: new EventHub(), fetchImpl, modelAuthSyncMs: 0, stateTimeoutMs: 20, stateLimitMs: 1_000 });
+  const api = new Hono();
+  registerRemoteRoutes(api, remote);
+  const shown = async () => (await remote.refresh()).projects[0].sessions.map(s => s.id);
+  try {
+    assert.deepEqual(await shown(), ["old"]);
+    // A request is out that will answer with a list from before the open.
+    listed = ["stale"];
+    assert.deepEqual(await shown(), ["old"]);
+    listed = ["old", "opened"];
+    assert.equal((await api.request("/sessions/old/restore", { method: "POST" })).status, 200);
+    waiting.shift()();
+    await pause(20);
+    assert.deepEqual(await shown(), ["old"], "the answer asked for before the open is dropped; the kept snapshot shows until the next");
+    waiting.shift()();
+    await pause(20);
+    assert.deepEqual(await shown(), ["old", "opened"]);
+
+    // The worker is removed, and one of the same name comes back that has not answered yet.
+    assert.equal((await api.request("/remote-workspaces/ws-eco", { method: "DELETE" })).status, 200);
+    const [fresh] = (await remote.refresh()).projects;
+    assert.deepEqual([fresh.id, fresh.pending], ["workspace:ws-eco", true], "nothing of the removed worker's sessions is shown");
+  } finally { for (const answer of waiting) answer(); remote.stop(); }
 });
