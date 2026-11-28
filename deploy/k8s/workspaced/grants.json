@@ -76,5 +76,54 @@
       }
     ],
     "description": "Role pi-web/pi-web-developer for role_agent calls from the pi-web-ecosystem project: an OpenShell sandbox with Claude through the gateway, GitHub as the role's bot through gateway provider pi-web-developer-github (which must exist first: clone, push and the API for the pi-* repos), the npm registry, and the Go toolchain and module hosts. No other network, no secrets, no cluster access."
+  },
+  "agy": {
+    "repos": [
+      "bry-guy/pi-keepalive"
+    ],
+    "provider": "openshell",
+    "providers": [
+      "agy-google"
+    ],
+    "packages": [
+      "npm:@estebanforge/pi-antigravity-bridge@1.16.0"
+    ],
+    "environment": {
+      "PI_SKIP_VERSION_CHECK": "1"
+    },
+    "egress": [
+      {
+        "host": "oauth2.googleapis.com",
+        "port": 443
+      },
+      {
+        "host": "cloudcode-pa.googleapis.com",
+        "port": 443
+      },
+      {
+        "host": "daily-cloudcode-pa.googleapis.com",
+        "port": 443
+      },
+      {
+        "host": "accounts.google.com",
+        "port": 443
+      },
+      {
+        "host": "www.googleapis.com",
+        "port": 443
+      }
+    ],
+    "middlewares": [
+      {
+        "middleware": "oauth",
+        "hosts": [
+          "oauth2.googleapis.com"
+        ],
+        "config": {
+          "login": "agy"
+        }
+      }
+    ],
+    "description": "Antigravity via agy in an OpenShell sandbox; Google tokens stay on the gateway, the sandbox sees placeholders."
   }
 }
