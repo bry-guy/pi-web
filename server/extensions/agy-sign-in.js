@@ -1,18 +1,15 @@
 // Loaded by supervisor/real.js only when the worker uses @estebanforge/pi-antigravity-bridge. agy signs in to Google
-// only interactively (bare `agy` in a terminal: a login menu, a URL, then a pasted code). pi-web has no terminal, so
-// before the first Antigravity turn this checks the sign-in and, when it is missing, runs agy under script(1) for a
-// pseudo-terminal and relays the URL and the code through the chat's dialogs.
+// by printing a URL and reading the pasted code (`agy acp --login`). Before the first Antigravity turn this checks the
+// sign-in and, when it is missing, relays that URL and code through the chat's dialogs.
 import { spawn } from "node:child_process";
 
 // Whitespace after the URL: output arrives in chunks, and a chunk may end inside it.
 const URL_PATTERN = /https:\/\/accounts\.google\.com\/\S+(?=\s)/;
-const MENU_PATTERN = /select login method/i;
 // CSI, OSC, charset and two-byte escapes; agy's terminal UI draws its menu with them.
 const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[0-_]/g;
 const SIGN_IN_REQUIRED = /authenticat|sign[ -]?in|log[ -]?in/i;
 
 export const stripAnsi = text => String(text).replace(ANSI_PATTERN, "");
-const shellQuote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
 const tail = text => stripAnsi(text).replace(/\s+/g, " ").trim().slice(-300);
 
 /** true when `agy models` lists models, false when agy wants a sign-in or fails, null when agy is not installed. */
@@ -37,8 +34,8 @@ export function checkSignedIn({ bin = process.env.AGY_BIN || "agy", timeoutMs = 
 }
 
 /**
- * Runs bare agy under a pseudo-terminal: picks the Google login, shows the URL, asks for the code. agy may stay in its
- * interactive app after the code instead of exiting, so it gets settleMs to exit before it is stopped and the
+ * Runs `agy acp --login`, which needs no terminal (OpenShell sandboxes cannot open one): shows the URL, asks for the
+ * code. agy may go on serving ACP after the code instead of exiting, so it gets settleMs to exit before it is stopped and the
  * sign-in checked with `agy models`. Resolves { ok, message }.
  */
 export function signIn(ui, {
@@ -50,18 +47,15 @@ export function signIn(ui, {
   check = () => checkSignedIn({ bin }),
 } = {}) {
   return new Promise(resolve => {
-    // A wide terminal, so agy does not wrap the URL across lines.
-    const command = `stty cols 4000 rows 50 2>/dev/null; exec ${shellQuote(bin)}`;
-    const child = spawn("script", ["-qfec", command, "/dev/null"], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child = spawn(bin, ["acp", "--login"], { stdio: ["pipe", "pipe", "pipe"], detached: true });
     let output = "";
-    let menuAnswered = false;
     let asked = false;
     let codeSent = false;
     let done = false;
     const timers = [];
     const later = (ms, fn) => { const timer = setTimeout(fn, ms); timer.unref?.(); timers.push(timer); };
     const stop = () => {
-      // script(1) leads its own process group; agy is in it.
+      // agy leads its own process group (detached).
       try { process.kill(-child.pid, "SIGTERM"); } catch { /* already gone */ }
     };
     const finish = result => {
@@ -86,10 +80,6 @@ export function signIn(ui, {
       output = (output + chunk).slice(-64_000);
       if (done || asked) return;
       const text = stripAnsi(output);
-      if (!menuAnswered && MENU_PATTERN.test(text)) {
-        menuAnswered = true;
-        child.stdin.write("\r"); // the first entry, Google
-      }
       const url = text.match(URL_PATTERN)?.[0];
       if (!url) return;
       asked = true;
@@ -99,7 +89,7 @@ export function signIn(ui, {
           if (done) return;
           if (!code?.trim()) return finish({ ok: false, message: "Antigravity sign-in was cancelled." });
           codeSent = true;
-          child.stdin.write(`${code.trim()}\r`);
+          child.stdin.write(`${code.trim()}\n`);
           later(settleMs, () => { stop(); });
         });
     };
