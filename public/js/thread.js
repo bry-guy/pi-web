@@ -4,6 +4,8 @@ import { setHTML, store } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
 
 let pendingMessageSequence = 0;
+/** A turn this session runs itself; one watched from another device (`watch`) takes no steering and has no Stop. */
+const runningHere = t => !!t?.streaming && !t.watch;
 const copyButton = (side, replies = 1) => {
   const tip = side === "user" ? "Copy Message" : "Copy Response";
   const one = `<button class="msg-action" type="button" data-copy data-tip="${tip}" aria-label="${tip}">${icon("copy")}</button>`;
@@ -420,7 +422,8 @@ class PiThread extends HTMLElement {
 
   /** The live line while a turn runs: pi-summarize's working message, else pi's default "Working…". */
   renderBusy(sessionId) {
-    const text = store.state.workingMessages?.[sessionId] || "Working…";
+    const watch = store.state.transcripts[sessionId]?.watch;
+    const text = watch ? `Running on ${watch}…` : store.state.workingMessages?.[sessionId] || "Working…";
     startSpinners();
     return `<div class="msg busy-row" role="status" aria-live="polite"><span class="busy-dots" data-busy-dots aria-hidden="true">${dotGrid(spinnerFrame)}</span><span class="busy-text">${esc(text)}</span></div>`;
   }
@@ -1461,7 +1464,7 @@ class PiComposer extends HTMLElement {
       || draft?.pendingAttachments || this.sendingIds.has(id)) return;
     const images = attachments.map(({ type, data, mimeType }) => ({ type, data, mimeType }));
     // While a turn runs the message is queued; the server's queue shows it until Pi delivers it.
-    const queuedSend = store.transcript(id).streaming && !text.startsWith("/") && !text.startsWith("!");
+    const queuedSend = runningHere(store.transcript(id)) && !text.startsWith("/") && !text.startsWith("!");
     const pendingId = !text.startsWith("/") && !text.startsWith("!") && !queuedSend
       ? this.addPendingMessage(id, text, images)
       : null;
@@ -1477,7 +1480,7 @@ class PiComposer extends HTMLElement {
     const sentRevision = store.draftData(id)?.revision;
     store.set({ commandNotice: null });
     this.sync();
-    const streaming = store.transcript(id).streaming;
+    const streaming = runningHere(store.transcript(id));
     const mode = forcedMode || (streaming ? "steer" : "prompt");
     try {
       if (text.startsWith("!")) {
@@ -1547,9 +1550,10 @@ class PiComposer extends HTMLElement {
       ? `${offlineDevice} is offline — waiting to reconnect…`
       : compacting
         ? "Compacting context…"
-        : t.streaming ? "Enter a steering message, alt+enter a follow-up…"
+        : t.watch ? `Running on ${t.watch}…`
+          : t.streaming ? "Enter a steering message, alt+enter a follow-up…"
           : store.inProject() && p ? `Ask about ${p.name}…` : "Send a message…");
-    this.stopBtn.classList.toggle("hidden", !t.streaming || remoteOffline);
+    this.stopBtn.classList.toggle("hidden", !runningHere(t) || remoteOffline);
     const draftState = store.draftData(activeId);
     this.ta.disabled = !!draftState?.sending || remoteOffline;
     this.imageInput.disabled = !!draftState?.sending || remoteOffline;

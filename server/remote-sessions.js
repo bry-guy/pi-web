@@ -1,10 +1,12 @@
 // Controller adapter for pi-syncd's stateless remote-control relay (/v1/remote/*).
 // Active only when PI_SYNC_SERVER_URL (or config sync.serverUrl) and PI_SYNC_REMOTE_TOKEN are set.
 // Never runs on workers; exposes live laptop sessions alongside projects and chats on the same SSE hub.
+// A synced conversation's turn running on another device arrives here too, marked watch-only: its events go to the
+// hub under the conversation's id (so its open transcript shows the text), and it is never listed or controllable.
 
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
-import { entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
+import { assistantRecordId, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
 
 const CUSTOM_OPTION = "Type something…";
 const DEFAULT_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -27,6 +29,7 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
   const known = new Map(); // sessionId -> last-seen SessionMeta (for offline banners)
   const runtime = new Map(); // sessionId -> { msgId, toolStarts: Map, turnId }
   const steppers = new Map(); // sessionId -> { toolCallId, questions, index, answers, awaitingCustom, requestId, currentEvent }
+  const watched = new Map(); // sessionId -> { device, own, streaming, msgId }: watch-only streams, never in `live` or `known`
   let stopped = false;
   let sseAbort = null;
   let loopPromise = null;
@@ -183,8 +186,10 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
 
   function handleSessionsSnapshot(rawSessions) {
     const nextIds = new Set();
+    const watching = new Set((rawSessions || []).filter(raw => raw?.watchOnly).map(raw => raw.sessionId));
+    for (const id of [...watched.keys()]) if (!watching.has(id)) endWatch(id);
     for (const raw of rawSessions || []) {
-      if (!raw?.sessionId) continue;
+      if (!raw?.sessionId || raw.watchOnly) continue;
       const meta = normalizeMeta(raw);
       nextIds.add(meta.id);
       live.set(meta.id, meta);
@@ -210,6 +215,43 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
       runtime.set(sessionId, st);
     }
     return st;
+  }
+
+  /** Ends a watched turn on the hub: its device said so, stopped publishing, or the relay went away. */
+  function endWatch(sessionId) {
+    const w = watched.get(sessionId);
+    watched.delete(sessionId);
+    if (w?.streaming) hub?.emit(sessionId, "turn_end", { ok: true, watch: w.device });
+  }
+
+  /** Passes a watch-only stream's events to the hub, each marked `watch: <device>`. Nothing here reaches the device. */
+  function handleWatchEvent(sessionId, device, evt) {
+    if (!sessionId || !evt || typeof evt !== "object") return;
+    let w = watched.get(sessionId);
+    // A turn of one of this pi-web's own workers already reaches the hub from the worker; passing it twice would double the text.
+    if (!w) watched.set(sessionId, w = { device: device || "another device", own: !!hub?.localTurns?.has(sessionId), streaming: false, msgId: null });
+    if (evt.type === "turn_end") return endWatch(sessionId);
+    if (w.own) return;
+    const emit = (type, data = {}) => hub?.emit(sessionId, type, { ...data, watch: w.device });
+    // A watcher that joins mid-turn never saw turn_start.
+    if (!w.streaming) {
+      w.streaming = true;
+      emit("turn_start", { turnId: `watch:${sessionId}:${Date.now().toString(36)}` });
+    }
+    if (evt.type === "message_start" && evt.role === "assistant") {
+      // The id the saved message gets in a transcript, so the synced copy replaces the streamed text.
+      w.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${randomUUID().slice(0, 12)}`;
+      emit("message_start", { messageId: w.msgId, role: "assistant" });
+    } else if ((evt.type === "text_delta" || evt.type === "thinking_delta") && evt.delta && w.msgId) {
+      emit(evt.type, { messageId: w.msgId, delta: evt.delta });
+    } else if (evt.type === "message_end" && w.msgId) {
+      emit("message_end", { messageId: w.msgId });
+      w.msgId = null;
+    } else if (evt.type === "tool_start" && evt.toolId) {
+      emit("tool_start", { toolId: evt.toolId, name: evt.name || "tool", argsSummary: summarizeArgs(evt.name || "tool", evt.args) });
+    } else if (evt.type === "tool_end" && evt.toolId) {
+      emit("tool_end", { toolId: evt.toolId, ok: evt.ok !== false, output: renderToolResult(evt.result), meta: "" });
+    }
   }
 
   function handleSessionEvent(sessionId, evt) {
@@ -335,6 +377,7 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
       let parsed;
       try { parsed = JSON.parse(raw); } catch { return; }
       if (name === "sessions") handleSessionsSnapshot(parsed.sessions);
+      else if (name === "session_event" && parsed.watchOnly) handleWatchEvent(parsed.sessionId, parsed.device, parsed.event);
       else if (name === "session_event") handleSessionEvent(parsed.sessionId, parsed.event);
       else if (name === "resync") {
         void refresh().catch(() => {});
@@ -385,6 +428,7 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
       } catch {
         if (stopped) return;
       }
+      for (const id of [...watched.keys()]) endWatch(id);
       if (live.size > 0) {
         live.clear();
         emitSessions();

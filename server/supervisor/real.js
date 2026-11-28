@@ -1695,7 +1695,7 @@ function modelRefFromEntries(entries) {
   return entry ? `${entry.provider}/${entry.modelId}` : null;
 }
 
-function assistantRecordId(parentId) { return `a:${parentId || "root"}`; }
+export function assistantRecordId(parentId) { return `a:${parentId || "root"}`; }
 function entryHasSubagentRevision(entry) {
   return [entry?.data, entry?.details, entry?.message?.details]
     .some(value => Number.isSafeInteger(Number(value?.revision)) && Number(value.revision) > 0);
