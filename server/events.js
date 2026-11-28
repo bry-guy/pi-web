@@ -7,9 +7,13 @@ export class EventHub {
   constructor() {
     this.clients = new Set();
     this.seq = 0;
+    // Sessions whose turn runs on this pi-web (or one of its workers); a stream watched from another device is not one.
+    this.localTurns = new Set();
   }
   currentSeq() { return this.seq; }
   emit(sessionId, type, data = {}) {
+    if (type === "turn_start" && !data.watch) this.localTurns.add(sessionId);
+    else if (type === "turn_end" && !data.watch) this.localTurns.delete(sessionId);
     const evt = { v: CONTRACT_VERSION, seq: ++this.seq, sessionId, type, ...data };
     const frame = `id: ${evt.seq}\ndata: ${JSON.stringify(evt)}\n\n`;
     for (const write of this.clients) {
