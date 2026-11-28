@@ -127,6 +127,43 @@ test("the sync server's list is read without waiting, and is unknown after no an
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test("web tells browsers when a slow worker's answer lands after a sidebar drawn without sync words, and only then", async () => {
+  let delay = 100;
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/v1/workspaces")) return Response.json({ workspaces: [{ name: "ws-eco", repository: "project:eco", state: "running" }] });
+    if (String(url).endsWith("/api/state")) {
+      await new Promise((resolve, reject) => { setTimeout(resolve, delay).unref(); init.signal?.addEventListener("abort", () => reject(init.signal.reason)); });
+      return Response.json({ projects: [{ id: "pp-eco", sessions: [{ id: "s1", sync: "synced", children: [] }], closed: [] }] });
+    }
+    return new Response("{}", { status: 503 });
+  };
+  const hub = new EventHub();
+  const told = [];
+  const emit = hub.emit.bind(hub);
+  hub.emit = (id, type, data) => { if (type === "state_changed") told.push(data); return emit(id, type, data); };
+  const remote = createRemoteWorkspaces({ url: "http://workspaced", hub, fetchImpl, modelAuthSyncMs: 0, stateTimeoutMs: 40, stateLimitMs: 1_000, stateFreshMs: 600 });
+  try {
+    // Two browsers load at once and neither gets an answer in time: one event when it lands, not one each.
+    await Promise.all([remote.refresh(), remote.refresh()]);
+    assert.deepEqual(told, [], "nothing to tell until the worker answers");
+    await pause(150);
+    assert.deepEqual(told, [{ workspace: "ws-eco" }]);
+
+    // The worker stays slow, but its last answer is fresh and shows: no event, or every poll would cause the next.
+    const [shown] = (await remote.refresh()).projects;
+    assert.equal(shown.sessions[0].sync, "synced");
+    await pause(150);
+    assert.equal(told.length, 1, "a late answer that only replaces a fresh one is not announced");
+
+    // A worker that never answers announces nothing.
+    delay = 3_000;
+    await pause(700);
+    await remote.refresh();
+    await pause(100);
+    assert.equal(told.length, 1);
+  } finally { remote.stop(); }
+});
+
 test("web passes sync words on from a worker's answer under a minute old, and never keeps them on disk", async () => {
   let state = "running";
   let delay = 0;
