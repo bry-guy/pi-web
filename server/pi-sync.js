@@ -90,8 +90,8 @@ export async function syncedConversations({ timeoutMs = 1_500 } = {}) {
   return new Map(listItems((await client.list()).sessions, await loadPiSyncModule()).map(item => [item.sessionId, item]));
 }
 
-// The sync server's list as this process last got it. /api/state must not wait for another server, so reading it
-// never waits: a reading older than 30 seconds starts a refresh for the next one.
+// The sync server's list as this process last got it. Reading it never waits: a reading older than 30 seconds
+// starts a refresh for the next one. /api/state waits for that refresh, but only briefly (conversationsSoon).
 const KNOWN_TTL_MS = 30_000;
 let known = { at: -Infinity, items: null, self: null, loading: null };
 
@@ -104,6 +104,16 @@ export function knownConversations({ list = syncedConversations, device = ownDev
       .catch(() => { known = { at: Date.now(), items: null, self: null, loading: null }; });
   }
   return known.items && now - known.at < 2 * KNOWN_TTL_MS ? { items: known.items, self: known.self, at: known.at } : null;
+}
+
+/**
+ * knownConversations, once a read under way has answered or `waitMs` has passed. An answer after an idle minute
+ * would otherwise carry no sync words; it can wait this long because web shows a worker's last answer meanwhile.
+ */
+export async function conversationsSoon(waitMs = 1_000, options) {
+  knownConversations(options);
+  if (known.loading) await Promise.race([known.loading, new Promise(resolve => setTimeout(resolve, waitMs).unref())]);
+  return knownConversations(options);
 }
 
 const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
