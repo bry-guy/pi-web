@@ -167,6 +167,148 @@ test("delete refuses a session whose prompt arrived while it was being looked up
   assert.ok(supervisor.paths.has("session-1"), "nothing was removed");
 });
 
+// A loaded session whose extensions take `shutdownMs` to shut down; `steps` records what happens to it.
+function liveSession(supervisor, id, steps, shutdownMs = 0) {
+  supervisor.live.set(id, {
+    // pi-sync uploads, releases its lease and stops polling on session_shutdown.
+    session: {
+      sessionId: id,
+      extensionRunner: { emit: async event => { steps.push(`${event.type}:${supervisor.isLive(id) ? "listed" : "let go"}`); await new Promise(resolve => setTimeout(resolve, shutdownMs)); steps.push("shutdown over"); } },
+      dispose: () => steps.push("dispose"),
+    },
+    unsubscribe: () => steps.push("unsubscribe"),
+  });
+}
+
+test("unloading a session shuts its extensions down and lets go of it without touching its file", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "piweb-unload-"));
+  const file = path.join(dir, "s1.jsonl");
+  fs.writeFileSync(file, '{"type":"session","id":"s1"}\n');
+  const steps = [];
+  const supervisor = new RealSupervisor({ emit() {} });
+  supervisor.paths.set("s1", file);
+  liveSession(supervisor, "s1", steps);
+  (supervisor.opened ??= new Set()).add("s1");
+  try {
+    await supervisor.unload("s1");
+    assert.deepEqual(steps, ["session_shutdown:let go", "shutdown over", "unsubscribe", "dispose"]);
+    assert.equal(supervisor.isOpen("s1"), false);
+    assert.equal(supervisor.unloading.size, 0);
+    assert.equal(fs.readFileSync(file, "utf8"), '{"type":"session","id":"s1"}\n');
+    assert.ok(supervisor.paths.has("s1"), "the session is still known, and opens again");
+    await supervisor.unload("s1");
+    assert.equal(steps.length, 4, "unloading what is not loaded does nothing");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a session being unloaded is not loaded again, nor disposed, until its shutdown is over", async () => {
+  const steps = [];
+  const supervisor = new RealSupervisor({ emit() {} });
+  supervisor.paths.set("s1", "/tmp/pi-web-no-such-s1.jsonl");
+  supervisor._discover = async () => true;
+  supervisor._preferredModel = async () => null;
+  supervisor._attach = async id => { steps.push("loaded again"); const st = { session: { sessionId: id } }; supervisor.live.set(id, st); return st; };
+  // The shutdown (pi-sync's last upload, say) takes longer than a close waits for it.
+  supervisor.unloadWaitMs = 10;
+  liveSession(supervisor, "s1", steps, 80);
+  const started = Date.now();
+  await supervisor.unload("s1");
+  assert.ok(Date.now() - started < 70, "the close does not wait for a slow shutdown");
+  assert.deepEqual(steps, ["session_shutdown:let go"], "and the session is not disposed under its extensions: that would cut the upload");
+  // A prompt or an open in that window waits, instead of starting a second instance of the session.
+  await supervisor._attachById("s1");
+  assert.deepEqual(steps, ["session_shutdown:let go", "shutdown over", "unsubscribe", "dispose", "loaded again"]);
+  assert.equal(supervisor.unloading.size, 0);
+
+  // A shutdown that never ends is given up on, so the session can load again.
+  supervisor.unloadLimitMs = 30;
+  steps.length = 0;
+  supervisor.live.get("s1").session.extensionRunner = { emit: () => new Promise(() => {}) };
+  supervisor.live.get("s1").session.dispose = () => steps.push("dispose");
+  // The supervisor's own timers do not keep a process alive; this one stands in for the running server.
+  const running = setTimeout(() => {}, 5_000);
+  try {
+    await supervisor.unload("s1");
+    await supervisor._attachById("s1");
+  } finally { clearTimeout(running); }
+  assert.deepEqual(steps, ["dispose", "loaded again"]);
+});
+
+test("a detached copy is attached as it loads: a message waits for it, and one that cannot be attached is not used", async () => {
+  const previous = { url: process.env.PI_SYNC_SERVER_URL, home: process.env.PI_WEB_HOME };
+  process.env.PI_SYNC_SERVER_URL = "http://sync.test";
+  process.env.PI_WEB_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "piweb-load-attach-"));
+  const ran = [];
+  let bound = new Set();
+  let finishAttach = null;
+  // pi-sync's /sync attach: it resolves when the test lets it, and binds the session only when `binds`.
+  let binds = true;
+  const supervisor = new RealSupervisor({ emit() {} });
+  supervisor.paths.set("s1", "/tmp/pi-web-no-such-s1.jsonl");
+  supervisor._discover = async () => true;
+  supervisor._preferredModel = async () => null;
+  supervisor._attach = async id => {
+    const st = { pendingMessages: [], unsubscribe() {}, session: {
+      sessionId: id, model: { provider: "test", id: "model", api: "test" }, isStreaming: false, dispose() {},
+      prompt: async text => { ran.push(`prompt ${text}`); },
+      extensionRunner: {
+        emit: async () => {},
+        createCommandContext: () => ({}),
+        getCommand: name => name !== "sync" ? undefined : { handler: async args => {
+          ran.push(`/sync ${args}`);
+          await new Promise(resolve => { finishAttach = resolve; });
+          if (binds) bound = new Set([id]);
+        } },
+      },
+    } };
+    supervisor.live.set(id, st);
+    return st;
+  };
+  supervisor.syncCopy = id => ({ head: "e1", linked: true, detached: !bound.has(id) });
+  let listed = async () => new Map([["s1", {}]]);
+  supervisor.shareDeps = { listed: () => listed(), bound: () => bound };
+  const turn = () => new Promise(resolve => setTimeout(resolve, 5));
+  try {
+    // Selecting it in the browser loads it (its context is read); a message sent right away arrives during the attach.
+    const selected = supervisor._attachById("s1");
+    await turn();
+    const sent = supervisor.message("s1", "hello", "prompt");
+    await turn();
+    assert.deepEqual(ran, ["/sync attach"], "the message waits: until the attach is over the copy may be stale");
+    finishAttach();
+    await Promise.all([selected, sent]);
+    await turn();
+    assert.deepEqual(ran, ["/sync attach", "prompt hello"]);
+    await supervisor.message("s1", "more", "prompt");
+    await turn();
+    assert.deepEqual(ran, ["/sync attach", "prompt hello", "prompt more"], "once attached, nothing is asked again");
+
+    // pi-sync's command comes back without an error, but leaves no binding: the copy is still detached.
+    await supervisor.unload("s1");
+    bound = new Set();
+    binds = false;
+    ran.length = 0;
+    const refused = supervisor.message("s1", "into the stale copy", "prompt");
+    await turn();
+    finishAttach();
+    await assert.rejects(refused, error => error.code === "sync_detached" && error.status === 409 && /not syncing: pi-sync did not attach it/.test(error.message));
+    assert.deepEqual(ran, ["/sync attach"], "nothing was typed into it");
+    assert.equal(supervisor.isLive("s1"), false, "and it is not left loaded");
+
+    // One the sync server does not list loads as the local conversation it is.
+    listed = async () => new Map();
+    ran.length = 0;
+    await supervisor.message("s1", "local", "prompt");
+    await turn();
+    assert.deepEqual(ran, ["prompt local"]);
+  } finally {
+    for (const [name, value] of [["PI_SYNC_SERVER_URL", previous.url], ["PI_WEB_HOME", previous.home]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("overlapping prompt admission is rejected before SDK streaming begins", async () => {
   let settle;
   const supervisor = new RealSupervisor({});
@@ -859,8 +1001,13 @@ test("a session file's summary says what its copy holds for sync: its head, a de
   assert.equal(supervisor.syncCopy("s"), null, "an unknown session");
   supervisor.paths.set("s", file);
   supervisor._sessionSummary(SessionManager, file);
+  let bound = new Set();
+  supervisor.shareDeps = { bound: () => bound };
   const copy = supervisor.syncCopy("s");
   assert.deepEqual([copy.head, copy.detached, copy.has("e1"), copy.has("e9")], ["e2", true, true, false]);
+  // pi-sync's binding changes without the file: a bound copy is syncing, whatever its marker says.
+  bound = new Set(["s"]);
+  assert.equal(supervisor.syncCopy("s").detached, false);
 });
 
 test("a prime report is a custom message with no model turn, shown in the transcript and live", async () => {

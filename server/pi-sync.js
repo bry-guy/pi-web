@@ -95,7 +95,7 @@ export async function syncedConversations({ timeoutMs = 1_500 } = {}) {
 const KNOWN_TTL_MS = 30_000;
 let known = { at: -Infinity, items: null, self: null, loading: null };
 
-/** { items, self } (the conversations by id, this device's sync name), or null: no sync server, no answer, or one over a minute old. */
+/** { items, self, at } (the conversations by id, this device's sync name, when the list was read), or null: no sync server, no answer, or one over a minute old. */
 export function knownConversations({ list = syncedConversations, device = ownDevice, now = Date.now() } = {}) {
   if (now - known.at >= KNOWN_TTL_MS && !known.loading) {
     known.loading = Promise.resolve().then(() => list({ timeoutMs: 5_000 }))
@@ -103,21 +103,43 @@ export function knownConversations({ list = syncedConversations, device = ownDev
       // No answer: nothing is known until the next one, rather than the old list.
       .catch(() => { known = { at: Date.now(), items: null, self: null, loading: null }; });
   }
-  return known.items && now - known.at < 2 * KNOWN_TTL_MS ? { items: known.items, self: known.self } : null;
+  return known.items && now - known.at < 2 * KNOWN_TTL_MS ? { items: known.items, self: known.self, at: known.at } : null;
 }
+
+const agentDir = () => process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
 
 /** The name pi-sync gives this device (its extension's own rule), so a lease or a visit of ours is not "elsewhere". */
 async function ownDevice() {
   const module = await loadPiSyncModule();
-  const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-  return module.loadConfig(module.configPaths(agentDir)).deviceLabel || module.defaultDeviceLabel(agentDir);
+  return module.loadConfig(module.configPaths(agentDir())).deviceLabel || module.defaultDeviceLabel(agentDir());
+}
+
+// pi-sync's bindings on this machine (sync-bindings.json in the agent directory), read again when the file changes.
+let bindings = { stamp: null, ready: new Set() };
+
+/** The sessions pi-sync is syncing here: those with a ready binding. A binding, not a marker in the file, is what makes it sync a turn. */
+export function boundSessions() {
+  const file = path.join(agentDir(), "sync-bindings.json");
+  let stamp = "none";
+  try { const stat = fs.statSync(file); stamp = `${stat.mtimeMs}:${stat.size}`; } catch { /* no bindings yet */ }
+  if (stamp === bindings.stamp) return bindings.ready;
+  let ready = new Set();
+  if (stamp !== "none") {
+    try { ready = new Set(JSON.parse(fs.readFileSync(file, "utf8")).bindings.filter(binding => binding?.state === "ready").map(binding => binding.nativeSessionId)); }
+    // Unreadable this once (a torn read): keep the last reading and look again next time.
+    catch { return bindings.ready; }
+  }
+  bindings = { stamp, ready };
+  return ready;
 }
 
 /**
- * What a session file holds, for comparing with the sync server: its head entry, whether it was detached here
- * (pi-sync's last `pi-sync-link` entry; a detached copy never syncs, whatever the server has), and has(entryId).
+ * What a session file holds, for comparing with the sync server: its head entry, has(entryId), and whether the
+ * copy is detached: it carries pi-sync's `pi-sync-link` marker (`linked`) and pi-sync holds no ready binding for
+ * it (`bound`). Either value of the marker counts: /sync attach clears it before it enrolls, so a cleared marker
+ * without a binding is an attach that did not finish; and with a binding the copy syncs whatever the marker says.
  */
-export function copyFacts(entries, head) {
+export function copyFacts(entries, head, bound = false) {
   const link = entries.findLast(entry => entry.type === "custom" && entry.customType === "pi-sync-link");
   const ids = `\n${entries.map(entry => entry.id).join("\n")}\n`;
   // pi-sync's own rule (localChanged): a model or thinking switch after the last upload waits for the next turn.
@@ -125,7 +147,27 @@ export function copyFacts(entries, head) {
     const at = entries.findIndex(entry => entry.id === id);
     return at >= 0 && entries.slice(at + 1).every(entry => entry.type === "model_change" || entry.type === "thinking_level_change");
   };
-  return { head: head || entries.at(-1)?.id || null, detached: link?.data?.detached === true, has: id => !!id && ids.includes(`\n${id}\n`), onlySettingsAfter };
+  return { head: head || entries.at(-1)?.id || null, linked: !!link, detached: !!link && !bound, has: id => !!id && ids.includes(`\n${id}\n`), onlySettingsAfter };
+}
+
+/**
+ * Before a conversation is used here: a detached copy (`copy`: copyFacts) that the sync server lists is attached,
+ * since typing into it would fork the conversation. `attach` runs pi-sync's /sync attach in the loaded session.
+ * Nothing to do (false) for a copy that is not detached, without a sync server, or for a conversation the sync
+ * server does not list: that one stays local. Throws (code sync_detached, status 409) when the sync server does not
+ * answer, the attach fails, or it leaves no ready binding: only the binding proves pi-sync took the copy up.
+ */
+export async function attachDetached(id, copy, attach, { listed = syncedConversations, bound = boundSessions } = {}) {
+  if (!copy?.detached || !syncConfig(loadConfig()).serverUrl) return false;
+  const refuse = why => Object.assign(new Error(`This conversation is not syncing: ${why} Try again.`), { code: "sync_detached", status: 409 });
+  let items;
+  try { items = await listed(); }
+  catch (error) { throw refuse(`the sync server did not answer (${error.message || error}).`); }
+  if (!items?.has(id)) return false;
+  try { await attach(); }
+  catch (error) { throw refuse(`${String(error.message || error).replace(/\.$/, "")}.`); }
+  if (!bound().has(id)) throw refuse("pi-sync did not attach it.");
+  return true;
 }
 
 /**
@@ -141,35 +183,34 @@ export function elsewhere(item, copy, self = null) {
 
 /**
  * A row's words for the copy here against the server's list (`items`), or null for a copy not read. "synced" only
- * when both end in the same entry, or this copy has only model and thinking switches since; a copy with more is "not uploaded yet"; a detached one is "not synced".
+ * when both end in the same entry, or this copy has only model and thinking switches since; a copy with more is
+ * "not uploaded yet". Where the conversation went on comes first: a detached copy reads "not synced" only when
+ * the server is not past it and no other device holds it.
  */
 export function syncStanding(items, id, copy, self = null) {
   if (!copy?.head) return null;
   const item = items.get(id);
-  if (!item || copy.detached) return "not synced";
+  if (!item) return "not synced";
   const away = elsewhere(item, copy, self);
   if (away) return `${away.where} · ${away.when}`;
+  if (copy.detached) return "not synced";
   return item.headEntryId === copy.head || copy.onlySettingsAfter(item.headEntryId) ? "synced" : "not uploaded yet";
 }
 
-/**
- * Gives each session of `projects` (as /api/state lists them) its sync words, and moves an ended copy that another
- * device holds or has continued from `ended` to `moved`: it is that device's conversation now, not a past session.
- */
-export function labelProjects(projects, { items, self }, copyOf) {
-  const label = nodes => {
-    for (const node of nodes || []) {
-      const words = syncStanding(items, node.id, copyOf(node.id), self);
-      if (words) node.sync = words;
-      label(node.children);
-    }
-  };
+/** Gives each of `nodes` (sessions or chats as /api/state lists them, with their forks) its sync words. */
+export function labelSessions(nodes, { items, self }, copyOf) {
+  for (const node of nodes || []) {
+    const words = syncStanding(items, node.id, copyOf(node.id), self);
+    if (words) node.sync = words;
+    labelSessions(node.children, { items, self }, copyOf);
+  }
+}
+
+/** Gives each session of `projects`, open or closed, its sync words. */
+export function labelProjects(projects, synced, copyOf) {
   for (const project of projects) {
-    label(project.sessions);
-    if (!project.ended) continue;
-    const away = new Map(project.ended.map(s => [s.id, items.has(s.id) ? elsewhere(items.get(s.id), copyOf(s.id), self) : null]));
-    project.moved = project.ended.filter(s => away.get(s.id)).map(s => ({ id: s.id, title: s.title, ...away.get(s.id), updatedAt: items.get(s.id).updatedAt }));
-    project.ended = project.ended.filter(s => !away.get(s.id));
+    labelSessions(project.sessions, synced, copyOf);
+    labelSessions(project.closed, synced, copyOf);
   }
 }
 
