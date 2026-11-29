@@ -57,13 +57,14 @@ function startFakeRelay(token = "ctrl-tok") {
       resolve({
         url: `http://127.0.0.1:${port}`,
         posted,
+        connected: () => sseClients.size > 0,
         setSessions(next) {
           sessions = next;
           const frame = `event: sessions\ndata: ${JSON.stringify({ sessions })}\n\n`;
           for (const c of sseClients) c.write(frame);
         },
-        emitEvent(sessionId, event) {
-          const frame = `event: session_event\ndata: ${JSON.stringify({ sessionId, event })}\n\n`;
+        emitEvent(sessionId, event, extra = {}) {
+          const frame = `event: session_event\ndata: ${JSON.stringify({ sessionId, event, ...extra })}\n\n`;
           for (const c of sseClients) c.write(frame);
         },
         close() {
@@ -229,6 +230,63 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     const offlineMsg = await app.request("/sessions/r-1/message", { method: "POST", body: JSON.stringify({ text: "late" }) });
     assert.equal(offlineMsg.status, 503);
     assert.equal((await offlineMsg.json()).error, "host_offline");
+  } finally {
+    rs.stop();
+    await relay.close();
+  }
+});
+
+test("a watch-only stream reaches the hub under its session id, marked with its device, and is no remote session", async () => {
+  const relay = await startFakeRelay("ctrl-tok");
+  const hub = new EventHub();
+  const frames = [];
+  hub.addClient(frame => { if (frame.startsWith("id:")) frames.push(JSON.parse(frame.split("\ndata: ")[1])); });
+  const notified = [];
+  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, onEvent: evt => notified.push(evt), log: () => {} });
+  const app = new Hono();
+  registerRemoteSessionRoutes(app, rs);
+  app.all("*", c => c.json({ worker: true }));
+  const watchOnly = { watchOnly: true, device: "laptop" };
+  const settle = async check => { for (let i = 0; i < 60 && !check(); i++) await new Promise(r => setTimeout(r, 15)); };
+  const of = id => frames.filter(f => f.sessionId === id).map(f => f.type);
+
+  relay.setSessions([{ sessionId: "s-1", hostId: "h-1", device: "laptop", cwd: "/p", streaming: true, watchOnly: true }]);
+  rs.start();
+  try {
+    await settle(relay.connected);
+    // Joined mid-turn: no turn_start was seen, and the message's id is the one its saved copy will have.
+    relay.emitEvent("s-1", { type: "message_start", role: "assistant", parentId: "u1" }, watchOnly);
+    relay.emitEvent("s-1", { type: "text_delta", delta: "Look" }, watchOnly);
+    relay.emitEvent("s-1", { type: "tool_start", toolId: "call-1", name: "bash", args: { command: "ls" } }, watchOnly);
+    await settle(() => of("s-1").includes("tool_start"));
+    assert.deepEqual(of("s-1"), ["turn_start", "message_start", "text_delta", "tool_start"]);
+    assert.deepEqual(frames.filter(f => f.sessionId === "s-1").map(f => f.watch), ["laptop", "laptop", "laptop", "laptop"]);
+    assert.equal(frames.find(f => f.type === "text_delta").messageId, "a:u1");
+
+    // Not a device, not a remote session: its routes stay the worker's, so nothing can be sent to the laptop.
+    assert.deepEqual(rs.list(), []);
+    assert.deepEqual([rs.owns("s-1"), rs.wasKnown("s-1")], [false, false]);
+    assert.equal(frames.some(f => f.type === "remote_sessions" && f.sessions.length), false);
+    for (const [method, path] of [["GET", "transcript"], ["POST", "message"], ["POST", "stop"], ["POST", "close"], ["POST", "model"]]) {
+      assert.deepEqual(await (await app.request(`/sessions/s-1/${path}`, { method, body: method === "POST" ? "{}" : undefined })).json(), { worker: true });
+    }
+    assert.deepEqual(relay.posted, []);
+    assert.deepEqual(notified, []);
+
+    // The device stops publishing without a turn_end (it quit): the turn stops looking like it runs.
+    relay.setSessions([]);
+    await settle(() => of("s-1").includes("turn_end"));
+    assert.equal(frames.findLast(f => f.sessionId === "s-1").watch, "laptop");
+
+    // A turn of this pi-web's own worker is already on the hub; its watch-only copy is not passed a second time.
+    hub.emit("s-2", "turn_start", { turnId: "t" });
+    relay.emitEvent("s-2", { type: "message_start", role: "assistant", parentId: "u9" }, { watchOnly: true, device: "web-proj" });
+    relay.emitEvent("s-2", { type: "text_delta", delta: "twice?" }, { watchOnly: true, device: "web-proj" });
+    // Joined mid-message (no message_start seen): a delta carrying parentId still opens the message under its saved id.
+    relay.emitEvent("s-1", { type: "text_delta", delta: "marker", parentId: "u2" }, watchOnly);
+    await settle(() => frames.some(f => f.sessionId === "s-1" && f.delta === "marker"));
+    assert.equal(frames.find(f => f.delta === "marker").messageId, "a:u2");
+    assert.deepEqual(of("s-2"), ["turn_start"]);
   } finally {
     rs.stop();
     await relay.close();
