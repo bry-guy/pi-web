@@ -1,8 +1,7 @@
-// Session lifecycle is deliberately independent of Git lifecycle.
-// Closing archives the conversation only; worktrees and branches remain
-// available to agents, terminals, and other sessions.
+// A conversation has no lifecycle: closing one only takes it off the sidebar, and
+// opening it puts it back. Worktrees and branches are never touched by either.
 import path from "node:path";
-import { loadBindings, loadClosed, loadConfig, saveBindings, saveClosed, syncConfig } from "./config.js";
+import { loadBindings, loadClosed, loadConfig, saveBindings, saveClosed } from "./config.js";
 import { sessionWorkspace, sessionsUsingWorkspaceAsync } from "./domain.js";
 import * as ws from "./workspaces.js";
 
@@ -58,34 +57,36 @@ function descendantsOf(sup, sessionId) {
   });
 }
 
-// End a session and its descendants: stop a running turn, withdraw it from
-// pi-sync on this device (the server copy stays), then archive it.
+// Close a conversation and its forks: stop a running turn, let go of it here, and take it off the sidebar.
+// Unloading shuts its extensions down, so pi-sync uploads what is left, releases its lease and stops polling.
+// Nothing is written into the conversation: it stays shared, and opens again like any other.
 export async function closeSession(sup, hub, sessionId, { report = null } = {}) {
   const sessionIds = [sessionId, ...(await descendantsOf(sup, sessionId))];
-  report?.({ type: "phase", phase: "archive-read", message: "Reading the archived-session marker." });
-  // Read first: a corrupt archive fails before anything is stopped or detached.
-  const closed = loadClosed();
+  report?.({ type: "phase", phase: "closed-read", message: "Reading the list of closed conversations." });
+  // Read first: a corrupt list fails before anything is stopped.
+  loadClosed();
+  // Messages queued behind a turn live only in the loaded session, and a stopped turn does not send them.
+  // Unloading would drop them, so they are sent or cleared first.
+  if (sessionIds.some(id => { const queue = sup.queue?.(id); return queue?.steering?.length || queue?.followUp?.length; })) throw failure("session_queued");
   for (const id of sessionIds) {
     if (sup.isStreaming?.(id)) {
       report?.({ type: "phase", phase: "stop", message: `Stopping the running turn in ${id}.` });
       await sup.stop(id).catch(() => undefined);
     }
-    // The pi-sync extension only runs in open sessions; on an unsynchronized one detach is a no-op.
-    if (syncConfig().serverUrl && sup.isOpen?.(id)) {
-      report?.({ type: "phase", phase: "sync-detach", message: `Withdrawing ${id} from synchronization.` });
-      // A failed detach must not keep the session open; the warning is in the operation log.
-      await sup.command(id, "/sync detach").catch(error => report?.({ type: "warning", phase: "sync-detach", message: `Could not withdraw from sync: ${error.message || error}` }));
-    }
+    // A failed unload must not keep it on the sidebar; the warning is in the operation log.
+    await sup.unload?.(id).catch(error => report?.({ type: "warning", phase: "unload", message: `Could not unload ${id}: ${error.message || error}` }));
   }
+  report?.({ type: "phase", phase: "closed-write", message: "Writing the list of closed conversations." });
+  // Read again and write with nothing awaited between: a close running beside this one keeps its ids.
+  const closed = loadClosed();
   for (const id of sessionIds) closed.add(id);
-  report?.({ type: "phase", phase: "archive-write", message: "Writing the archived-session marker." });
   saveClosed(closed);
   report?.({ type: "phase", phase: "session-event", message: "Emitting the session-closed event." });
   for (const id of sessionIds) hub.emit(id, "session_closed", { sessionId: id });
-  return { closed: true, archived: true };
+  return { closed: true };
 }
 
-// After an end: a worktree that no session uses any more, is clean and is merged into
+// After a close: a worktree that no open session uses any more, is clean and is merged into
 // main can be deleted. Returns what the client needs to offer that, or null.
 export async function cleanupCandidate(sup, workspacePath) {
   if (!workspacePath) return null;
@@ -101,12 +102,25 @@ export async function cleanupCandidate(sup, workspacePath) {
   return { projectId: found.project.id, branch: context.branch, primaryBranch };
 }
 
-// Undo an end: unarchive the session and its forks. A pi-sync detach stays in the
-// conversation, so a restored session is not shared again until attached.
+// Opens a closed conversation: it and its forks go back on the sidebar, and pi-sync catches them up when they
+// load, as it does any conversation. A detached copy is loaded first, which attaches it when the sync server lists
+// the conversation (the supervisor does that for every load); when that fails nothing opens, since typing into the
+// stale copy would fork the conversation. Returns { restored, syncError? }.
 export async function restoreSession(sup, hub, sessionId) {
+  if (!loadClosed().has(sessionId)) return { restored: false };
+  const ids = [sessionId, ...(await descendantsOf(sup, sessionId))];
+  const loaded = [];
+  for (const id of ids.filter(id => sup.syncCopy?.(id)?.detached)) {
+    try { await sup.load(id); loaded.push(id); }
+    catch (error) {
+      // Those attached before it are let go again: nothing holds or polls a conversation that stays closed.
+      for (const done of loaded) await sup.unload?.(done).catch(() => undefined);
+      return { restored: false, syncError: error.message || String(error) };
+    }
+  }
+  // Read and written with nothing awaited between, so a close or an open running beside this one is not lost.
   const closed = loadClosed();
-  if (!closed.has(sessionId)) return { restored: false };
-  for (const id of [sessionId, ...(await descendantsOf(sup, sessionId))]) closed.delete(id);
+  for (const id of ids) closed.delete(id);
   saveClosed(closed);
   hub.emit(sessionId, "session_meta", {});
   return { restored: true };

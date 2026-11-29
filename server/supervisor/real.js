@@ -10,13 +10,13 @@ import { exportSyncEnvironment, loadBindings, loadConfig, prepareSessionVisibili
 import { commandInfo, parseSlashCommand } from "../commands.js";
 import { activityFromEntry, activityFromToolResult, normalizeActivity } from "../activity.js";
 import { SubagentActivityStore } from "../subagent-activity.js";
-import { FOLLOW_UP_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, publicError, updatePackages } from "../pi-configuration.js";
+import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, isPiAntigravitySource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
 import { PRIME_SESSION } from "../follow-ups.js";
 import { GitHubClient } from "../github.js";
 import { findProjectByWorkspace } from "../lifecycle.js";
 import { gitCredentialEnvironment } from "../git-credentials.js";
 import { resolveProjectEnvironment } from "../project-environment.js";
-import { activePiSyncExtensionPath } from "../pi-sync.js";
+import { activePiSyncExtensionPath, attachDetached, boundSessions, copyFacts } from "../pi-sync.js";
 import { ExtensionUiHost } from "../extension-ui.js";
 import { writeLog } from "../logging.js";
 
@@ -48,17 +48,15 @@ export function isPackageSetupFailure(error) {
 }
 
 // Subscription providers that ship as Pi extensions. Only their providers are taken, not their tools or commands.
-const PROVIDER_EXTENSIONS = [
-  path.join(path.dirname(createRequire(import.meta.url).resolve("pi-antigravity/package.json")), "src", "index.ts"),
-];
+const PI_ANTIGRAVITY_EXTENSION = path.join(path.dirname(createRequire(import.meta.url).resolve("pi-antigravity/package.json")), "src", "index.ts");
 
-async function registerExtensionProviders(SDKModule, runtime) {
+async function registerExtensionProviders(SDKModule, runtime, extensionPaths) {
   const loader = new SDKModule.DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: SDKModule.getAgentDir(),
     settingsManager: SDKModule.SettingsManager.inMemory(),
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    additionalExtensionPaths: PROVIDER_EXTENSIONS,
+    additionalExtensionPaths: extensionPaths,
   });
   await loader.reload();
   const { errors, runtime: extensionRuntime } = loader.getExtensions();
@@ -119,6 +117,10 @@ export class RealSupervisor {
     this.runtime = null;         // shared ModelRuntime for all attached sessions
     this.runtimePromise = null;   // prevents concurrent runtime initialization
     this.attachPromises = new Map(); // sessionId -> in-flight attach
+    this.sharing = new Map();        // sessionId -> a detached copy being attached to pi-sync as it loads
+    this.unloading = new Map();      // sessionId -> its shutdown still under way; a load of that id waits for it
+    this.unloadWaitMs = 5_000;       // how long a close waits for that shutdown
+    this.unloadLimitMs = 30_000;     // when a shutdown that never ends is given up on
     this.pendingPrompts = new Map();
     this.preferredPaths = new Map();
     this.sessionCreateTail = Promise.resolve(); // serialize SDK resource setup
@@ -142,13 +144,34 @@ export class RealSupervisor {
     })().catch(error => console.warn(`pi-ez-web: Pi packages were not updated: ${publicError(error)}`));
   }
 
+  /** Whether the worker's packages (profile and PI_WEB_PACKAGES) include @estebanforge/pi-antigravity-bridge. */
+  async _antigravityBridgeConfigured(SDKModule) {
+    const agentDir = SDKModule.getAgentDir();
+    const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
+    return (settingsManager.getGlobalSettings().packages || []).some(pkg => isAntigravityBridgeSource(sourceOf(pkg)));
+  }
+
+  // pi-antigravity and the bridge both register the `antigravity` provider, and Pi merges a second registration
+  // into the first key by key, so only one of them may ever register: the bridge when it is configured.
+  async _providerExtensions(SDKModule) {
+    this.antigravityBridge = await this._antigravityBridgeConfigured(SDKModule);
+    if (!this.antigravityBridge) return [PI_ANTIGRAVITY_EXTENSION];
+    const agentDir = SDKModule.getAgentDir();
+    await this.updatePackages();
+    const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
+    const { extensions } = await new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }).resolve();
+    this.piAntigravityPaths = new Set(extensions.filter(extension => isPiAntigravitySource(extension.metadata?.source)).map(extension => extension.path));
+    return extensions.filter(extension => extension.enabled && isAntigravityBridgeSource(extension.metadata?.source)).map(extension => extension.path);
+  }
+
   async _modelRuntime() {
     if (this.runtime) return this.runtime;
     if (!this.runtimePromise) {
       const initializing = (async () => {
         const SDKModule = await SDK();
         const runtime = await SDKModule.ModelRuntime.create();
-        await registerExtensionProviders(SDKModule, runtime).catch(error => console.error("pi-ez-web: extension providers unavailable", publicError(error?.message || String(error))));
+        await this._providerExtensions(SDKModule)
+          .then(extensionPaths => registerExtensionProviders(SDKModule, runtime, extensionPaths)).catch(error => console.error("pi-ez-web: extension providers unavailable", publicError(error?.message || String(error))));
         this.runtime = runtime;
         return runtime;
       })();
@@ -221,7 +244,7 @@ export class RealSupervisor {
     if (stamp && cached?.stamp === stamp) return cached;
     let manager;
     try { manager = SessionManager.open(filePath); } catch { /* malformed/removed session */ }
-    const summary = { stamp, cwd: manager?.getCwd?.() || null, model: modelRefFromEntries(manager?.getBranch?.() || []) };
+    const summary = { stamp, cwd: manager?.getCwd?.() || null, model: modelRefFromEntries(manager?.getBranch?.() || []), sync: copyFacts(manager?.getEntries?.() || [], manager?.getLeafId?.()) };
     if (stamp) this.sessionSummaries.set(filePath, summary);
     else this.sessionSummaries.delete(filePath);
     return summary;
@@ -245,6 +268,17 @@ export class RealSupervisor {
   _boundCwd(id, fallback) {
     const bindings = loadBindings();
     return bindings[id]?.workspacePath || this.live.get(id)?.cwd || this.info.get(id)?.cwd || fallback || null;
+  }
+
+  /**
+   * What the copy of session `id` here holds, for comparing with the sync server (pi-sync.js copyFacts); null when
+   * its file is not known. `detached` joins the file's marker with pi-sync's bindings, which change without the file.
+   */
+  syncCopy(id) {
+    const file = this.paths.get(id) || this.info.get(id)?.path;
+    if (!file) return null;
+    const facts = (sdk?.SessionManager ? this._sessionSummary(sdk.SessionManager, file) : this.sessionSummaries.get(file))?.sync;
+    return facts ? { ...facts, detached: facts.linked && !(this.shareDeps?.bound || boundSessions)().has(id) } : null;
   }
 
   async _discover(id) {
@@ -289,7 +323,9 @@ export class RealSupervisor {
       const syncExtensionPath = await activePiSyncExtensionPath();
       // A prime's session web collects follow-ups from (marked when web created it) also gets the follow-up tools.
       const prime = (sessionManager.getEntries?.() || []).some(entry => entry.type === "custom" && entry.customType === PRIME_SESSION);
-      const extensionPaths = [WEB_SUBAGENT_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
+      const bridge = !!this.antigravityBridge;
+      const piAntigravity = bridge ? this.piAntigravityPaths || new Set() : new Set();
+      const extensionPaths = [WEB_SUBAGENT_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
       const resolved = await this.piConfiguration.resolve();
       const configuredPackages = Array.isArray(resolved.settings?.packages) ? resolved.settings.packages : [];
       await this.updatePackages();
@@ -305,13 +341,18 @@ export class RealSupervisor {
           agentDir,
           settingsManager,
           additionalExtensionPaths: extensionPaths,
-          ...(syncExtensionPath ? { extensionsOverride: result => ({
+          ...(syncExtensionPath || bridge ? { extensionsOverride: result => ({
             ...result,
-            extensions: result.extensions.filter(extension =>
+            extensions: result.extensions.filter(extension => (
+              !syncExtensionPath ||
               !extension.commands?.has("sync") ||
               path.resolve(extension.path || "") === path.resolve(syncExtensionPath) ||
               !/(?:^|[/\\])pi-sync[/\\](?:.*[/\\])?extensions[/\\]sync\.[jt]s$/.test(extension.path || "")
-            ),
+            ) && !piAntigravity.has(extension.path)),
+            // A dropped extension's provider was queued while it loaded; Pi registers the queue regardless.
+            runtime: Object.assign(result.runtime, {
+              pendingProviderRegistrations: result.runtime.pendingProviderRegistrations.filter(item => !piAntigravity.has(item.extensionPath)),
+            }),
           }) } : {}),
         });
         if (resolveOnly) {
@@ -504,6 +545,12 @@ export class RealSupervisor {
         if (summary) {
           st.liveRecords.set(summary.id, summary);
           hub.emit(id, "summary", { record: summary });
+        }
+        const native = agyNativeToolRecord(entry);
+        if (native) {
+          st.liveRecords.set(native.id, native);
+          hub.emit(id, "tool_start", { toolId: native.id, name: native.tool, argsSummary: native.arg });
+          hub.emit(id, "tool_end", { toolId: native.id, ok: !native.meta, output: native.out, meta: native.meta });
         }
         const activity = activityFromEntry(entry);
         if (activity) {
@@ -705,7 +752,7 @@ export class RealSupervisor {
   }
 
   async message(id, text, mode, images = [], clientMessageId = null) {
-    const st = await this._attachById(id);
+    const st = await this._attachForInput(id);
     if (this.pendingPrompts.has(id) && !st.session.isStreaming) throw Object.assign(new Error("The conversation is busy."), { code: "session_busy" });
     if (!isUsableModel(st.session.model)) {
       throw Object.assign(new Error("model_required"), { code: "model_required" });
@@ -865,7 +912,7 @@ export class RealSupervisor {
       throw Object.assign(new Error("Use /export to download a session; importing files from the browser is not enabled yet."), { code: "command_usage" });
     }
 
-    const st = await this._attachById(id);
+    const st = await this._attachForInput(id);
     if (this.pendingPrompts.has(id) && !st.session.isStreaming) throw Object.assign(new Error("The conversation is busy."), { code: "session_busy" });
     const extensionCommand = st.session.extensionRunner?.getCommand?.(parsed.name);
     if (extensionCommand) {
@@ -896,7 +943,7 @@ export class RealSupervisor {
 
   /** Appends a read-only prime report to the conversation without a model call; mid-turn, pi defers it to the turn end. */
   async note(id, text, details) {
-    const st = await this._attachById(id);
+    const st = await this._attachForInput(id);
     await st.session.sendCustomMessage({ customType: PRIME_REPORT, content: text, display: true, details }, { triggerTurn: false });
   }
 
@@ -1137,13 +1184,48 @@ export class RealSupervisor {
   }
 
   async _attachByIdOnce(id) {
+    // A session being let go finishes its shutdown first: two instances of one session would both write its file.
+    await this.unloading.get(id);
     const st = this.live.get(id);
     if (st) return st;
     await this._discover(id);
     const file = this.paths.get(id) || this.info.get(id)?.path;
     if (!file) throw new Error("unknown session " + id);
-    return this._attach(id, this._boundCwd(id), await this._preferredModel(id));
+    const attached = await this._attach(id, this._boundCwd(id), await this._preferredModel(id));
+    await this._shareDetached(id);
+    // The attach may have replaced the session in place with the sync server's copy.
+    return this.live.get(id) || attached;
   }
+
+  /**
+   * A detached copy that the sync server lists is attached as it loads (pi-sync.js attachDetached). When that fails
+   * the session is let go again and the load fails with the reason, so nobody types into the stale copy.
+   */
+  async _shareDetached(id) {
+    const copy = this.syncCopy(id);
+    if (!copy?.detached) return;
+    const sharing = attachDetached(id, copy, async () => {
+      const runner = this.live.get(id)?.session.extensionRunner;
+      const command = runner?.getCommand?.("sync");
+      if (!command) throw new Error("pi-sync is not loaded");
+      await command.handler("attach", runner.createCommandContext());
+    }, this.shareDeps).catch(async error => { await this.unload(id); throw error; });
+    this.sharing.set(id, sharing);
+    try { await sharing; } finally { if (this.sharing.get(id) === sharing) this.sharing.delete(id); }
+  }
+
+  /**
+   * The loaded session for what writes into the conversation (a message, a command, a note). While a detached copy
+   * is being attached other requests already see the session; these wait, and fail when it could not be attached.
+   */
+  async _attachForInput(id) {
+    await this._attachById(id);
+    await this.sharing.get(id);
+    return this._attachById(id);
+  }
+
+  /** Loads a session for use, as opening it in the browser does. Throws (code sync_detached) for a detached copy that could not be attached. */
+  async load(id) { await this._attachForInput(id); }
 
   /** Messages waiting for the running turn: steering goes in at the next tool boundary, follow-ups after it ends. */
   queue(id) {
@@ -1167,13 +1249,13 @@ export class RealSupervisor {
     await st.session.abort();
   }
 
-  async _disposeLiveState(st, reason = "quit", targetSessionFile) {
+  async _disposeLiveState(st, reason = "quit", targetSessionFile, limitMs = 5000) {
     this.extensionUi.cancelSession(st.session.sessionId);
     const shutdown = Promise.resolve()
       .then(() => st.session.extensionRunner?.emit?.({ type: "session_shutdown", reason, ...(targetSessionFile ? { targetSessionFile } : {}) }))
       .catch(() => {});
     const timeout = new Promise(resolve => {
-      const timer = setTimeout(resolve, 5000);
+      const timer = setTimeout(resolve, limitMs);
       timer.unref?.();
     });
     await Promise.race([shutdown, timeout]);
@@ -1200,6 +1282,11 @@ export class RealSupervisor {
     report?.({ type: "phase", phase: "runtime-load", message: "Reloading Pi profile settings and resources." });
     await this.piConfiguration.state({ force: true, report });
     await this.updatePackages();
+    // The antigravity provider is chosen when the model runtime is created; no session holds it now.
+    if (this.runtime && await this._antigravityBridgeConfigured(await SDK()) !== !!this.antigravityBridge) {
+      this.runtime = null;
+      this.runtimePromise = null;
+    }
     if (sessionId) {
       try {
         report?.({ type: "phase", phase: "runtime-attach", message: `Attaching the refreshed resource runtime for ${sessionId}.` });
@@ -1297,6 +1384,26 @@ export class RealSupervisor {
     this.paths.delete(id);
     this.info.delete(id);
     this.opened?.delete(id);
+  }
+
+  /**
+   * Lets go of a session without touching its file. Its extensions shut down, so pi-sync uploads what is left,
+   * releases its lease and stops polling. The session leaves the map at once; its shutdown is kept in `unloading`
+   * until it is over, and the next load of the session waits for that (_attachByIdOnce). The session is disposed
+   * only then: disposing makes pi-sync's handler throw at its next step, which would cut a slow upload short.
+   * Returns once the shutdown is over, or after `unloadWaitMs` while it goes on.
+   */
+  async unload(id) {
+    const st = this.live.get(id);
+    this.live.delete(id);
+    this.opened?.delete(id);
+    if (st) {
+      const done = this._disposeLiveState(st, "quit", undefined, this.unloadLimitMs).finally(() => { if (this.unloading.get(id) === done) this.unloading.delete(id); });
+      this.unloading.set(id, done);
+    }
+    let timer;
+    await Promise.race([this.unloading.get(id), new Promise(resolve => { timer = setTimeout(resolve, this.unloadWaitMs); timer.unref?.(); })]);
+    clearTimeout(timer);
   }
 
   async rehome(id, newCwd) {
@@ -1588,7 +1695,7 @@ function modelRefFromEntries(entries) {
   return entry ? `${entry.provider}/${entry.modelId}` : null;
 }
 
-function assistantRecordId(parentId) { return `a:${parentId || "root"}`; }
+export function assistantRecordId(parentId) { return `a:${parentId || "root"}`; }
 function entryHasSubagentRevision(entry) {
   return [entry?.data, entry?.details, entry?.message?.details]
     .some(value => Number.isSafeInteger(Number(value?.revision)) && Number(value.revision) > 0);
@@ -1647,6 +1754,11 @@ export function entriesToRecords(entries) {
     if (entry.type === "custom" && entry.customType === "pi-summarize") {
       const summary = summaryRecord(entry);
       if (summary) records.push(summary);
+      continue;
+    }
+    const native = agyNativeToolRecord(entry);
+    if (native) {
+      records.push(native);
       continue;
     }
     if (entry.type === "custom_message" && entry.customType === PRIME_REPORT) {
@@ -1719,6 +1831,21 @@ function toolStartRecord(evt) {
   return {
     id: evt.toolCallId, role: "tool", tool: evt.toolName,
     arg: summarizeArgs(evt.toolName, evt.args), meta: "", out: "", at: Date.now(), running: true,
+  };
+}
+
+// The Antigravity bridge keeps agy's own tool steps as display-only session entries, never Pi tool calls.
+function agyNativeToolRecord(entry) {
+  if (entry?.type !== "custom" || entry.customType !== "agy-native-event") return null;
+  const data = entry.data || {};
+  const text = value => (typeof value === "string" ? value : "");
+  const failed = data.status === "failed";
+  return {
+    id: entry.id, role: "tool", tool: text(data.name) || "Antigravity",
+    arg: text(data.path) || text(data.command).split(/\r?\n/, 1)[0].trim(),
+    meta: failed ? "error" : "",
+    out: (!failed && text(data.diff)) || text(data.output),
+    at: entryTime(entry),
   };
 }
 

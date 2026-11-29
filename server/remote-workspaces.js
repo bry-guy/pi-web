@@ -106,7 +106,7 @@ export function workerModelAuth(content) {
   return JSON.stringify(auth, null, 2);
 }
 
-export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, transfer = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, stateTimeoutMs = 400, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
+export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, transfer = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
   const owners = { project: new Map(), session: new Map() };
 
   // pi projects with synced conversations (pi-sync), so a project not on web yet is still listed.
@@ -199,10 +199,17 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     return { id, name: node?.title || null, started: f.started || null, running, failed: !!f.outcome && f.outcome !== "done" };
   }).sort((a, b) => String(b.started).localeCompare(String(a.started)));
   const conversationOf = agent => Object.keys(agents).find(id => agents[id]?.kind === "conversation" && agents[id].agent === agent) || null;
-  const flagged = nodes => nodes?.map(n => {
+  // A session's sync words (`sync`) are the worker's reading of its files against the sync server. They only pass
+  // on while that reading is under a minute old (`live`): older, they could say "synced" of a stale copy. Its age
+  // is the answer's age plus the age the sync server's list already had on the worker (`syncAge`).
+  const speaks = answer => !!answer && Date.now() - answer.at + (answer.state.syncAge || 0) < stateFreshMs;
+  const flagged = (nodes, live) => nodes?.map(({ sync, ...n }) => {
     const flag = agentOf(n.id);
-    return { ...n, ...(flag ? { agent: flag.agent, agentKind: flag.kind } : {}), children: flagged(n.children) };
+    return { ...n, ...(live && sync ? { sync } : {}), ...(flag ? { agent: flag.agent, agentKind: flag.kind } : {}), ...(n.children ? { children: flagged(n.children, live) } : {}) };
   });
+  // The snapshot kept on disk never holds sync words: it outlives the reading they came from.
+  const wordless = nodes => nodes?.map(({ sync, ...n }) => ({ ...n, ...(n.children ? { children: wordless(n.children) } : {}) }));
+  const kept = projects => projects.map(p => ({ ...p, ...(p.sessions ? { sessions: wordless(p.sessions) } : {}), ...(p.closed ? { closed: wordless(p.closed) } : {}) }));
   const agentIn = text => { try { return JSON.parse(text || "{}")?.agent; } catch { return null; } };
 
   function sessionNode(id) {
@@ -221,10 +228,35 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     return (await res.json()).workspaces || [];
   }
 
+  // What each worker last answered to /state ({ at, state }) and its request still under way. A slow worker must
+  // not hold up the sidebar: past the wait (`stateTimeoutMs`) the last answer shows, while the request goes on
+  // (one per worker, at most `stateLimitMs`) and its answer serves the next call.
+  const answers = new Map();
+  const asking = new Map();
+  // Workers whose answer a caller stopped waiting for while it had no fresh one to show.
+  const owed = new Set();
+  // Requests and forgets in order: an answer asked for before a close would list the closed session again.
+  let tick = 0;
+  const forgot = new Map();
   async function workerState(name) {
-    // A slow worker must not hold up the sidebar; its cached snapshot shows instead.
-    const res = await call(workerPath(name, "/state"), { signal: AbortSignal.timeout(stateTimeoutMs) });
-    return res.ok ? res.json() : null;
+    if (!asking.has(name)) {
+      const asked = ++tick;
+      asking.set(name, call(workerPath(name, "/state"), { signal: AbortSignal.timeout(stateLimitMs) })
+        .then(res => res.ok ? res.json() : null)
+        .then(state => {
+          if (!state || asked <= (forgot.get(name) || 0)) return;
+          answers.set(name, { at: Date.now(), state });
+          // Outside a project the browser does not poll, so it would keep the sidebar it drew without sync words.
+          if (owed.delete(name)) hub.emit(null, "state_changed", { workspace: name });
+        }, () => {})
+        .finally(() => { asking.delete(name); owed.delete(name); }));
+    }
+    let timer;
+    await Promise.race([asking.get(name), new Promise(resolve => { timer = setTimeout(resolve, stateTimeoutMs); })]);
+    clearTimeout(timer);
+    const shown = answers.get(name) || null;
+    if (asking.has(name) && !speaks(shown)) owed.add(name);
+    return shown;
   }
 
   function remember(name, projects) {
@@ -233,12 +265,20 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     for (const p of projects) {
       owners.project.set(p.id, name);
       walk(p.sessions);
-      walk(p.ended);
+      walk(p.closed);
     }
   }
 
-  // An ended session must not come back from the cached snapshot of a slow or sleeping worker.
+  // What a worker answered before a change (a close, an open, its removal) no longer describes it: neither the
+  // answer kept nor one still on its way is used.
+  function forgetAnswer(name) {
+    answers.delete(name);
+    forgot.set(name, ++tick);
+  }
+
+  // A closed session must not come back from the last answer or the kept snapshot of a slow or sleeping worker.
   function forgetSession(name, id) {
+    forgetAnswer(name);
     if (name === CHATS) {
       chatSnapshot = chatSnapshot.filter(s => s.id !== id);
       saveChats();
@@ -267,24 +307,33 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     for (const name of streams.keys()) if (!known.has(name)) unsubscribe(name);
     const chatsWorker = all.find(isChats);
     const workspaces = all.filter(w => !isChats(w));
-    // Ended runs are left out of Past sessions too.
-    const tag = (w, p) => ({ ...p, ...(p.sessions ? { sessions: flagged(p.sessions) } : {}), ...(p.ended ? { ended: p.ended.filter(s => agentOf(s.id)?.kind !== "run") } : {}), workspace: w.name, workspaceState: w.state || (w.ready ? "running" : "starting"), workspacePinned: !!w.pinned, workspaceGrant: w.grant || "default", workspaceProblem: w.problem || null });
+    // Closed runs are left out of the closed list too.
+    const tag = (w, p, live = false) => ({ ...p, ...(p.sessions ? { sessions: flagged(p.sessions, live) } : {}), ...(p.closed ? { closed: flagged(p.closed.filter(s => agentOf(s.id)?.kind !== "run"), live) } : {}), workspace: w.name, workspaceState: w.state || (w.ready ? "running" : "starting"), workspacePinned: !!w.pinned, workspaceGrant: w.grant || "default", workspaceProblem: w.problem || null });
     const chats = chatsWorker ? chatList(chatsWorker) : Promise.resolve([]);
     const lists = await Promise.all(workspaces.map(async w => {
       const running = w.state ? w.state === "running" : w.ready;
-      let fresh = null;
+      let answer = null;
       if (running) {
         subscribe(w.name);
-        const state = await workerState(w.name).catch(() => null);
-        fresh = state?.projects || null;
-        if (state?.piProjects) piProjectsByWorker[w.name] = state.piProjects;
-      } else unsubscribe(w.name);
-      if (fresh) {
-        remember(w.name, fresh);
-        if (JSON.stringify(snapshots[w.name]) !== JSON.stringify(fresh)) { snapshots[w.name] = fresh; changed = true; }
+        answer = await workerState(w.name);
+      } else {
+        unsubscribe(w.name);
+        // Asleep: only the kept snapshot speaks for it, without sync words.
+        answers.delete(w.name);
+      }
+      const fresh = answer?.state.projects || null;
+      // Each answer is taken in once; a slow worker's last one serves many calls.
+      if (answer && !answer.taken) {
+        answer.taken = true;
+        if (answer.state.piProjects) piProjectsByWorker[w.name] = answer.state.piProjects;
+        if (fresh) {
+          remember(w.name, fresh);
+          const snapshot = kept(fresh);
+          if (JSON.stringify(snapshots[w.name]) !== JSON.stringify(snapshot)) { snapshots[w.name] = snapshot; changed = true; }
+        }
       }
       const shown = fresh || snapshots[w.name];
-      if (shown) return shown.map(p => tag(w, p));
+      if (shown) return shown.map(p => tag(w, p, !!fresh && speaks(answer)));
       return [tag(w, { id: `workspace:${w.name}`, name: w.name, pending: true, branches: [], sessions: [], contexts: [], worktrees: {}, workspaceStatus: {} })];
     }));
     if (changed) saveSnapshots();
@@ -311,20 +360,27 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     chatsAwake = (w.state || (w.ready ? "running" : "starting")) === "running";
     if (!chatsAwake) {
       unsubscribe(w.name);
+      // Asleep: nothing reads its copies now, so nothing is said of sync.
+      answers.delete(w.name);
+      chatsEnded = wordless(chatsEnded);
       return chatSnapshot;
     }
     subscribe(w.name);
-    const state = await workerState(w.name).catch(() => null);
+    const answer = await workerState(w.name);
+    const state = answer?.state;
+    const live = speaks(answer);
     if (state?.piConfiguration) chatsPi = state.piConfiguration;
     if (state?.endedChats) {
-      chatsEnded = state.endedChats;
+      chatsEnded = live ? state.endedChats : wordless(state.endedChats);
       for (const chat of chatsEnded) owners.session.set(chat.id, w.name);
     }
     const fresh = state?.chats;
     if (!fresh) return chatSnapshot;
     for (const chat of fresh) owners.session.set(chat.id, w.name);
-    if (JSON.stringify(fresh) !== JSON.stringify(chatSnapshot)) { chatSnapshot = fresh; saveChats(); }
-    return fresh;
+    // As for projects, the kept snapshot holds no sync words.
+    const snapshot = wordless(fresh);
+    if (JSON.stringify(snapshot) !== JSON.stringify(chatSnapshot)) { chatSnapshot = snapshot; saveChats(); }
+    return live ? fresh : snapshot;
   }
 
   // Creates the chats worker the first time it is needed, and waits until it answers.
@@ -425,6 +481,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     const res = await call(`/workspaces/${encodeURIComponent(name)}${purge ? "?purge=1" : ""}`, { method: "DELETE" });
     if (!res.ok) return { status: res.status, body: await res.json().catch(() => ({ error: "workspaced_unavailable" })) };
     unsubscribe(name);
+    forgetAnswer(name);
     delete snapshots[name];
     saveSnapshots();
     if (name === CHATS) { chatSnapshot = []; saveChats(); }
@@ -502,6 +559,8 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     }
     const closed = c.req.method === "POST" && rest.match(/^\/sessions\/([^/]+)\/close$/);
     if (res.ok && closed) forgetSession(name, decodeURIComponent(closed[1]));
+    // After an open, an answer from before it would still list the conversation as closed.
+    if (res.ok && c.req.method === "POST" && /^\/sessions\/[^/]+\/restore$/.test(rest)) forgetAnswer(name);
     if (res.ok && c.req.method === "GET" && /^\/sessions\/[^/]+\/transcript$/.test(rest)) {
       const snap = await res.json();
       snap.seq = webSeq(name, Number(snap.seq));
@@ -615,7 +674,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       await pushModelAuth();
       const res = await call("/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: body.project, ...(body.grant ? { grant: String(body.grant) } : {}) }) });
       const created = await res.json().catch(() => ({}));
-      if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable" }, res.status);
+      if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable", ...(created.message ? { message: created.message } : {}) }, res.status);
       await waitReady(created.name);
       subscribe(created.name);
       return c.json({ project: body.project, workspace: created.name }, 201);
@@ -636,14 +695,14 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     await pushModelAuth();
     const res = await call("/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repository: repository.trim(), ...(body.grant ? { grant: String(body.grant) } : {}) }) });
     const created = await res.json().catch(() => ({}));
-    if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable" }, res.status);
+    if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable", ...(created.message ? { message: created.message } : {}) }, res.status);
     await waitReady(created.name);
     subscribe(created.name);
     const forwarded = await call(workerPath(created.name, "/projects"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     let result = await forwarded.json().catch(() => ({}));
     // A kept volume already holds this project (closed earlier without deleting data): reuse it.
     if (forwarded.status === 409 && ["repository_exists", "project_exists"].includes(result.error)) {
-      const existing = (await workerState(created.name).catch(() => null))?.projects?.[0];
+      const existing = (await workerState(created.name))?.state.projects?.[0];
       if (existing) {
         remember(created.name, [existing]);
         return c.json({ id: existing.id, sessionId: null, workspace: created.name, reused: true }, 200);
@@ -654,10 +713,14 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   }
 
   // Other devices' conversations of a pi project, straight from pi-sync, so the menu needs no worker.
-  // Only this project's own worker counts as "here": a copy another worker once opened still belongs in this list.
+  // "Here" is what this project's own worker lists now, open or closed: a copy another worker once opened still
+  // belongs in this list, and so does a closed one past the worker's cut-off, which nothing else would list.
   const projectSynced = async name => {
     const worker = await projectWorker(name).catch(() => null);
-    return remoteConversationsForProject(name, id => !!worker && owners.session.get(id) === worker);
+    const listed = new Set();
+    const walk = nodes => { for (const s of nodes || []) { listed.add(s.id); walk(s.children); } };
+    for (const p of (worker && snapshots[worker]) || []) { walk(p.sessions); walk(p.closed); }
+    return remoteConversationsForProject(name, id => listed.has(id) || agentOf(id)?.kind === "run");
   };
   const syncedPreview = id => remoteConversationPreview(id);
 

@@ -1,4 +1,4 @@
-import { piSyncState } from "../pi-sync.js";
+import { conversationsSoon, labelProjects, labelSessions, piSyncState } from "../pi-sync.js";
 import { STARTED_AT } from "../version.js";
 import { saveConfig } from "../config.js";
 import { listPiProjects, piProjectsDir, reconcile } from "../pi-projects.js";
@@ -52,7 +52,12 @@ export function register(api, deps) {
     }
     // Each pi project's own folder is listed like a repository, so its sessions need no repository.
     if (!remoteState) for (const group of listPiProjects()) projects.push(await folderState(group, sup));
+    // Where each session stands with sync, when this process reads session files and the sync server has answered.
+    const synced = !remoteState && sup.syncCopy ? await conversationsSoon() : null;
+    if (synced) labelProjects(projects, synced, id => sup.syncCopy(id));
     const { chats, ended: endedChats } = remoteState || await chatsListing(sup);
+    // Chats, open or closed, read the same way.
+    if (synced) for (const list of [chats, endedChats]) labelSessions(list, synced, id => sup.syncCopy(id));
     return c.json({
       apiContractVersion: API_CONTRACT_VERSION,
       buildId: BUILD_ID,
@@ -81,6 +86,8 @@ export function register(api, deps) {
       piProjects: remoteState ? remoteState.piProjects || [] : listPiProjects().map(({ name, path, repos }) => ({ name, path, repos })),
       chats,
       endedChats: endedChats || [],
+      // How old the sync server's list behind the sync words is, so web can bound their total age.
+      ...(synced ? { syncAge: Math.max(0, Date.now() - synced.at) } : {}),
       remoteSessions: remoteSessions ? remoteSessions.list() : [],
       // Run-door agents: each with its conversation (null until first opened) and its hidden runs.
       primes: remote?.primes?.() || [],
