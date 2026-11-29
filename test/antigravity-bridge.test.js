@@ -14,7 +14,7 @@ function fakePackage(dir, name, source) {
 }
 
 test("package sources tell the bridge from pi-antigravity", () => {
-  for (const source of ["npm:@estebanforge/pi-antigravity-bridge@1.16.0", "npm:@estebanforge/pi-antigravity-bridge", "git:github.com/EstebanForge/pi-antigravity-bridge@v1", "/opt/pi-antigravity-bridge"]) {
+  for (const source of ["npm:@estebanforge/pi-antigravity-bridge@1.16.0", "npm:@estebanforge/pi-antigravity-bridge", "git:github.com/EstebanForge/pi-antigravity-bridge@v1", "git:github.com/bry-guy/pi-antigravity-bridge@8a83a4ea65b12d17a76f9b08d7ec34b41ca8bb55", "/opt/pi-antigravity-bridge"]) {
     assert.equal(isAntigravityBridgeSource(source), true, source);
     assert.equal(isPiAntigravitySource(source), false, source);
   }

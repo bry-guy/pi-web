@@ -104,7 +104,7 @@
       "agy-google"
     ],
     "packages": [
-      "npm:@estebanforge/pi-antigravity-bridge@1.16.0"
+      "git:github.com/bry-guy/pi-antigravity-bridge@8a83a4ea65b12d17a76f9b08d7ec34b41ca8bb55"
     ],
     "environment": {
       "PI_SKIP_VERSION_CHECK": "1"
