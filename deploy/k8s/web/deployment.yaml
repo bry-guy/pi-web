@@ -222,7 +222,7 @@ spec:
             - name: PI_WEB_RUN_PORT
               value: "3142"
             - name: PI_WEB_RUN_TOKENS
-              value: '[{"agent":"labrat","project":"labrat","grant":"labrat","model":"anthropic/claude-opus-5-5","sha256":"REPLACE_WITH_SHA256_FROM_RUN_TOKEN_APPLY"}]'
+              value: '[{"agent":"labrat","project":"labrat","grant":"labrat","model":"anthropic/claude-opus-5-5","sha256":"07caf7153d79d9723af93bf46619777906a2cfedd255203d1df9503a3e07a981"}]'
           ports:
             - name: http
               containerPort: 3141
