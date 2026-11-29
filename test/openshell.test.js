@@ -168,8 +168,14 @@ test("a grant's middlewares become the policy's network_middlewares, in order", 
 });
 
 // workspaced refuses to start on a grants file it cannot parse, so a bad one must fail here first.
-test("the committed grants.json parses, and pi-web-developer only reads the cluster", () => {
+test("the committed grants.json parses, and labrat and pi-web-developer only read the cluster", () => {
   const grants = parseGrants(readFileSync(new URL("../deploy/k8s/workspaced/grants.json", import.meta.url), "utf8"), { log: m => assert.fail(m) });
+  const labrat = grants.labrat;
+  assert.deepEqual(labrat.providers, ["labrat-seerr", "labrat-romarr", "labrat-questarr", "labrat-github"]);
+  assert.equal(labrat.environment.INFRA_REPO, "bry-guy/infra");
+  assert.ok(!("GITHUB_TOKEN" in labrat.environment), "the token comes from the labrat-github provider");
+  assert.ok(labrat.egress.every(r => r.access === "read-only"));
+  assert.deepEqual(Object.values(sandboxPolicy(labrat).network_policies).map(p => p.endpoints[0].access), ["read-only", "read-only", "read-only", "read-write"]);
   const inCluster = grants["pi-web-developer"].egress.filter(r => r.host.endsWith(".svc.cluster.local"));
   assert.deepEqual(inCluster.map(r => [r.host.split(".")[0], r.access]),
     [["labrat-kube", "read-only"], ["kube-prometheus-stack-prometheus", "read-only"], ["loki", "read-only"]]);
