@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { openshellConfig, openshellProvider, sandboxPolicy, withOpenShell } from "../workspaced/openshell.js";
+import { openshellConfig, openshellProvider, sandboxName, sandboxPolicy, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -784,4 +784,31 @@ test("a slow placeholder write does not turn a healthy wake into starting", asyn
     assert.equal(await lifecycle.ensureAwake("agent"), true);
     assert.ok(execAt(cli, "sandbox exec") > execAt(cli, "sandbox start"));
   } finally { lifecycle.stop(); }
+});
+
+test("long workspace names shorten their OpenShell sandbox name to 19 chars while keeping the workspace name and PVC", async () => {
+  const longName = "pi-web-ecosystem-pi-web-developer";
+  const sb = sandboxName(longName);
+  assert.equal(sandboxName("labrat"), "ws-labrat");
+  assert.equal(sandboxName("pi-keepalive"), "ws-pi-keepalive");
+  assert.ok(sb.length <= 19, `expected <= 19 chars, got ${sb.length}: ${sb}`);
+  assert.match(sb, /^ws-[a-z0-9-]+-[0-9a-f]{6}$/);
+  assert.notEqual(sb, sandboxName("pi-web-ecosystem-pi-web-operator"));
+
+  const cli = fakeCli();
+  const kube = fakeKube({ [`DELETE /api/v1/namespaces/openshell/persistentvolumeclaims/ws-${longName}`]: { status: 200, body: {} } });
+  const provider = openshellProvider({ kube, config: CONFIG, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  const created = await provider.create({ name: longName, repository: `project:${longName}`, grant: GRANTS.sandboxed });
+  assert.equal(created.name, longName);
+  const createCall = cli.calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  assert.equal(createCall[3], sb);
+  assert.ok(createCall.includes(`pi-ez-workspace=${longName}`));
+  assert.equal(JSON.parse(createCall[createCall.indexOf("--driver-config-json") + 1]).kubernetes.volumes[0].persistent_volume_claim.claim_name, `ws-${longName}`);
+  assert.equal(provider.upstream(longName).headers.host, `default--${sb}.openshell.localhost:8080`);
+
+  await provider.scale(longName, 0);
+  await provider.scale(longName, 1);
+  await provider.remove(longName, { purge: true });
+  const acts = cli.calls.filter(a => a[0] === "sandbox" && ["stop", "start", "delete"].includes(a[1])).map(a => `${a[1]} ${a[2]}`);
+  assert.deepEqual(acts, [`stop ${sb}`, `start ${sb}`, `delete ${sb}`]);
 });
