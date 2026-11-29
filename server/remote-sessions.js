@@ -242,7 +242,12 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
       // The id the saved message gets in a transcript, so the synced copy replaces the streamed text.
       w.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${randomUUID().slice(0, 12)}`;
       emit("message_start", { messageId: w.msgId, role: "assistant" });
-    } else if ((evt.type === "text_delta" || evt.type === "thinking_delta") && evt.delta && w.msgId) {
+    } else if ((evt.type === "text_delta" || evt.type === "thinking_delta") && evt.delta) {
+      // A watcher connecting mid-message never saw message_start: open the message using its parentId when present.
+      if (!w.msgId) {
+        w.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${randomUUID().slice(0, 12)}`;
+        emit("message_start", { messageId: w.msgId, role: "assistant" });
+      }
       emit(evt.type, { messageId: w.msgId, delta: evt.delta });
     } else if (evt.type === "message_end" && w.msgId) {
       emit("message_end", { messageId: w.msgId });
