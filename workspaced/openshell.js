@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -33,6 +34,17 @@ const PROFILE_FILE = fileURLToPath(new URL("./pi-web-anthropic.yaml", import.met
 // sees the current one, so writing it to the file moves the running worker to it.
 const WRITE_PLACEHOLDER = `[ -n "$${PLACEHOLDER_VAR}" ] || exit 0; mkdir -p ${path.posix.dirname(PLACEHOLDER_FILE)} && printenv ${PLACEHOLDER_VAR} > ${PLACEHOLDER_FILE}.tmp && mv ${PLACEHOLDER_FILE}.tmp ${PLACEHOLDER_FILE}`;
 const PHASE_STATE = { Ready: "running", Stopped: "sleeping", Stopping: "sleeping", Suspended: "sleeping", Suspending: "sleeping", Error: "failed" };
+// OpenShell 0.1.10 caps sandbox names at 19 characters (its workspace PVC is workspace-<ws>--<sandbox>).
+const MAX_SANDBOX_NAME = 19;
+
+/** Deterministic OpenShell sandbox name (<= 19 chars); keeps short ws-<name> intact for existing sandboxes. */
+export function sandboxName(name) {
+  const full = `ws-${name}`;
+  if (full.length <= MAX_SANDBOX_NAME) return full;
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 6);
+  const prefix = name.slice(0, MAX_SANDBOX_NAME - 3 - 1 - hash.length).replace(/-+$/, "");
+  return prefix ? `ws-${prefix}-${hash}` : `ws-${hash}`;
+}
 
 export function openshellConfig(env = process.env) {
   if (!env.OPENSHELL_GATEWAY_ENDPOINT) return null;
@@ -80,6 +92,10 @@ export function sandboxPolicy(grant, { model = false } = {}) {
     ...(grant?.packages?.some(p => p.startsWith("npm:")) ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),
   };
   if (Object.keys(network).length) policy.network_policies = network;
+  // Supervisor middleware registered on the gateway, run in the grant's order.
+  if (grant?.middlewares?.length) policy.network_middlewares = Object.fromEntries(grant.middlewares.map((m, i) => [`middleware-${i + 1}`, {
+    middleware: m.middleware, order: i, endpoints: { include: m.hosts }, ...(m.config ? { config: m.config } : {}),
+  }]));
   return policy;
 }
 
@@ -100,7 +116,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     containers: { agent: { volume_mounts: [{ name: "data", mount_path: DATA, read_only: false }] } },
   } };
   return [
-    "sandbox", "create", "--name", `ws-${name}`, "--from", config.image, "--policy", policyFile,
+    "sandbox", "create", "--name", sandboxName(name), "--from", config.image, "--policy", policyFile,
     "--expose", String(WORKSPACE_PORT), "--detach", "--no-tty", "--restart-policy", "on-failure", "--no-auto-providers",
     ...providers.flatMap(p => ["--provider", p]),
     "--label", `${MANAGED_LABEL}=${MANAGED_BY}`, "--label", `${NAME_LABEL}=${name}`,
@@ -241,7 +257,7 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
     log("workspaced: OpenShell gateway has the current model login");
     return true;
   }
-  const placeholderArgs = name => ["sandbox", "exec", "-n", `ws-${name}`, "--no-login-shell", "--timeout", "60", "--", "sh", "-c", WRITE_PLACEHOLDER];
+  const placeholderArgs = name => ["sandbox", "exec", "-n", sandboxName(name), "--no-login-shell", "--timeout", "60", "--", "sh", "-c", WRITE_PLACEHOLDER];
   async function reconcile() {
     if (fed === null) return;
     for (const w of (await list()).filter(x => x.state === "running")) {
@@ -363,34 +379,34 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
     },
     async scale(name, replicas) {
       const w = await mustFind(name);
-      if (replicas === 0 && w.state !== "sleeping") await run(["sandbox", "stop", `ws-${name}`]);
+      if (replicas === 0 && w.state !== "sleeping") await run(["sandbox", "stop", sandboxName(name)]);
       if (replicas > 0 && w.state === "sleeping") {
         await feedFirst(name);
-        await run(["sandbox", "start", `ws-${name}`]);
+        await run(["sandbox", "start", sandboxName(name)]);
         // The file from before it slept may hold a placeholder of a login updated since, which no longer resolves.
         await within(settle(name), settleWaitMs);
       }
     },
     // New pod, same disk: stop, then start once it has stopped.
     async restart(name) {
-      await run(["sandbox", "stop", `ws-${name}`]);
+      await run(["sandbox", "stop", sandboxName(name)]);
       await stopped(name);
-      await run(["sandbox", "start", `ws-${name}`]);
+      await run(["sandbox", "start", sandboxName(name)]);
       settle(name);
     },
     // Wipe the disk: stop, drop and recreate the PVC, start. Stays awake, as the kubernetes provider's reset.
     async reset(name) {
       const w = await mustFind(name);
-      await run(["sandbox", "stop", `ws-${name}`]);
+      await run(["sandbox", "stop", sandboxName(name)]);
       await stopped(name);
       await deletePvc(name);
       await ensurePvc(name, w.repository);
-      await run(["sandbox", "start", `ws-${name}`]);
+      await run(["sandbox", "start", sandboxName(name)]);
       settle(name);
     },
     // The PVC holds unpushed work; it goes only when purged.
     async remove(name, { purge = false } = {}) {
-      await run(["sandbox", "delete", `ws-${name}`]);
+      await run(["sandbox", "delete", sandboxName(name)]);
       pinned.delete(name);
       if (purge) await deletePvc(name);
     },
@@ -402,7 +418,7 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
       const { agent, error } = tls?.() || {};
       return {
         url: config.endpoint,
-        headers: { host: `${config.workspace}--ws-${name}.${config.serviceDomain}${endpoint.port ? `:${endpoint.port}` : ""}` },
+        headers: { host: `${config.workspace}--${sandboxName(name)}.${config.serviceDomain}${endpoint.port ? `:${endpoint.port}` : ""}` },
         ...(tls ? { agent } : {}),
         ...(error ? { error: { code: "openshell_tls_unavailable", message: `OpenShell client certificate unusable: ${error}` } } : {}),
       };

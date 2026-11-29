@@ -218,7 +218,8 @@ function applyState(s) {
 function seedStreaming(nodes) {
   for (const node of nodes || []) {
     const transcript = store.state.transcripts[node.id] ||= { records: [], streaming: false, seq: -1 };
-    transcript.streaming = !!node.streaming;
+    // A turn watched from another device runs there: this worker's state never lists it as streaming.
+    transcript.streaming = !!node.streaming || !!transcript.watch;
     seedStreaming(node.children);
   }
 }
@@ -269,22 +270,33 @@ export async function openTranscript(id, { scrollToLatest = true, operation = nu
   buffers.set(id, []);
   try {
     const snap = await fetchTranscriptWithRetry(id);
-    const pending = (store.state.transcripts[id]?.records || []).filter(record => record.pending || record.deliveryError);
+    const prev = store.state.transcripts[id];
+    const pending = (prev?.records || []).filter(record => record.pending || record.deliveryError);
     const records = [...(snap.records || [])];
     for (const record of pending) {
       if (!records.some(existing => existing.role === "user" && existing.text === record.text)) records.push(record);
     }
+    // Text streamed from a turn on another device stays until the synced copy holding it arrives (same record ids),
+    // and for a minute after that turn ended; a snapshot never holds it twice.
+    const watching = !!prev?.watch || Date.now() < (prev?.liveUntil || 0);
+    for (const record of watching ? prev.records : []) {
+      if (record.live && (record.text || record.streaming || record.role === "tool") && !records.some(existing => existing.id === record.id)) records.push(record);
+    }
     store.state.transcripts[id] = {
       records,
-      streaming: !!snap.streaming,
+      streaming: !!snap.streaming || !!prev?.watch,
       compacting: !!snap.compacting,
       seq: snap.seq ?? -1,
       scrollToLatest,
+      ...(prev?.watch ? { watch: prev.watch } : {}),
+      ...(Number.isFinite(prev?.watchSeq) ? { watchSeq: prev.watchSeq } : {}),
+      ...(watching && prev.liveUntil ? { liveUntil: prev.liveUntil } : {}),
     };
     setQueued(id, snap.queue);
     const snapshotSeq = snap.seq ?? -1;
     for (const evt of buffers.get(id) || []) {
-      if (evt.seq > snapshotSeq) applyEvent(evt, true);
+      // A watched turn's events are in no snapshot of this worker, whatever their number.
+      if (evt.seq > snapshotSeq || evt.watch) applyEvent(evt, true);
     }
     if (operation) {
       appendOperationEvent(operation.id, { type: "result", message: `Loaded ${records.length} transcript records in ${Date.now() - startedAt}ms.` });
@@ -401,6 +413,11 @@ export function connectSSE() {
     lastFrameAt = Date.now();
     // The server keeps no event backlog: events sent while this stream was down are lost,
     // so reload the open transcript once the new stream is up.
+    // A watched turn may have ended meanwhile; its next event says so if it has not.
+    if (sseOpened) for (const t of Object.values(store.state.transcripts)) {
+      if (t) t.watchSeq = -1;
+      if (t?.watch) Object.assign(t, { watch: null, streaming: false, liveUntil: Date.now() + 60_000 });
+    }
     if (sseOpened && store.activeKey()) void openTranscript(store.activeKey(), { scrollToLatest: false });
     sseOpened = true;
     if (recoveryTimer || recoveryInFlight) {
@@ -442,6 +459,11 @@ function applyUiEvent(evt) {
   if (evt.type === "events_resync") {
     const id = store.activeKey();
     if (id) void openTranscript(id, { scrollToLatest: false });
+    return true;
+  }
+  // A slow worker answered after the sidebar was drawn without it (see remote-workspaces.js workerState).
+  if (evt.type === "state_changed") {
+    if (!store.state.sessionPicker && !store.state.confirm) void refreshState().catch(() => {});
     return true;
   }
   if (evt.type === "session_switched" && evt.toSessionId) {
@@ -552,6 +574,21 @@ function setQueued(sessionId, queue) {
 }
 
 function applyTranscriptEvent(evt, t, replay) {
+  const recs = t.records;
+  if (evt.watch) {
+    // The synced copy already brought this message or tool call; the stream has nothing to add to it.
+    const target = (evt.messageId || evt.toolId) && byId(recs, evt.messageId || evt.toolId);
+    if (target && !target.live) return;
+    t.watch = evt.type === "turn_end" ? null : evt.watch;
+    if (evt.type === "turn_end") t.liveUntil = Date.now() + 60_000;
+    else t.streaming = true;
+  }
+  applyTranscriptRecords(evt, t, replay);
+  const made = evt.watch && (evt.messageId || evt.toolId) && byId(recs, evt.messageId || evt.toolId);
+  if (made) made.live = true;
+}
+
+function applyTranscriptRecords(evt, t, replay) {
   const recs = t.records;
   switch (evt.type) {
     case "user_record": {
@@ -737,9 +774,16 @@ export function applyEvent(evt, replay = false) {
   const t = tOf(evt.sessionId);
   const seq = Number(evt.seq);
   if (Number.isFinite(seq)) {
-    const lastSeq = Number.isFinite(Number(t.seq)) ? Number(t.seq) : -1;
-    if (seq <= lastSeq) return;
-    t.seq = seq;
+    if (evt.watch) {
+      // Watched events come from web's relay stream, independent of the worker's snapshot seq.
+      const lastWatchSeq = Number.isFinite(Number(t.watchSeq)) ? Number(t.watchSeq) : -1;
+      if (seq <= lastWatchSeq) return;
+      t.watchSeq = seq;
+    } else {
+      const lastSeq = Number.isFinite(Number(t.seq)) ? Number(t.seq) : -1;
+      if (seq <= lastSeq) return;
+      t.seq = seq;
+    }
   }
   applyTranscriptEvent(evt, t, replay);
   if (["turn_end", "bang_end"].includes(evt.type)

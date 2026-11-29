@@ -47,7 +47,7 @@ test("web lists chats from the chats worker, creates them there, and routes thei
   const seen = [];
   const worker = await listen((req, res) => {
     seen.push(`${req.method} ${req.url}`);
-    if (req.url === "/api/state") return res.end(JSON.stringify({ projects: [], chats: [{ id: "c1", title: "hi" }], endedChats: [{ id: "c0", title: "old" }], piConfiguration: { profile: { status: "loaded" } } }));
+    if (req.url === "/api/state") return res.end(JSON.stringify({ projects: [], chats: [{ id: "c1", title: "hi", sync: "synced" }], endedChats: [{ id: "c0", title: "old", sync: "on laptop · 1h" }], piConfiguration: { profile: { status: "loaded" } } }));
     if (req.url === "/api/settings") {
       let body = "";
       req.on("data", d => { body += d; });
@@ -80,7 +80,8 @@ test("web lists chats from the chats worker, creates them there, and routes thei
     const state = await remote.refresh();
     assert.deepEqual(state.projects, [], "the chats worker is not a project");
     assert.deepEqual(state.chats.map(c => c.id), ["c1"]);
-    assert.deepEqual(state.ended.map(c => c.id), ["c0"], "ended chats stay reachable for Past chats");
+    assert.deepEqual(state.ended.map(c => c.id), ["c0"], "closed chats stay reachable from the Chats menu");
+    assert.deepEqual([state.chats[0].sync, state.ended[0].sync], ["synced", "on laptop · 1h"], "a chat's sync words pass on from a worker that just answered");
     assert.deepEqual(state.piConfiguration, { profile: { status: "loaded" } }, "Settings → Pi shows the chats worker's setup");
     assert.deepEqual(await (await api.request("/sessions/c0/restore", { method: "POST" })).json(), { path: "/api/sessions/c0/restore" });
     // Pi setup goes to the chats worker; a project session's id is not passed on.
@@ -91,7 +92,9 @@ test("web lists chats from the chats worker, creates them there, and routes thei
 
     // A sleeping chats worker is woken by the next chat request instead of failing it.
     workers[0].state = "sleeping";
-    await remote.refresh();
+    const asleep = await remote.refresh();
+    assert.deepEqual([asleep.chats.map(c => c.id), asleep.ended.map(c => c.id)], [["c1"], ["c0"]]);
+    assert.deepEqual(["sync" in asleep.chats[0], "sync" in asleep.ended[0]], [false, false], "the kept list says nothing of copies nothing reads now");
     workers[0].state = "running";
     const before = seen.length;
     assert.deepEqual(await (await api.request("/sessions/c1/meta")).json(), { path: "/api/sessions/c1/meta" });

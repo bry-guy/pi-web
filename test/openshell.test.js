@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { openshellConfig, openshellProvider, sandboxPolicy, withOpenShell } from "../workspaced/openshell.js";
+import { openshellConfig, openshellProvider, sandboxName, sandboxPolicy, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -153,8 +153,22 @@ test("the policy is the worker base plus the grant's egress, default deny", () =
   }
 });
 
+test("a grant's middlewares become the policy's network_middlewares, in order", () => {
+  const grants = m => parseGrants(JSON.stringify({ default: { anyProject: true }, g: { anyProject: true, provider: "openshell", middlewares: m } }));
+  const g = grants([{ middleware: "oauth", hosts: ["auth.example.com"], config: { login: "acme" } }, { middleware: "scan", hosts: ["*.example.com"] }]).g;
+  assert.deepEqual(sandboxPolicy(g).network_middlewares, {
+    "middleware-1": { middleware: "oauth", order: 0, endpoints: { include: ["auth.example.com"] }, config: { login: "acme" } },
+    "middleware-2": { middleware: "scan", order: 1, endpoints: { include: ["*.example.com"] } },
+  });
+  assert.equal(sandboxPolicy(parseGrants("").default).network_middlewares, undefined);
+  assert.throws(() => grants({}), /must be a list/);
+  assert.throws(() => grants([{ middleware: "oauth", hosts: [] }]), /hosts/);
+  assert.throws(() => grants([{ middleware: "oauth", hosts: ["a.b"], extra: 1 }]), /unknown fields extra/);
+  assert.throws(() => parseGrants(JSON.stringify({ default: { anyProject: true }, k: { anyProject: true, middlewares: [] } })), /middlewares/);
+});
+
 // workspaced refuses to start on a grants file it cannot parse, so a bad one must fail here first.
-test("the committed grants.json parses, and labrat reads its cluster services read-only", () => {
+test("the committed grants.json parses, and labrat and pi-web-developer only read the cluster", () => {
   const grants = parseGrants(readFileSync(new URL("../deploy/k8s/workspaced/grants.json", import.meta.url), "utf8"), { log: m => assert.fail(m) });
   const labrat = grants.labrat;
   assert.deepEqual(labrat.providers, ["labrat-seerr", "labrat-romarr", "labrat-questarr", "labrat-github"]);
@@ -162,6 +176,9 @@ test("the committed grants.json parses, and labrat reads its cluster services re
   assert.ok(!("GITHUB_TOKEN" in labrat.environment), "the token comes from the labrat-github provider");
   assert.ok(labrat.egress.every(r => r.access === "read-only"));
   assert.deepEqual(Object.values(sandboxPolicy(labrat).network_policies).map(p => p.endpoints[0].access), ["read-only", "read-only", "read-only", "read-write"]);
+  const inCluster = grants["pi-web-developer"].egress.filter(r => r.host.endsWith(".svc.cluster.local"));
+  assert.deepEqual(inCluster.map(r => [r.host.split(".")[0], r.access]),
+    [["labrat-kube", "read-only"], ["kube-prometheus-stack-prometheus", "read-only"], ["loki", "read-only"]]);
 });
 
 test("openshell create makes a labelled PVC, then a sandbox with the worker's env, disk, port and policy", async () => {
@@ -776,4 +793,31 @@ test("a slow placeholder write does not turn a healthy wake into starting", asyn
     assert.equal(await lifecycle.ensureAwake("agent"), true);
     assert.ok(execAt(cli, "sandbox exec") > execAt(cli, "sandbox start"));
   } finally { lifecycle.stop(); }
+});
+
+test("long workspace names shorten their OpenShell sandbox name to 19 chars while keeping the workspace name and PVC", async () => {
+  const longName = "pi-web-ecosystem-pi-web-developer";
+  const sb = sandboxName(longName);
+  assert.equal(sandboxName("labrat"), "ws-labrat");
+  assert.equal(sandboxName("pi-keepalive"), "ws-pi-keepalive");
+  assert.ok(sb.length <= 19, `expected <= 19 chars, got ${sb.length}: ${sb}`);
+  assert.match(sb, /^ws-[a-z0-9-]+-[0-9a-f]{6}$/);
+  assert.notEqual(sb, sandboxName("pi-web-ecosystem-pi-web-operator"));
+
+  const cli = fakeCli();
+  const kube = fakeKube({ [`DELETE /api/v1/namespaces/openshell/persistentvolumeclaims/ws-${longName}`]: { status: 200, body: {} } });
+  const provider = openshellProvider({ kube, config: CONFIG, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  const created = await provider.create({ name: longName, repository: `project:${longName}`, grant: GRANTS.sandboxed });
+  assert.equal(created.name, longName);
+  const createCall = cli.calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  assert.equal(createCall[3], sb);
+  assert.ok(createCall.includes(`pi-ez-workspace=${longName}`));
+  assert.equal(JSON.parse(createCall[createCall.indexOf("--driver-config-json") + 1]).kubernetes.volumes[0].persistent_volume_claim.claim_name, `ws-${longName}`);
+  assert.equal(provider.upstream(longName).headers.host, `default--${sb}.openshell.localhost:8080`);
+
+  await provider.scale(longName, 0);
+  await provider.scale(longName, 1);
+  await provider.remove(longName, { purge: true });
+  const acts = cli.calls.filter(a => a[0] === "sandbox" && ["stop", "start", "delete"].includes(a[1])).map(a => `${a[1]} ${a[2]}`);
+  assert.deepEqual(acts, [`stop ${sb}`, `start ${sb}`, `delete ${sb}`]);
 });

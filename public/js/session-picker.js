@@ -231,7 +231,7 @@ class PiSessionPicker extends HTMLElement {
       this.render();
       return;
     }
-    if (act === "end-session") {
+    if (act === "close-session") {
       const id = this.picker()?.sourceSessionId;
       if (id && !this.busy) { this.close(); await closeConversation(id, "session"); }
       return;
@@ -473,7 +473,7 @@ class PiSessionPicker extends HTMLElement {
     else {
       const fetchRunning = !!runningPickerOperation("fetch", picker.sourceSessionId);
       const fetchButton = `<button class="btn btn-secondary" data-act="fetch-branches" title="Fetch remote Git branches" aria-label="Fetch remote Git branches" ${this.busy || fetchRunning ? "disabled" : ""}>${this.busy && this.busyLabel === "Fetching…" ? "Fetching…" : "Fetch"}</button>`;
-      const sync = syncSummary(picker.sourceSessionId && store.state.extensionStatuses?.[picker.sourceSessionId]?.["pi-sync"]);
+      const sync = syncSummary(picker.sourceSessionId && store.state.extensionStatuses?.[picker.sourceSessionId]?.["pi-sync"], store.findSession(picker.sourceSessionId)?.sync);
       const gitRows = context ? [["Repository", project.name], ...this.gitRows(context), ...(sync ? [["Sync", sync.message]] : [])] : [];
       const gitButtons = `${fetchButton}${onCurrent ? `<button class="btn btn-secondary" data-act="pull-branch" ${this.busy ? "disabled" : ""}>Pull</button><button class="btn btn-secondary" data-act="push-branch" ${this.busy ? "disabled" : ""}>${this.busy && this.busyLabel === "Checking commits to push…" ? esc(this.busyLabel) : "Push"}</button>` : ""}<button class="btn btn-secondary" data-act="open-switch" ${this.busy ? "disabled" : ""}>Switch…</button>`;
       const gitSection = `<section class="session-branch-actions" aria-label="Git">
@@ -502,7 +502,7 @@ class PiSessionPicker extends HTMLElement {
             ${folder ? "" : actionRow("Fork", "Copies this conversation to a new branch and worktree.", `<button class="btn btn-secondary" data-act="open-fork" ${this.busy ? "disabled" : ""}>Fork…</button>`)}
             ${folder ? "" : hookRows}
             ${project.group ? actionRow("Project", `${project.group}'s repositories, sessions and worker.`, `<button class="btn btn-secondary" data-act="open-project-menu" ${this.busy ? "disabled" : ""}>Project…</button>`) : ""}
-            ${actionRow("End session", "Stops it, withdraws it from sync on this server and archives it. Git is not touched.", `<button class="btn btn-caution" data-act="end-session" ${this.busy ? "disabled" : ""}>End</button>`)}
+            ${actionRow("Close", "Stops a running reply and takes it off the sidebar. The conversation is not changed and opens again from the project menu. Git is not touched.", `<button class="btn btn-caution" data-act="close-session" ${this.busy ? "disabled" : ""}>Close</button>`)}
           </div>
         </section>`;
         body = folder ? sessionSection : `${sessionSection}${gitSection}${this.historySection(picker)}`;
