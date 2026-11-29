@@ -282,8 +282,10 @@ test("a watch-only stream reaches the hub under its session id, marked with its 
     hub.emit("s-2", "turn_start", { turnId: "t" });
     relay.emitEvent("s-2", { type: "message_start", role: "assistant", parentId: "u9" }, { watchOnly: true, device: "web-proj" });
     relay.emitEvent("s-2", { type: "text_delta", delta: "twice?" }, { watchOnly: true, device: "web-proj" });
-    relay.emitEvent("s-1", { type: "text_delta", delta: "marker" }, watchOnly);
-    await settle(() => of("s-1").at(-1) === "turn_start");
+    // Joined mid-message (no message_start seen): a delta carrying parentId still opens the message under its saved id.
+    relay.emitEvent("s-1", { type: "text_delta", delta: "marker", parentId: "u2" }, watchOnly);
+    await settle(() => frames.some(f => f.sessionId === "s-1" && f.delta === "marker"));
+    assert.equal(frames.find(f => f.delta === "marker").messageId, "a:u2");
     assert.deepEqual(of("s-2"), ["turn_start"]);
   } finally {
     rs.stop();

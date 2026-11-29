@@ -1460,7 +1460,7 @@ class PiComposer extends HTMLElement {
     }
     const draft = store.draftData(id);
     const attachments = store.draftAttachments(id).slice();
-    if (!id || (!text && !attachments.length) || store.transcript(id).compacting
+    if (!id || (!text && !attachments.length) || store.transcript(id).compacting || store.transcript(id).watch
       || draft?.pendingAttachments || this.sendingIds.has(id)) return;
     const images = attachments.map(({ type, data, mimeType }) => ({ type, data, mimeType }));
     // While a turn runs the message is queued; the server's queue shows it until Pi delivers it.
@@ -1553,16 +1553,17 @@ class PiComposer extends HTMLElement {
         : t.watch ? `Running on ${t.watch}…`
           : t.streaming ? "Enter a steering message, alt+enter a follow-up…"
           : store.inProject() && p ? `Ask about ${p.name}…` : "Send a message…");
+    const watching = !!t.watch;
     this.stopBtn.classList.toggle("hidden", !runningHere(t) || remoteOffline);
     const draftState = store.draftData(activeId);
     this.ta.disabled = !!draftState?.sending || remoteOffline;
     this.imageInput.disabled = !!draftState?.sending || remoteOffline;
-    this.sendBtn.disabled = compacting || !!draftState?.sending || !!draftState?.pendingAttachments || remoteOffline;
+    this.sendBtn.disabled = compacting || watching || !!draftState?.sending || !!draftState?.pendingAttachments || remoteOffline;
     // While Pi waits for a typed answer, the message box answers it.
     const answering = !!this.asking(activeId);
     this.sendBtn.classList.toggle("answer", answering);
     this.sendBtn.textContent = answering ? "Answer" : "↑";
-    this.sendBtn.title = answering ? "Answer Pi's question" : "Send";
+    this.sendBtn.title = answering ? "Answer Pi's question" : watching ? `Running on ${t.watch}…` : "Send";
     this.sendBtn.setAttribute("aria-label", answering ? "Answer Pi's question" : "Send message");
     if (answering) this.ta.placeholder = "Type your answer…";
     this.resizeEditor();

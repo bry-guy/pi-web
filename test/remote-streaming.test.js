@@ -37,7 +37,10 @@ test("text streamed from a turn on another device survives reloads until the syn
     await openTranscript("w1");
     assert.deepEqual(texts(), ["a:u1=Look"]);
     // An event buffered during the reload is numbered before the snapshot, which cannot hold it.
-    applyEvent({ v: 1, seq: 13, sessionId: "w1", type: "text_delta", watch: "laptop", messageId: "a:u1", delta: "ing." }, true);
+    applyEvent({ v: 1, seq: 13, sessionId: "w1", type: "text_delta", watch: "laptop", messageId: "a:u1", delta: "ing" }, true);
+    // Even a live watched event numbered before the worker snapshot is still applied (and duplicates are ignored).
+    watch(14, "text_delta", { messageId: "a:u1", delta: "." });
+    watch(14, "text_delta", { messageId: "a:u1", delta: "dup" });
     watch(22, "message_end", { messageId: "a:u1" });
     watch(23, "tool_start", { toolId: "call-1", name: "bash", argsSummary: "ls" });
     assert.deepEqual(texts(), ["a:u1=Looking.", "call-1=bash"]);

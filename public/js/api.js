@@ -289,6 +289,7 @@ export async function openTranscript(id, { scrollToLatest = true, operation = nu
       seq: snap.seq ?? -1,
       scrollToLatest,
       ...(prev?.watch ? { watch: prev.watch } : {}),
+      ...(Number.isFinite(prev?.watchSeq) ? { watchSeq: prev.watchSeq } : {}),
       ...(watching && prev.liveUntil ? { liveUntil: prev.liveUntil } : {}),
     };
     setQueued(id, snap.queue);
@@ -413,7 +414,10 @@ export function connectSSE() {
     // The server keeps no event backlog: events sent while this stream was down are lost,
     // so reload the open transcript once the new stream is up.
     // A watched turn may have ended meanwhile; its next event says so if it has not.
-    if (sseOpened) for (const t of Object.values(store.state.transcripts)) if (t?.watch) Object.assign(t, { watch: null, streaming: false, liveUntil: Date.now() + 60_000 });
+    if (sseOpened) for (const t of Object.values(store.state.transcripts)) {
+      if (t) t.watchSeq = -1;
+      if (t?.watch) Object.assign(t, { watch: null, streaming: false, liveUntil: Date.now() + 60_000 });
+    }
     if (sseOpened && store.activeKey()) void openTranscript(store.activeKey(), { scrollToLatest: false });
     sseOpened = true;
     if (recoveryTimer || recoveryInFlight) {
@@ -770,9 +774,16 @@ export function applyEvent(evt, replay = false) {
   const t = tOf(evt.sessionId);
   const seq = Number(evt.seq);
   if (Number.isFinite(seq)) {
-    const lastSeq = Number.isFinite(Number(t.seq)) ? Number(t.seq) : -1;
-    if (seq <= lastSeq && !(replay && evt.watch)) return;
-    t.seq = Math.max(seq, lastSeq);
+    if (evt.watch) {
+      // Watched events come from web's relay stream, independent of the worker's snapshot seq.
+      const lastWatchSeq = Number.isFinite(Number(t.watchSeq)) ? Number(t.watchSeq) : -1;
+      if (seq <= lastWatchSeq) return;
+      t.watchSeq = seq;
+    } else {
+      const lastSeq = Number.isFinite(Number(t.seq)) ? Number(t.seq) : -1;
+      if (seq <= lastSeq) return;
+      t.seq = seq;
+    }
   }
   applyTranscriptEvent(evt, t, replay);
   if (["turn_end", "bang_end"].includes(evt.type)
