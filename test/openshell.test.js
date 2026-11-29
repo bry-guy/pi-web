@@ -623,6 +623,8 @@ test("a sandbox gets the fed model login, the grant's providers, environment and
   const rules = cli.policies[0].network_policies;
   assert.deepEqual(rules.anthropic.endpoints, [{ protocol: "rest", enforcement: "enforce", host: "api.anthropic.com", port: 443, access: "read-write" }]);
   assert.deepEqual(rules.npm.endpoints, [{ protocol: "rest", enforcement: "enforce", host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }]);
+  const gitGrant = parseGrants(JSON.stringify({ default: { anyProject: true }, g: { anyProject: true, provider: "openshell", packages: ["git:github.com/bry-guy/pi-antigravity-bridge@abc"] } })).g;
+  assert.deepEqual(sandboxPolicy(gitGrant).network_policies.npm.endpoints, rules.npm.endpoints);
   assert.equal(cli.calls.at(-1)[3], "ws-agent", "the placeholder is written before create returns");
   assert.equal(cli.calls.at(-1)[1], "exec");
   // Waking a sleeping one writes it again.

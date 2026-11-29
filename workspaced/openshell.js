@@ -67,7 +67,7 @@ export function openshellConfig(env = process.env) {
 }
 
 // Base (as the spike's worker-policy.yaml: the app read-only, /data the only writable data) plus the
-// grant's egress rules, the model API when the model login is attached, and npm for npm: packages.
+// grant's egress rules, the model API when the model login is attached, and npm for grant packages.
 // No rule, no network: OpenShell denies by default.
 export function sandboxPolicy(grant, { model = false } = {}) {
   const policy = {
@@ -88,8 +88,8 @@ export function sandboxPolicy(grant, { model = false } = {}) {
       binaries: (r.binaries || [NODE]).map(p => ({ path: p })),
     }])),
     ...(model ? { anthropic: named("anthropic", { host: "api.anthropic.com", port: 443, access: "read-write" }) } : {}),
-    // Scoped package names are %2F-encoded in registry paths.
-    ...(grant?.packages?.some(p => p.startsWith("npm:")) ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),
+    // Scoped package names are %2F-encoded in registry paths; git:/https: packages also run npm install.
+    ...(grant?.packages?.length ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),
   };
   if (Object.keys(network).length) policy.network_policies = network;
   // Supervisor middleware registered on the gateway, run in the grant's order.
