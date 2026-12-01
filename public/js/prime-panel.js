@@ -13,6 +13,7 @@ class PiPrimePanel extends HTMLElement {
     this.error = null;
     this.overview = null;
     this.memory = null;
+    this.busyActions = new Set();
     this.openTopics = new Map(); // slug -> { loading, content, error }
     this.unsub = store.subscribe(w => { if (w === "state") this.render(); });
     this.onKeydown = e => {
@@ -69,23 +70,19 @@ class PiPrimePanel extends HTMLElement {
       return;
     }
     if (e.target.closest("[data-act='prime-run-now']")) {
-      try {
+      await this.runAction("run-now", async () => {
         await api.primeRunNow(agent);
         toast(`Started ${agent} check`);
         await this.load(agent);
-      } catch (err) {
-        toast(`Could not start ${agent}: ${err.message || err}`, "error");
-      }
+      }, err => toast(`Could not start ${agent}: ${err.message || err}`, "error"));
       return;
     }
     if (e.target.closest("[data-act='prime-consolidate']")) {
-      try {
+      await this.runAction("consolidate", async () => {
         await api.primeConsolidate(agent);
         toast(`Consolidated ${agent} memory`);
         await this.load(agent);
-      } catch (err) {
-        toast(`Consolidation failed: ${err.message || err}`, "error");
-      }
+      }, err => toast(`Consolidation failed: ${err.message || err}`, "error"));
       return;
     }
     const wfBtn = e.target.closest("[data-act='prime-run-workflow']");
@@ -97,27 +94,23 @@ class PiPrimePanel extends HTMLElement {
         try { input = JSON.parse(inputEl.value.trim()); }
         catch { toast("Workflow input must be valid JSON", "error"); return; }
       }
-      try {
+      await this.runAction(`wf:${workflow}`, async () => {
         await api.primeRunWorkflow(agent, workflow, input);
         toast(`Started ${workflow}`);
         await this.load(agent);
-      } catch (err) {
-        toast(`Could not start ${workflow}: ${err.message || err}`, "error");
-      }
+      }, err => toast(`Could not start ${workflow}: ${err.message || err}`, "error"));
       return;
     }
     const decideBtn = e.target.closest("[data-act='prime-approve'], [data-act='prime-reject']");
     if (decideBtn) {
       const runId = decideBtn.dataset.runId;
       const approve = decideBtn.dataset.act === "prime-approve";
-      try {
+      await this.runAction(`decide:${runId}`, async () => {
         if (approve) await api.primeApproveRun(runId);
         else await api.primeRejectRun(runId);
         toast(`${approve ? "Approved" : "Rejected"} ${runId}`);
         await this.load(agent);
-      } catch (err) {
-        toast(`Decision failed: ${err.message || err}`, "error");
-      }
+      }, err => toast(`Decision failed: ${err.message || err}`, "error"));
       return;
     }
     const topicBtn = e.target.closest("[data-act='prime-topic']");
@@ -140,6 +133,16 @@ class PiPrimePanel extends HTMLElement {
     }
   }
 
+  async runAction(key, work, onError) {
+    if (this.busyActions.has(key)) return;
+    this.busyActions.add(key);
+    this.render();
+    try { await work(); } catch (err) { onError(err); } finally {
+      this.busyActions.delete(key);
+      this.render();
+    }
+  }
+
   renderWorkflowsTab(agent) {
     if (!this.overview?.configured) {
       return `<div class="logs-empty">prime-runner is not configured yet (set <code>PI_WEB_PRIME_RUNNER_URL</code>). Read-only Memory is available on the Memory tab.</div>`;
@@ -148,16 +151,20 @@ class PiPrimePanel extends HTMLElement {
     const workflows = meta.workflows || [];
     const runs = this.overview.runs || [];
     const wfHtml = workflows.length
-      ? workflows.map(w => `<div class="prime-card">
-          <div class="prime-card-head"><strong>${esc(w.name)}</strong><button class="settings-action" data-act="prime-run-workflow" data-workflow="${esc(w.name)}">Run workflow</button></div>
+      ? workflows.map(w => {
+          const running = this.busyActions.has(`wf:${w.name}`);
+          return `<div class="prime-card">
+          <div class="prime-card-head"><strong>${esc(w.name)}</strong><button class="settings-action" data-act="prime-run-workflow" data-workflow="${esc(w.name)}" ${running ? `disabled aria-busy="true"` : ""}>${running ? "Starting…" : "Run workflow"}</button></div>
           ${w.description ? `<div class="prime-card-sub">${esc(w.description)}</div>` : ""}
           <input class="prime-wf-input" type="text" data-wf-input="${esc(w.name)}" placeholder='Optional JSON input, e.g. {"namespace":"acquisition","service":"qbittorrent","symptom":"OOMKilled"}'>
-        </div>`).join("")
+        </div>`;
+        }).join("")
       : `<div class="logs-empty">No declarative workflows defined for ${esc(agent)}.</div>`;
 
     const runsHtml = runs.length
       ? runs.map(r => {
           const pending = (r.approvals || []).find(a => a.status === "pending");
+          const deciding = this.busyActions.has(`decide:${r.run_id}`);
           return `<div class="prime-card" data-run-status="${esc(r.status)}">
             <div class="prime-card-head">
               <strong>${esc(r.workflow === "__brief__" ? "Standing check" : r.workflow)}</strong>
@@ -167,8 +174,8 @@ class PiPrimePanel extends HTMLElement {
             ${pending ? `<div class="prime-approval">
               <div class="prime-approval-prompt">${esc(pending.prompt)}</div>
               <div class="prime-approval-actions">
-                <button class="primary-btn" data-act="prime-approve" data-run-id="${esc(r.run_id)}">Approve</button>
-                <button class="settings-action quiet" data-act="prime-reject" data-run-id="${esc(r.run_id)}">Reject</button>
+                <button class="primary-btn" data-act="prime-approve" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>${deciding ? "Sending…" : "Approve"}</button>
+                <button class="settings-action quiet" data-act="prime-reject" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>Reject</button>
               </div>
             </div>` : ""}
             ${r.error ? `<div class="logs-error">${esc(r.error)}</div>` : ""}
@@ -176,10 +183,11 @@ class PiPrimePanel extends HTMLElement {
         }).join("")
       : `<div class="logs-empty">No workflow runs recorded yet.</div>`;
 
+    const runningNow = this.busyActions.has("run-now");
     return `
       <div class="prime-toolbar">
         <div>${meta.schedule ? `<span class="mono">${esc(meta.schedule)} (${esc(meta.timeZone || "UTC")})</span>` : "On-demand prime"}</div>
-        <button class="primary-btn" data-act="prime-run-now">Run now</button>
+        <button class="primary-btn" data-act="prime-run-now" ${runningNow ? `disabled aria-busy="true"` : ""}>${runningNow ? "Starting…" : "Run now"}</button>
       </div>
       <section class="logs-section"><div class="logs-section-title">Workflows</div>${wfHtml}</section>
       <section class="logs-section"><div class="logs-section-title">Recent runs</div>${runsHtml}</section>`;
@@ -207,8 +215,9 @@ class PiPrimePanel extends HTMLElement {
           </div>`;
         }).join("")
       : `<div class="logs-empty">No topic files yet.</div>`;
+    const consolidating = this.busyActions.has("consolidate");
     const consolidateBtn = this.overview?.configured
-      ? `<button class="settings-action" data-act="prime-consolidate">Consolidate now</button>`
+      ? `<button class="settings-action" data-act="prime-consolidate" ${consolidating ? `disabled aria-busy="true"` : ""}>${consolidating ? "Consolidating…" : "Consolidate now"}</button>`
       : "";
     return `
       <div class="prime-toolbar">
@@ -223,7 +232,7 @@ class PiPrimePanel extends HTMLElement {
     const agent = store.state.primePanelAgent;
     if (!agent) {
       this.loadedAgent = null;
-      this.innerHTML = "";
+      if (this.__html) setHTML(this, "");
       return;
     }
     if (this.loadedAgent !== agent) {
