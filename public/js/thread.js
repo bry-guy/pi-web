@@ -33,7 +33,7 @@ function elapsedAgent(record) {
   return `${(duration / 1000).toFixed(1)}s`;
 }
 function agentStatusGlyph(status) {
-  return status === "queued" ? "○" : "◐";
+  return status === "completed" ? "✓" : status === "failed" || status === "aborted" ? "!" : status === "queued" ? "○" : "◐";
 }
 
 /* ---------------- chat activity ---------------- */
@@ -375,10 +375,11 @@ class PiThread extends HTMLElement {
     // Before the first prompt, extension activity (observational memory, advisor, …) and notices
     // sit under the greeting instead of replacing it.
     if (!busy && visibleRecords.every(record => record.role === "activity")) {
+      const hadEmpty = !!this.querySelector(".empty-pi");
       const loading = !visibleRecords.length && transcriptLoading(activeKey)
         ? (startSpinners(), `<div class="thread-loading" role="status" aria-live="polite" aria-busy="true"><span class="busy-dots" data-busy-dots aria-hidden="true">${dotGrid(spinnerFrame)}</span><span>Loading conversation…</span></div>`)
         : "";
-      setHTML(this, `<div class="empty-pi"><div class="tile">π</div><h1 class="empty-greeting">What shall we <em>build</em>?</h1>${loading}</div>` + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
+      setHTML(this, `<div class="empty-pi${hadEmpty ? " settled" : ""}"><div class="tile">π</div><h1 class="empty-greeting">What shall we <em>build</em>?</h1>${loading}</div>` + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
       return;
     }
     const turns = turnsOf(visibleRecords);
@@ -488,7 +489,7 @@ class PiThread extends HTMLElement {
       const count = members.filter(record => record.role === "tool").length;
       return `<section class="step-group">
         <button class="step-summary" type="button" aria-expanded="${open}" data-toggle="${esc(key)}">
-          <span class="bh-caret">${open ? "▾" : "▸"}</span><span class="step-summary-text">${esc(summary.text)}</span><span class="bh-meta">${count} step${count === 1 ? "" : "s"}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span><span class="step-summary-text">${esc(summary.text)}</span><span class="bh-meta">${count} step${count === 1 ? "" : "s"}</span>
         </button>${open ? `<div class="step-group-body">${this.stepRows(members, turn.records)}</div>` : ""}
       </section>`;
     }).join("");
@@ -501,7 +502,7 @@ class PiThread extends HTMLElement {
     const meta = [duration ? `Worked ${workedFor(duration)}` : "", steps ? `${steps} step${steps === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
     return `<div class="steps-view">
       <header class="steps-head">
-        <button class="steps-back" type="button" data-steps-back aria-label="Back to chat">&lt;</button>
+        <button class="steps-back" type="button" data-steps-back aria-label="Back to chat">${icon("chevronLeft")}</button>
         <div class="steps-title"><strong>Steps</strong><span>${esc(clip(turn.user.text, 70))}${meta ? ` · ${esc(meta)}` : ""}</span></div>
       </header>
       <div class="steps-body">${groups}${looseRows}${empty}</div>
@@ -521,7 +522,7 @@ class PiThread extends HTMLElement {
     const open = this.isOpen(key);
     return `<div class="block step-block">
         <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${esc(key)}">
-          <span class="bh-caret">${open ? "▾" : "▸"}</span><span class="bh-name">Thinking</span><span class="bh-arg">${esc(clip(m.thinking, 90))}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span><span class="bh-name">Thinking</span><span class="bh-arg">${esc(clip(m.thinking, 90))}</span>
         </div>
         ${open ? `<div class="step-thinking">${esc(m.thinking)}</div>` : ""}
       </div>`;
@@ -531,7 +532,7 @@ class PiThread extends HTMLElement {
     const open = this.isOpen(m.id);
     return `<div class="block step-block">
         <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${esc(m.id)}">
-          <span class="bh-caret">${open ? "▾" : "▸"}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
           <span class="bh-name">${esc(m.tool)}</span>
           <span class="bh-arg">${esc(m.arg)}</span>
           <span class="bh-meta">${esc(m.meta)}</span>
@@ -548,7 +549,7 @@ class PiThread extends HTMLElement {
     }).join("") : "";
     return `<div class="block step-block">
         <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${esc(m.id)}">
-          <span class="bh-caret">${open ? "▾" : "▸"}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
           <span class="bh-name">edit</span>
           <span class="bh-arg rtl">${esc(m.file)}</span>
           <span class="bh-add">${esc(m.add)}</span>
@@ -580,7 +581,7 @@ class PiThread extends HTMLElement {
       const open = store.state.openActivity[key] ?? defaultOpen;
       return `<section class="activity-panel ${extraClass || (key === "todo" ? "todo-panel" : "agent-panel")}" aria-label="${esc(title)}">
         <button class="activity-head" type="button" data-activity-toggle="${esc(key)}" aria-expanded="${open}">
-          <strong>${esc(title)}</strong><span>${esc(meta)} <b class="activity-caret">${open ? "▾" : "▸"}</b></span>
+          <strong>${esc(title)}</strong><span class="activity-head-right"><span>${esc(meta)}</span><span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span></span>
         </button>${open ? `<div class="activity-body">${body}</div>` : ""}
       </section>`;
     };
@@ -616,7 +617,7 @@ class PiThread extends HTMLElement {
             <div class="subagent-main"><div class="subagent-title"><strong>${esc(agent.title || "Background agent")}</strong><span>${esc(details)}</span></div>${summary}</div>
           </div>`;
         }).join("");
-      return panel(key, "Parallel work", meta || "working", `<div class="subagent-list">${rows}</div>`, true, "subagent-panel agent-panel");
+      return panel(key, "Parallel work", meta || "working", `<div class="subagent-list">${rows}</div>`, false, "subagent-panel agent-panel");
     }).join("");
     if (!todoPanel && !agentPanels) return "";
     return `<div class="activity-stack">${todoPanel}${agentPanels}</div>`;
@@ -629,8 +630,12 @@ class PiThread extends HTMLElement {
     const message = stats
       ? `Messages ${stats.messages} · user ${stats.user} · assistant ${stats.assistant} · tools ${stats.tools} · tokens ${stats.tokens?.total || 0} · cost ${Number(stats.cost || 0).toFixed(4)}`
       : notice.message || "";
-    if (notice.extension) return `<div class="extension-notice ${notice.level === "error" || notice.level === "warning" ? esc(notice.level) : ""}" role="status">${esc(message)}</div>`;
-    return `<section class="command-notice" role="status"><strong>${esc(notice.title || "Pi")}</strong><span>${esc(message)}</span></section>`;
+    if (notice.extension) {
+      const level = notice.level === "error" || notice.level === "warning" ? notice.level : "";
+      const glyph = level === "error" ? "!" : level === "warning" ? "!" : "·";
+      return `<div class="extension-notice thread-status ${esc(level)}" role="status"><span class="thread-status-glyph" aria-hidden="true">${glyph}</span><span>${esc(message)}</span></div>`;
+    }
+    return `<section class="command-notice thread-status" role="status"><strong>${esc(notice.title || "Pi")}</strong><span>${esc(message)}</span></section>`;
   }
 
   /** Copies the message's source text (markdown for replies), then shows a check for a moment. */
@@ -676,17 +681,23 @@ class PiThread extends HTMLElement {
   renderRecord(m, reply = null) {
     if (m.role === "activity" && m.key === "compaction") {
       const status = m.status || "completed";
-      return `<div class="msg activity-inline"><div class="activity-status ${esc(status)}" role="status" aria-live="polite">
-        <span class="activity-status-glyph">${status === "running" ? "◐" : status === "completed" ? "✓" : "!"}</span>
-        <strong>${esc(m.title || "Context compaction")}</strong><span>${esc(m.summary || "")}</span>
+      const title = m.title || "Context compaction";
+      const rawSummary = String(m.summary || "").trim();
+      const summary = rawSummary && !/^(session )?context compact/i.test(rawSummary) ? rawSummary : "";
+      return `<div class="msg activity-inline"><div class="activity-status thread-status ${esc(status)}" role="status" aria-live="polite">
+        <span class="activity-status-glyph" aria-hidden="true">${status === "running" ? "◐" : status === "completed" ? "✓" : "!"}</span>
+        <strong>${esc(title)}</strong>${summary ? `<span>${esc(summary)}</span>` : ""}
       </div></div>`;
     }
     if (m.role === "activity" && m.kind === "agent") {
       const open = store.state.openActivity[m.key] ?? false;
-      return `<div class="msg activity-inline"><div class="block">
+      const status = m.status || "completed";
+      return `<div class="msg activity-inline"><div class="block activity-card">
         <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-activity-toggle="${esc(m.key)}">
-          <span class="bh-caret">${open ? "▾" : "▸"}</span><span class="bh-name">${esc(m.title || "Activity")}</span>
-          <span class="bh-arg">background activity</span><span class="bh-meta">${esc(m.status || "completed")}</span>
+          <span class="activity-inline-glyph ${esc(status)}" aria-hidden="true">${agentStatusGlyph(status)}</span>
+          <span class="bh-name">${esc(m.title || "Activity")}</span>
+          <span class="bh-meta">${esc(status)}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
         </div>${open ? `<div class="activity-inline-body markdown-content">${renderMarkdown(m.summary || "")}</div>` : ""}
       </div></div>`;
     }
@@ -1022,7 +1033,8 @@ class PiContextMeter extends HTMLElement {
     if (!store.activeKey()) { this.innerHTML = ""; return; }
     const percent = Number.isFinite(info?.percent) ? info.percent : null;
     const tone = percent == null ? "unknown" : percent >= 85 ? "danger" : percent >= 70 ? "warn" : "ok";
-    const label = percent == null ? (this.loading ? "Context…" : "Context unavailable") : `Context ${tokenLabel(info.used)} / ${tokenLabel(info.window)} · ${percent}%`;
+    const label = percent == null ? (this.loading ? "Context…" : "Context unavailable") : `${tokenLabel(info.used)} / ${tokenLabel(info.window)} · ${percent}%`;
+    const shortLabel = percent == null ? (this.loading ? "…" : "—") : `${percent}%`;
     const details = info && percent != null ? `<div class="context-popover" role="status">
       <strong>Context window</strong>
       <span>${tokenLabel(info.used)} used · ${tokenLabel(info.remaining)} remaining</span>
@@ -1031,7 +1043,7 @@ class PiContextMeter extends HTMLElement {
     </div>` : "";
     this.innerHTML = `<div class="context-meter ${tone}">
       <button data-context-toggle aria-expanded="${this.open}" ${this.loading && percent == null ? `aria-busy="true"` : ""} title="Context window usage">
-        <span>${label}</span>${percent != null ? `<i><b style="width:${percent}%"></b></i>` : ""}
+        <span class="ctx-full">${label}</span><span class="ctx-short">${shortLabel}</span>${percent != null ? `<i><b style="width:${percent}%"></b></i>` : ""}
       </button>
       ${this.open ? details : ""}
     </div>`;
