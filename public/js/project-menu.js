@@ -3,7 +3,7 @@
 // The Chats menu is its sibling for plain chats: new chat, chats that are not open, and the chats worker.
 import { api, refreshState, refreshWorkers } from "./api.js";
 import { setHTML, store, toast } from "./store.js";
-import { esc, groupMembers, icon, mobile, sidebarEntry, newChat, newProjectSession, selectChat, selectSession, syncSummary } from "./shell.js";
+import { esc, groupMembers, icon, mobile, sidebarEntry, newChat, newProjectSession, selectChat, selectSession, syncSummary, workerStateLabel } from "./shell.js";
 import { workerAction, workerCard } from "./workers.js";
 import { gitErrorMessage, launchSetup } from "./panel-utils.js";
 import { renderMarkdown } from "./markdown.js";
@@ -56,8 +56,12 @@ class PiProjectMenu extends HTMLElement {
     this.addEventListener("input", e => {
       if (e.target.matches(".session-filter")) { this.menu().filter = e.target.value; this.render(); }
     });
-    // toggle doesn't bubble; capture keeps the role-runs group open across re-renders.
-    this.addEventListener("toggle", e => { if (e.target.matches?.("[data-role-runs]") && this.menu()) this.menu().roleRunsOpen = e.target.open; }, true);
+    this.addEventListener("toggle", e => {
+      if (!this.menu()) return;
+      if (e.target.matches?.("[data-role-runs]")) this.menu().roleRunsOpen = e.target.open;
+      else if (e.target.matches?.("[data-project-repos]")) this.menu().reposOpen = e.target.open;
+      else if (e.target.matches?.("[data-project-worker]")) this.menu().workerOpen = e.target.open;
+    }, true);
     this.addEventListener("keydown", e => {
       // Esc clears a filter first; an empty one lets Esc close the menu as before.
       if (e.key === "Escape" && e.target.matches(".session-filter") && e.target.value) { e.preventDefault(); this.menu().filter = ""; this.render(); }
@@ -228,6 +232,7 @@ class PiProjectMenu extends HTMLElement {
       const repo = member(t.dataset.id);
       await this.run(`Removing ${repo.name}…`, async () => {
         await api.removeProject(repo.id);
+        if (menu.repo === repo.id) menu.repo = null;
         toast(`Removed ${repo.name} from ${group.name}. Its checkout stays on disk.`);
         await refreshState();
       });
@@ -296,43 +301,51 @@ class PiProjectMenu extends HTMLElement {
     if (repo) { this.renderRepo(menu, group, repo); return; }
     const busy = !!menu.busy;
     const row = (title, hint, button) => `<div class="panel-row"><div class="panel-row-text"><strong>${esc(title)}</strong><small>${esc(hint)}</small></div>${button}</div>`;
-    const actions = `<section class="session-picker-actions" aria-label="Project"><div class="panel-rows">
-      ${row("New session", "Starts in the project folder, with every repository at hand.", `<button class="btn btn-secondary" data-act="new-session" ${busy ? "disabled" : ""}>New</button>`)}
-    </div></section>`;
-
-    const repoRows = group.members.map(m => {
-      const worktrees = (m.contexts || []).filter(c => c.kind === "worktree" && c.branch).map(c => c.branch);
-      const hint = [m.branch || m.defaultBranch, worktrees.length ? `worktrees: ${worktrees.join(", ")}` : "no worktrees"].filter(Boolean).join(" · ");
-      // pi-sync's checkout sync: desynced ones wait for /sync code in a session here.
-      const sync = (m.checkoutSync || []).map(item => item.message
-        ? `<small class="checkout-desynced" title="${esc(item.message)}">⚠ ${esc(item.where)} desynced: run /sync code in a session to choose</small>`
-        : `<small>${esc(item.where)}: not synced on this machine</small>`).join("");
-      const count = this.repoSessions(menu, m).length;
-      const buttons = `<button class="btn btn-secondary" data-act="open-repo" data-id="${esc(m.id)}">Sessions${count ? ` (${count})` : ""}</button><button class="btn btn-caution" data-act="remove-repo" data-id="${esc(m.id)}" ${busy ? "disabled" : ""}>Remove</button>`;
-      if (sync) return row(m.name, hint, buttons).replace("</small></div>", `</small>${sync}</div>`);
-      return row(m.name, hint, buttons);
-    }).join("");
-    const repos = `<section><div class="session-context-heading session-history-heading"><span>Repositories</span><span>${group.members.length}</span></div>
-      ${group.members.length ? "" : `<div class="session-history-empty">${group.workspace ? "No repositories yet, or still cloning." : "Starting this project…"}</div>`}
-      <div class="panel-rows">${repoRows}${row("Add repository", "Clones it into this project and records it in project.json.", `<button class="btn btn-secondary" data-act="add-repo" ${busy ? "disabled" : ""}>Add…</button>`)}</div></section>`;
 
     const flat = [];
     const walk = (nodes, pid) => { for (const n of nodes || []) { if (!n.draft && n.agentKind !== "run") flat.push({ ...n, pid }); walk(n.children, pid); } };
     if (group.folder) walk(group.folder.sessions, group.folder.id);
-    // Other devices' project-level sessions sit in the same list; repository ones list under their repository.
     for (const item of elsewhere(menu.synced, group.folder)) if (!item.repo) flat.push(this.syncedNode(item));
     const sessions = this.sessionsSection(menu, flat, n => n.synced ? [n.where, n.when] : [n.when, syncOf(n)]);
     const closedSection = this.closedSection(menu, group.folder?.closed, group.folder?.id);
 
+    const repoRows = group.members.map(m => {
+      const worktrees = (m.contexts || []).filter(c => c.kind === "worktree" && c.branch).map(c => c.branch);
+      const hint = [m.branch || m.defaultBranch, worktrees.length ? `${worktrees.length} worktree${worktrees.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      const sync = (m.checkoutSync || []).map(item => item.message
+        ? `<small class="checkout-desynced" title="${esc(item.message)}">⚠ ${esc(item.where)} desynced</small>`
+        : `<small>${esc(item.where)}: not synced</small>`).join("");
+      const count = this.repoSessions(menu, m).length;
+      return `<div class="history-entry"><button type="button" class="history-entry-head" data-act="open-repo" data-id="${esc(m.id)}">
+        <span class="history-main"><strong>${esc(m.name)}</strong><small>${esc(hint)}</small>${sync}</span>
+        <span class="history-status">${count ? `<span class="count-pill">${count}</span>` : ""}<span class="row-chev" aria-hidden="true">${icon("chevronRight")}</span></span>
+      </button></div>`;
+    }).join("");
+    const reposList = group.members.length
+      ? `<div class="history-list">${repoRows}</div>`
+      : `<div class="session-history-empty">${group.workspace ? "No repositories yet." : "Starting this project…"}</div>`;
+    const addRepoBtn = `<button type="button" class="sec-head-action" data-act="add-repo" ${busy ? "disabled" : ""}>${icon("plus")}<span>Add repo</span></button>`;
+    const repos = group.members.length > 6
+      ? `<details class="panel-disclosure" data-project-repos ${menu.reposOpen ? "open" : ""}>
+          <summary><span>Repositories</span><span class="disclosure-meta">${group.members.length}</span></summary>
+          <div class="panel-disclosure-body"><div class="panel-disclosure-actions">${addRepoBtn}</div>${reposList}</div>
+        </details>`
+      : `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Repositories</span>${addRepoBtn}</div>${reposList}</section>`;
+
     const worker = first.workspace && (store.state.workers?.workspaces || []).find(item => item.name === first.workspace);
-    const workerSection = !first.workspace ? "" : `<section><div class="session-context-heading"><span>Worker</span></div>${worker
-      ? workerCard(worker, store.state.workers.usageAvailable, { canDelete: false })
-      : `<div class="session-history-empty">${esc(store.state.workersError || "Loading worker…")}</div>`}</section>`;
-    const dangerSection = first.workspace ? `<section class="session-danger-row">${row("Remove project", "Deletes its worker; its sessions leave the list. The disk is kept unless you choose otherwise.", `<button class="btn btn-caution" data-act="remove-project" ${busy ? "disabled" : ""}>Remove…</button>`)}</section>` : "";
+    const workerState = worker ? workerStateLabel(worker.state) : first.workspaceState ? workerStateLabel(first.workspaceState) : null;
+    const workerSection = !first.workspace ? "" : `<details class="panel-disclosure" data-project-worker ${menu.workerOpen ? "open" : ""}>
+      <summary><span>Worker</span><span class="disclosure-meta">${esc(workerState || "details")}</span></summary>
+      <div class="panel-disclosure-body">${worker
+        ? workerCard(worker, store.state.workers.usageAvailable, { canDelete: false })
+        : `<div class="session-history-empty">${esc(store.state.workersError || "Loading worker…")}</div>`}</div>
+    </details>`;
+    const dangerSection = first.workspace ? `<section class="session-danger-row">${row("Remove project", "Deletes worker; disk kept unless purged.", `<button class="btn btn-caution" data-act="remove-project" ${busy ? "disabled" : ""}>Remove…</button>`)}</section>` : "";
 
     const progress = busy ? `<div class="session-picker-progress" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${esc(menu.busy)}</span></div>` : "";
     const error = menu.error ? `<div class="session-picker-error">${esc(menu.error)}</div>` : "";
-    this.frame("Project", group.name, `${progress}${error}${actions}${repos}${sessions}${closedSection}${workerSection}${dangerSection}`);
+    const headAction = `<button class="btn btn-primary" data-act="new-session" ${busy ? "disabled" : ""}>New session</button>`;
+    this.frame("Project", group.name, `${progress}${error}${sessions}${closedSection}${repos}${workerSection}${dangerSection}`, headAction);
   }
 
   syncedNode(item) {
@@ -367,7 +380,7 @@ class PiProjectMenu extends HTMLElement {
     const shown = filter ? flat.filter(n => sessionMatches([n.title, ...meta(n).filter(v => v && (v === n.where || v === n.branch))], filter)) : flat;
     const search = total > FILTER_ABOVE ? `<div class="rail-search-wrap session-filter-wrap">${icon("search")}<input class="rail-search session-filter" type="search" placeholder="Filter sessions" aria-label="Filter sessions" value="${esc(menu.filter || "")}"><button class="rail-search-clear" data-act="clear-filter" title="Clear filter" aria-label="Clear filter" ${menu.filter ? "" : "hidden"}>${icon("close")}</button></div>` : "";
     const empty = total ? "No sessions match the filter." : menu.synced === null ? "Loading sessions…" : "No sessions yet.";
-    const entries = list => list.map(n => `<div class="history-entry"><button type="button" class="history-entry-head" ${head(n)}><span class="history-main"><strong>${esc(n.title)}</strong><small>${esc(meta(n).filter(Boolean).join(" · "))}</small></span><span class="history-status">Open</span></button></div>`).join("");
+    const entries = list => list.map(n => `<div class="history-entry"><button type="button" class="history-entry-head" ${head(n)}><span class="history-main"><strong>${esc(n.title)}</strong><small>${esc(meta(n).filter(Boolean).join(" · "))}</small></span><span class="history-status"><span class="row-chev" aria-hidden="true">${icon("chevronRight")}</span></span></button></div>`).join("");
     const runs = shown.filter(n => isRoleRun(n.title));
     const mine = shown.filter(n => !isRoleRun(n.title));
     const runGroup = runs.length
@@ -377,22 +390,19 @@ class PiProjectMenu extends HTMLElement {
         : `<div class="session-history-empty">${empty}</div>`}</section>`;
   }
 
-  /** A repository of a pi project: its sessions, which open on the project's worker in the repository itself. */
   renderRepo(menu, group, repo) {
     const busy = !!menu.busy;
-    const primary = repo.defaultBranch || repo.primaryBranch || "main";
     const row = (title, hint, button) => `<div class="panel-row"><div class="panel-row-text"><strong>${esc(title)}</strong><small>${esc(hint)}</small></div>${button}</div>`;
-    const actions = `<section class="session-picker-actions" aria-label="Repository"><div class="panel-rows">
-      ${row("New session", `Starts in ${repo.name} on ${primary}.`, `<button class="btn btn-secondary" data-act="new-repo-session" data-id="${esc(repo.id)}" ${busy ? "disabled" : ""}>New</button>`)}
-    </div></section>`;
     const headOf = n => (repo.contexts || []).find(c => c.id === n.contextId || c.path === n.workspacePath)?.head;
     const sessions = this.sessionsSection(menu, this.repoSessions(menu, repo), n => n.synced
       ? [n.branch, shortSha(n.commit), n.where, n.when]
       : [n.branch, shortSha(headOf(n)), n.when, syncOf(n)]);
     const closedSection = this.closedSection(menu, repo.closed, repo.id);
+    const dangerSection = `<section class="session-danger-row">${row("Remove repository", "Removes from this project; checkout stays on disk.", `<button class="btn btn-caution" data-act="remove-repo" data-id="${esc(repo.id)}" ${busy ? "disabled" : ""}>Remove</button>`)}</section>`;
     const progress = busy ? `<div class="session-picker-progress" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${esc(menu.busy)}</span></div>` : "";
     const error = menu.error ? `<div class="session-picker-error">${esc(menu.error)}</div>` : "";
-    this.frame("Repository", `${group.name} · ${repo.name}`, `${progress}${error}${actions}${sessions}${closedSection}`);
+    const headAction = `<button class="btn btn-primary" data-act="new-repo-session" data-id="${esc(repo.id)}" ${busy ? "disabled" : ""}>New session</button>`;
+    this.frame("Repository", `${group.name} · ${repo.name}`, `${progress}${error}${sessions}${closedSection}${dangerSection}`, headAction);
   }
 
   /** The last few messages of a previewed conversation, then its Open button. */
@@ -437,9 +447,8 @@ class PiProjectMenu extends HTMLElement {
     }
   }
 
-  /** The dialog frame, built once per opening so re-renders do not replay its entry animation. */
-  frame(title, subtitle, body) {
-    const head = `<button class="ghost-btn session-picker-back" data-act="close-project-menu" aria-label="Back" title="Back">${icon("chevronLeft")}</button><div><div class="modal-title">${esc(title)}</div>${subtitle ? `<div class="session-picker-subtitle">${esc(subtitle)}</div>` : ""}</div>`;
+  frame(title, subtitle, body, headAction = "") {
+    const head = `<button class="ghost-btn session-picker-back" data-act="close-project-menu" aria-label="Back" title="Back">${icon("chevronLeft")}</button><div class="panel-head-title"><div class="modal-title">${esc(title)}</div>${subtitle ? `<div class="session-picker-subtitle">${esc(subtitle)}</div>` : ""}</div>${headAction ? `<div class="panel-head-actions">${headAction}</div>` : ""}`;
     if (!this.querySelector(".session-picker")) {
       this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="session-picker-head"></div><div class="session-picker-body"></div></section></div>`;
       this.__html = null;
@@ -468,21 +477,20 @@ class PiProjectMenu extends HTMLElement {
   renderChats(menu) {
     const workers = store.state.workers;
     if (!menu.workersLoaded) { menu.workersLoaded = true; void refreshWorkers(); }
-    const row = (title, hint, button) => `<div class="panel-row"><div class="panel-row-text"><strong>${esc(title)}</strong><small>${esc(hint)}</small></div>${button}</div>`;
-    const actions = `<section class="session-picker-actions" aria-label="Chats"><div class="panel-rows">
-      ${row("New chat", "A conversation without a repository.", `<button class="btn btn-secondary" data-act="new-chat">New</button>`)}
-    </div></section>`;
-    // The server's name for closed chats is still `endedChats`.
     const closedSection = this.closedSection(menu, store.state.endedChats)
       || `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Not open</span><span>0</span></div>
-        <div class="session-history-empty">Closed chats are listed here, and opening one puts it back on the sidebar.</div></section>`;
-    // Without workspaced (mock mode) there is no workers list, and no chats worker to show.
+        <div class="session-history-empty">No closed chats.</div></section>`;
     const worker = (workers?.workspaces || []).find(item => item.name === CHATS_WORKER);
-    const workerSection = !workers && !store.state.workersError ? "" : `<section class="chats-worker"><div class="session-context-heading"><span>Worker</span></div>${worker
-      ? workerCard(worker, workers.usageAvailable, { canDelete: false })
-      : `<div class="session-history-empty">${esc(store.state.workersError || "The chats worker starts with the first chat.")}</div>`}</section>`;
+    const workerState = worker ? workerStateLabel(worker.state) : null;
+    const workerSection = !workers && !store.state.workersError ? "" : `<details class="panel-disclosure chats-worker" data-project-worker ${menu.workerOpen ? "open" : ""}>
+      <summary><span>Worker</span><span class="disclosure-meta">${esc(workerState || "details")}</span></summary>
+      <div class="panel-disclosure-body">${worker
+        ? workerCard(worker, workers.usageAvailable, { canDelete: false })
+        : `<div class="session-history-empty">${esc(store.state.workersError || "Starts with the first chat.")}</div>`}</div>
+    </details>`;
     const error = menu.error ? `<div class="session-picker-error">${esc(menu.error)}</div>` : "";
-    this.frame("Chats", "Conversations without a repository", `${error}${actions}${closedSection}${workerSection}`);
+    const headAction = `<button class="btn btn-primary" data-act="new-chat">New chat</button>`;
+    this.frame("Chats", "Conversations without a repository", `${error}${closedSection}${workerSection}`, headAction);
   }
 
   render() {
@@ -502,8 +510,7 @@ class PiProjectMenu extends HTMLElement {
 
     const projectSection = `<section class="session-picker-actions" aria-label="Project">
       <div class="panel-rows">
-        ${row("New session", `Starts a conversation on ${primary}.`, `<button class="btn btn-secondary" data-act="new-session" ${busy ? "disabled" : ""}>New</button>`)}
-        ${row("Close idle sessions", "Closes sessions with no activity for a day. Nothing running is touched.", `<button class="btn btn-secondary" data-act="end-idle" ${busy ? "disabled" : ""}>Close idle</button>`)}
+        ${row("Close idle sessions", "Closes sessions idle for a day. Running turns stay untouched.", `<button class="btn btn-secondary" data-act="end-idle" ${busy ? "disabled" : ""}>Close idle</button>`)}
       </div></section>`;
 
     const closedSection = this.closedSection(menu, project.closed);
@@ -513,18 +520,23 @@ class PiProjectMenu extends HTMLElement {
       <div class="history-list">${synced.map(item => listRow(`synced:${item.sessionId}`, item.title || "Untitled conversation", `${item.branch || primary}${item.leaseHolder ? ` · running on ${item.leaseHolder}` : ""}`, `data-act="open-synced" data-sync-id="${esc(item.sessionId)}" data-branch="${esc(item.branch || "")}"`)).join("")}</div></section>` : "";
 
     const worker = project.workspace && (store.state.workers?.workspaces || []).find(item => item.name === project.workspace);
-    const workerSection = !project.workspace ? "" : `<section><div class="session-context-heading"><span>Worker</span></div>${worker
-      ? workerCard(worker, store.state.workers.usageAvailable, { canDelete: false })
-      : `<div class="session-history-empty">${esc(store.state.workersError || "Loading worker…")}</div>`}</section>`;
+    const workerState = worker ? workerStateLabel(worker.state) : project.workspaceState ? workerStateLabel(project.workspaceState) : null;
+    const workerSection = !project.workspace ? "" : `<details class="panel-disclosure" data-project-worker ${menu.workerOpen ? "open" : ""}>
+      <summary><span>Worker</span><span class="disclosure-meta">${esc(workerState || "details")}</span></summary>
+      <div class="panel-disclosure-body">${worker
+        ? workerCard(worker, store.state.workers.usageAvailable, { canDelete: false })
+        : `<div class="session-history-empty">${esc(store.state.workersError || "Loading worker…")}</div>`}</div>
+    </details>`;
 
     const removeHint = project.workspace
-      ? "Deletes its worker; its sessions leave the list. The disk is kept unless you choose otherwise."
-      : "Closes its sessions and removes it from the list. The checkout on disk is kept.";
+      ? "Deletes worker; disk kept unless purged."
+      : "Closes sessions; checkout on disk stays untouched.";
     const dangerSection = `<section class="session-danger-row">${row("Remove project", removeHint, `<button class="btn btn-caution" data-act="remove-project" ${busy ? "disabled" : ""}>Remove…</button>`)}</section>`;
 
     const progress = busy ? `<div class="session-picker-progress" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${esc(menu.busy)}</span></div>` : "";
     const error = menu.error ? `<div class="session-picker-error">${esc(menu.error)}</div>` : "";
-    this.frame("Project", project.name, `${progress}${error}${projectSection}${closedSection}${syncedSection}${workerSection}${dangerSection}`);
+    const headAction = `<button class="btn btn-primary" data-act="new-session" ${busy ? "disabled" : ""}>New session</button>`;
+    this.frame("Project", project.name, `${progress}${error}${closedSection}${syncedSection}${projectSection}${workerSection}${dangerSection}`, headAction);
   }
 }
 
