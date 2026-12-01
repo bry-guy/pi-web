@@ -44,9 +44,12 @@ export const icon = name => {
     sidebar: '<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/>',
     code: '<path d="m6.5 6-4 4 4 4"/><path d="m13.5 6 4 4-4 4"/><path d="m11.4 4-2.8 12"/>',
     chevronRight: '<path d="m7.5 4 6 6-6 6"/>',
+    chevronDown: '<path d="m4 7.5 6 6 6-6"/>',
     plus: '<path d="M10 4v12M4 10h12"/>',
     search: '<circle cx="9" cy="9" r="5.5"/><path d="m13 13 4 4"/>',
     close: '<path d="m5 5 10 10M15 5 5 15"/>',
+    more: '<circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/>',
+    refresh: '<path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6L16.5 7"/><path d="M16.5 3.5V7H13"/>',
   };
   return `<svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">${paths[name] || ""}</svg>`;
 };
@@ -144,54 +147,79 @@ export async function newPiProject() {
 }
 
 const openingPrimes = new Set();
-// A prime's conversation; the first open creates it (and wakes or creates its worker).
-async function openPrime(agent) {
+function primeProjectNames(primes = store.state.primes) {
+  const names = new Set();
+  for (const p of primes || []) {
+    if (p.project) names.add(p.project);
+    if (p.agent) names.add(p.agent);
+  }
+  return names;
+}
+
+export function activePrimeForSession(sessionId, project = null) {
+  const primes = store.state.primes || [];
+  if (!primes.length) return null;
+  for (const prime of primes) {
+    if (sessionId && prime.conversation === sessionId) return { prime, kind: "conversation" };
+    if (sessionId && (prime.runs || []).some(r => r.id === sessionId)) return { prime, kind: "run" };
+  }
+  if (project) {
+    for (const prime of primes) {
+      if (prime.project && (project.group === prime.project || project.id === `pp-${prime.project}` || project.name === prime.project)) {
+        return { prime, kind: "session" };
+      }
+    }
+  }
+  return null;
+}
+
+export async function openPrime(agent) {
   const prime = (store.state.primes || []).find(p => p.agent === agent);
-  if (!prime || openingPrimes.has(agent)) return;
-  if (prime.conversation && selectSessionById(prime.conversation, { showOperation: true })) return;
+  if (!prime || openingPrimes.has(agent)) return false;
+  if (prime.conversation && selectSessionById(prime.conversation, { showOperation: true, expandTree: false })) return true;
   openingPrimes.add(agent);
   store.notify("state");
   try {
     const { id } = await api.primeConversation(agent);
     await refreshState();
-    if (!selectSessionById(id)) selectSession(`pp-${prime.project}`, id);
+    if (!selectSessionById(id, { expandTree: false })) selectSession(`pp-${prime.project}`, id);
+    return true;
   } catch (err) {
     store.setError(`Could not open ${agent}: ${err.error || err.message || err}`);
+    return false;
   } finally {
     openingPrimes.delete(agent);
     store.notify("state");
   }
 }
 
-const openingRuns = new Set();
-// A closed run is in no list state sends: open it on the server first, then select it. One the server could not
-// open (a detached copy it could not attach) is not selected: its copy here may be stale.
-async function openRun(id) {
-  if (!id || openingRuns.has(id)) return;
-  if (selectSessionById(id, { showOperation: true })) return;
+export const openingRuns = new Set();
+export async function openRun(id) {
+  if (!id || openingRuns.has(id)) return false;
+  if (selectSessionById(id, { showOperation: true, expandTree: false })) return true;
   openingRuns.add(id);
   store.notify("state");
   try {
     const result = await api.restore(id);
-    if (result.syncError) { store.setError(result.syncError); return; }
+    if (result.syncError) { store.setError(result.syncError); return false; }
     await refreshState();
-    selectSessionById(id, { showOperation: true });
+    return selectSessionById(id, { showOperation: true, expandTree: false });
   } catch (err) {
     store.setError(`Could not open the run: ${err.detail || err.error || err.message || err}`);
+    return false;
   } finally {
     openingRuns.delete(id);
     store.notify("state");
   }
 }
 
-// The owner cancels one of a prime's pending follow-ups from its Activity list.
-async function cancelFollowUp(agent, id) {
+export async function cancelFollowUp(agent, id) {
   try { await api.cancelFollowUp(agent, id); }
   catch (err) { store.setError(`Could not cancel the follow-up: ${err.error || err.message || err}`); }
   await refreshState();
 }
 
-const runWhen = iso => {
+export const runWhen = iso => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
@@ -228,9 +256,11 @@ export function selectSession(projectId, sessionId, { showOperation = false, his
   openTranscript(sessionId, { operation });
 }
 export function selectSessionById(sessionId, options = {}) {
+  const primeNames = primeProjectNames();
   for (const project of store.state.projects) {
     if (findNode(project.sessions, sessionId)) {
-      store.state.openTree[project.id] = true;
+      const isPrimeProject = primeNames.has(project.group || project.name);
+      if (options.expandTree !== false && !isPrimeProject) store.state.openTree[project.id] = true;
       selectSession(project.id, sessionId, options);
       return true;
     }
@@ -676,8 +706,10 @@ class PiSidebar extends HTMLElement {
     const q = s.query.trim().toLowerCase();
     const clear = this.querySelector(".rail-search-clear");
     if (clear) clear.hidden = !s.query;
+    const primeNames = primeProjectNames(s.primes);
     const projRows = [];
     for (const p of sidebarProjects(s.projects)) {
+      if (primeNames.has(p.group || p.name)) continue;
       const nameMatch = !q || fuzzyMatch(p.name, q);
       if (q && !nameMatch && !p.sessions.some(n => nodeMatches(n, q))) continue;
       const open = !!s.openTree[p.id] || !!q;
@@ -726,39 +758,20 @@ class PiSidebar extends HTMLElement {
           </div></div>`);
       }
     }
-    // Primes: a row opens the conversation; its caret shows the Activity list (pending follow-ups, then hidden runs, newest first).
+    const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
     const primeRows = [];
     for (const p of s.primes || []) {
       if (q && !fuzzyMatch(p.agent, q)) continue;
-      const treeId = `prime:${p.agent}`;
-      const open = !!s.openTree[treeId];
-      const sel = s.view === "chat" && !!p.conversation && s.sessionId === p.conversation && !s.chatId;
+      const sel = activePrime?.prime?.agent === p.agent;
+      const running = (p.runs || []).some(r => r.running) || (!!p.conversation && store.transcript(p.conversation).streaming);
+      const unread = !!p.conversation && !!s.unread[p.conversation];
       const opening = openingPrimes.has(p.agent);
       primeRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${sel ? "active " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" aria-expanded="${open}" ${opening ? `aria-busy="true"` : ""} data-act="prime-row" data-agent="${esc(p.agent)}" title="Open the conversation with ${esc(p.agent)}">
-          <span class="caret" data-act="toggle-tree" data-tree-id="${esc(treeId)}" role="button" tabindex="0" aria-label="${open ? "Hide" : "Show"} activity of ${esc(p.agent)}">${icon("chevronRight")}</span>
+        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${unread ? "unread " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" ${opening ? `aria-busy="true"` : ""} data-act="prime-row" data-agent="${esc(p.agent)}" title="Open conversation with ${esc(p.agent)}">
           <span class="lbl">${esc(p.agent)}</span>
-          <span class="count" title="${p.runs.length} runs">${p.runs.length}</span>
-          <button class="row-new" data-act="prime-panel" data-agent="${esc(p.agent)}" data-tip="Workflows & memory" aria-label="Workflows, approvals, and memory for ${esc(p.agent)}">${icon("settings")}</button>
+          <span class="live-dot" aria-label="${running ? "Running" : "Unread reply"}"></span>
+          <button class="row-new row-more" data-act="prime-panel" data-agent="${esc(p.agent)}" data-tip="Runs &amp; memory" aria-label="Runs, workflows, and memory for ${esc(p.agent)}">${icon("more")}</button>
         </div></div>`);
-      if (!open) continue;
-      for (const f of p.followUps || []) {
-        primeRows.push(`<div class="row-wrap nested" style="margin-left:20px">
-          <div class="row prime-follow-up" data-state="pending" title="${esc(f.note)}">
-            <span class="lbl">${esc(f.note)}</span><span class="when" title="${esc(f.due)}">follow-up · ${esc(runWhen(f.due))}</span>
-            <button class="row-close" data-act="cancel-follow-up" data-agent="${esc(p.agent)}" data-id="${esc(f.id)}" title="Cancel this follow-up" aria-label="Cancel the follow-up due ${esc(runWhen(f.due))}">${icon("close")}</button>
-          </div></div>`);
-      }
-      if (!p.runs.length) primeRows.push(`<div class="row-wrap nested" style="margin-left:20px"><div class="row prime-activity-empty"><span class="lbl">No runs yet</span></div></div>`);
-      for (const r of p.runs) {
-        const state = r.running ? "running" : r.failed ? "failed" : "done";
-        const active = s.view === "chat" && s.sessionId === r.id && !s.chatId;
-        const opening = openingRuns.has(r.id);
-        primeRows.push(`<div class="row-wrap nested" style="margin-left:20px">
-          <div class="row ${active ? "active " : ""}${r.running ? "streaming " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" ${opening ? `aria-busy="true"` : ""} data-act="prime-run" data-id="${esc(r.id)}" data-state="${state}">
-            <span class="lbl">${esc(r.name || `Run ${runWhen(r.started)}`)}</span><span class="live-dot" aria-label="Running"></span><span class="when" title="${esc(r.started || "")}">${state} · ${esc(runWhen(r.started))}</span>
-          </div></div>`);
-      }
     }
     const primeSection = this.querySelector(".primes-section");
     if (primeSection) primeSection.hidden = primeRows.length === 0;
@@ -795,7 +808,8 @@ class PiHeader extends HTMLElement {
     // counts too: the header may have re-rendered between press and release, which
     // leaves the click on <pi-header> itself rather than inside the header.
     const t = e.target.closest("[data-act]");
-    const act = t ? t.dataset.act : store.inProject() && store.project() ? "session-panel" : null;
+    const primeInfo = store.inProject() ? activePrimeForSession(store.state.sessionId, store.project()) : null;
+    const act = t ? t.dataset.act : primeInfo ? "prime-panel" : store.inProject() && store.project() ? "session-panel" : null;
     if (!act) return;
     if (act === "sidebar-toggle") {
       e.preventDefault();
@@ -805,6 +819,9 @@ class PiHeader extends HTMLElement {
         : { railOpen: !store.state.railOpen });
     } else if (act === "settings") {
       store.set({ view: "settings" });
+    } else if (act === "prime-panel") {
+      const agent = t?.dataset.agent || primeInfo?.prime?.agent;
+      if (agent) store.set({ primePanelAgent: agent, drawerOpen: false });
     } else if (act === "session-panel") {
       const p = store.project();
       if (p) openSessionPicker(p.id, { mode: "switch", sourceSessionId: store.state.sessionId });
@@ -843,9 +860,12 @@ class PiHeader extends HTMLElement {
     const liveRemote = store.remoteSession();
     const remoteMeta = liveRemote || (s.remoteSessionId ? s.remoteSessionMeta : null);
     const node = inProject ? store.findSession(s.sessionId) : null;
+    const primeInfo = inProject ? activePrimeForSession(s.sessionId, p) : null;
     const title = s.view === "settings" ? "Settings"
       : remoteMeta ? remoteMeta.title
-      : chat ? chat.title : node ? node.title : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
+      : chat ? chat.title
+      : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
+      : node ? node.title : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
     const activeSession = node || chat;
     const syncInfo = syncSummary(activeSession?.id && store.state.extensionStatuses[activeSession.id]?.["pi-sync"], activeSession?.sync);
     const syncLine = syncInfo ? `<span class="sync-label ${syncInfo.tone}" title="${esc(syncInfo.full)}">${esc(syncInfo.message)}</span>` : "";
@@ -865,15 +885,19 @@ class PiHeader extends HTMLElement {
     const commitLabel = commit
       ? `<span class="workspace-divider">·</span><span class="workspace-commit" title="Current commit ${esc(commit)}">${esc(commit.slice(0, 8))}</span>`
       : "";
-    // A project-level session: just its project; repository sessions show repository, branch, commit and Git state.
+    const primeSub = primeInfo
+      ? primeInfo.kind === "run"
+        ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(primeInfo.prime.agent)}</span><span class="workspace-divider">·</span><span class="workspace-state">Run</span></span>`
+        : `<span class="workspace-trigger"><span class="workspace-state">Prime</span></span>`
+      : "";
     const workspaceTrigger = remoteLine
+      || primeSub
       || (inProject && workspace?.kind === "folder" ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(p.group || p.name)}</span></span>`
       : inProject && workspace ? `
         <span class="workspace-trigger">
           <span class="workspace-branch">${esc(branch)}</span>${commitLabel}<span class="workspace-divider">·</span><span class="workspace-state">${esc(gitStatusText(workspace))}</span>
         </span>` : "");
-    // Git then sync on one line, both plain text: the whole title block is the one target.
-    const subArea = workspaceTrigger || syncLine ? `<div class="bar-sub">${workspaceTrigger}${syncLine}</div>` : "";
+    const subArea = workspaceTrigger || syncLine ? `<div class="bar-sub">${workspaceTrigger}${workspaceTrigger && syncLine ? `<span class="workspace-divider">·</span>` : ""}${syncLine}</div>` : "";
     const operationScope = {
       sessionId: s.sessionId || s.chatId, projectId: s.projectId,
       contextId: node?.contextId, workspacePath: node?.workspacePath,
@@ -890,7 +914,8 @@ class PiHeader extends HTMLElement {
         <i class="${operation.status === "running" ? "operation-dot" : "operation-state-dot"}" aria-hidden="true"></i>
         <span>${esc(operationHint(operation))}</span>
       </div>` : "";
-    const filesBtn = inProject ? `
+    const showFilesBtn = inProject && !(primeInfo && workspace?.kind === "folder");
+    const filesBtn = showFilesBtn ? `
       <button class="ghost-btn" data-act="files" title="${s.filesOpen ? "Collapse file tree" : "Expand file tree"}"
         aria-pressed="${!!s.filesOpen}" aria-label="${s.filesOpen ? "Collapse file tree" : "Expand file tree"}"
         style="${s.filesOpen ? "color:var(--text)" : ""}">${icon("code")}</button>` : "";
@@ -898,11 +923,13 @@ class PiHeader extends HTMLElement {
     const sidebarControl = mobile()
       ? `<svg width="17" height="15" viewBox="0 0 17 15" aria-hidden="true"><rect width="17" height="1.8" y="0" fill="currentColor"/><rect width="17" height="1.8" y="6.6" fill="currentColor"/><rect width="17" height="1.8" y="13.2" fill="currentColor"/></svg>`
       : icon("sidebar");
-    // A conversation's title block is one target that opens its session panel; the header's buttons keep their own actions.
-    const panelAct = inProject ? ` data-act="session-panel" role="button" tabindex="0" aria-label="${esc(`Session menu for ${title}`)}"` : "";
+    const panelAct = primeInfo
+      ? ` data-act="prime-panel" data-agent="${esc(primeInfo.prime.agent)}" role="button" tabindex="0" aria-label="${esc(`Prime details for ${primeInfo.prime.agent}`)}"`
+      : inProject ? ` data-act="session-panel" role="button" tabindex="0" aria-label="${esc(`Session menu for ${title}`)}"` : "";
+    const titleCaret = panelAct ? `<span class="bar-title-caret" aria-hidden="true">${icon("chevronDown")}</span>` : "";
     setHTML(this, `<header class="bar${panelAct ? " bar-session" : ""}">
       <button class="hamburger" data-act="sidebar-toggle" title="${sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${sidebarOpen}">${sidebarControl}</button>
-      <div class="bar-main"${panelAct}><div class="bar-title">${esc(title)}</div>${subArea}${operationArea}</div>
+      <div class="bar-main"${panelAct}><div class="bar-title"><span>${esc(title)}</span>${titleCaret}</div>${subArea}${operationArea}</div>
       ${filesBtn}
     </header>`);
   }
