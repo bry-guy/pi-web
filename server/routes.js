@@ -47,8 +47,9 @@ import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-ses
 import { registerMockWorkers } from "./supervisor/mock.js";
 import { runDoorFromEnv } from "./run-door.js";
 import { roleRunner } from "./role-runner.js";
+import { primeRunnerClientFromEnv, registerPrimeRunnerRoutes } from "./prime-runner-client.js";
 
-export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null } = {}) {
+export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null, primeRunner: injectedPrimeRunner = undefined } = {}) {
   const api = new Hono();
   const guardedWorkspaceSessions = async (project, workspacePath, allowStreaming = false) => {
     const sessions = await sessionsUsingWorkspaceAsync(project, workspacePath, sup);
@@ -99,6 +100,8 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerLifecycle(api, deps);
   registerBranches(api, deps);
   registerSettings(api, deps);
+  const primeRunner = injectedPrimeRunner !== undefined ? injectedPrimeRunner : primeRunnerClientFromEnv(process.env);
+  registerPrimeRunnerRoutes(api, { primeRunner, remote });
 
   return api;
 }
