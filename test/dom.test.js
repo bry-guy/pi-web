@@ -286,8 +286,8 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector("[data-id='child']"), null, "parent sessions collapse their children");
   parentSession.children = [];
   store.notify("state");
-  assert.equal(root.querySelector(".workspace-commit").textContent, "abcdef12");
-  assert.equal(root.querySelector(".workspace-commit").title, "Current commit abcdef1234567890");
+  assert.equal(root.querySelector(".workspace-branch").textContent, "demo · main");
+  assert.equal(root.querySelector(".workspace-commit"), null);
   // Questions dock above the composer, nothing is blocked, and each one goes away once answered.
   const card = () => root.querySelector("pi-extension-ui .ask-card");
   applyEvent({ v: 1, seq: 1, sessionId: "s1", type: "extension_ui_request", requestId: "ui-1", method: "select", title: "Choose a conversation", options: ["one", "two"] });
@@ -485,16 +485,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(syncLabel(), null, "no sync label without a pi-sync status");
   store.state.extensionStatuses.s1 = { "pi-sync": "sync: up to date" };
   store.notify("state");
-  assert.equal(syncLabel().textContent, "synced", "the pi-sync extension status is the label, in the rows' words");
-  assert.equal(syncLabel().closest("button, [data-act='sync-detail']"), null, "the sync state is plain text inside the header target");
-  assert.ok(syncLabel().closest("[data-act='session-panel']"), "the sync state sits in the one session-menu target");
+  assert.equal(syncLabel(), null, "healthy exact synced stays quiet in the header");
   store.state.extensionStatuses.s1 = { "pi-sync": "sync: in use on Laptop" };
   store.notify("state");
   assert.equal(root.querySelector("pi-header .sync-label.busy").textContent, "on Laptop");
+  assert.equal(syncLabel().closest("button, [data-act='sync-detail']"), null, "the sync state is plain text inside the header target");
+  assert.ok(syncLabel().closest("[data-act='session-panel']"), "the sync state sits in the one session-menu target");
   store.state.extensionStatuses.s1 = { "pi-sync": "sync: offline" };
   store.notify("state");
   assert.equal(root.querySelector("pi-header .sync-label.error").textContent, "sync: offline", "other states read as pi-sync wrote them");
-  // Only "up to date" means synced: a passing or unknown state shows as written.
+  store.state.extensionStatuses.s1 = { "pi-sync": "sync: upload pending" };
+  store.notify("state");
+  assert.equal(root.querySelector("pi-header .sync-label.loading").textContent, "sync: upload pending");
+  assert.ok(root.querySelector("pi-header .sync-label.loading .sync-dot"));
   for (const text of ["sync: reconnected", "sync: on", "sync: upload pending", "sync: something new"]) {
     store.state.extensionStatuses.s1 = { "pi-sync": text };
     store.notify("state");
@@ -1192,15 +1195,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector("pi-session-picker [data-act='delete-branch']")?.textContent, "Delete branch");
   assert.equal(root.querySelector("pi-session-picker [data-act='open-project-menu']"), null, "no Project entry in the session menu");
   root.querySelector("[data-act='close-session-picker']").click();
+  const wasOpen = !!store.state.openTree.p1;
   root.querySelector("pi-sidebar [data-act='project-row'][data-id='p1']").click();
+  assert.equal(!!store.state.openTree.p1, !wasOpen, "clicking the project row toggles expand/collapse");
+  assert.equal(store.state.projectMenu, null);
+  root.querySelector("pi-sidebar [data-act='project-menu'][data-id='p1']").click();
   assert.equal(root.querySelector("pi-project-menu [data-act='end-idle']").textContent, "Close idle");
   assert.ok(root.querySelector("pi-project-menu [data-act='remove-project']"));
   root.querySelector("pi-project-menu [data-act='close-project-menu']").click();
   store.state.projects[0].closed = [{ id: "old1", title: "Old work", when: "2d", sync: "synced", updatedAt: 1 }];
   store.notify("state");
   assert.equal(root.querySelector("pi-sidebar [data-act='toggle-ended']"), null, "the sidebar has no Ended list");
-  root.querySelector("pi-sidebar [data-act='project-row'][data-id='p1']").click();
-  assert.ok(store.state.projectMenu, "clicking the project row opens the Project menu");
+  root.querySelector("pi-sidebar [data-act='project-menu'][data-id='p1']").click();
+  assert.ok(store.state.projectMenu, "clicking the project menu button opens the Project menu");
   assert.equal(store.state.sessionId, "s1", "and does not start a new session");
   // A conversation that is not open previews first, like a History entry; Open appears only under the preview.
   assert.match(root.querySelector("pi-project-menu").textContent, /Not open\s*1/);
@@ -1402,7 +1409,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
 
   store.set({ projectMenu: null, view: "chat", projectId: "pp-eco", sessionId: "f1", chatId: null });
   assert.equal(root.querySelector("pi-header .workspace-trigger").textContent.trim(), "eco", "a project session's header names only its project");
-  assert.equal(root.querySelector("pi-header .sync-label").textContent, "synced", "the header uses the row's words");
+  assert.equal(root.querySelector("pi-header .sync-label"), null, "healthy exact synced stays hidden in the header");
   assert.match(root.querySelector("pi-header [data-act='session-panel']").getAttribute("aria-label"), /^Session menu for /);
   // A project-folder session's header opens its session panel too: session actions, no Git, and a way to the Project menu.
   root.querySelector("pi-header [data-act='session-panel']").click();
@@ -1421,7 +1428,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector("pi-files .file-repo")?.selectedOptions[0].textContent, "code");
   store.set({ filesOpen: false });
   store.set({ projectId: "pp-eco-code", sessionId: "r1" });
-  assert.match(root.querySelector("pi-header .workspace-trigger").textContent, /code · main\s*·\s*12345678/);
+  assert.equal(root.querySelector("pi-header .workspace-trigger").textContent.trim(), "code · main");
   root.querySelector("pi-header [data-act='session-panel']").click();
   assert.ok(root.querySelector("pi-session-picker [aria-label='Git']"), "a repository session keeps its Git section");
   assert.ok(root.querySelector("pi-session-picker [data-act='open-project-menu']"), "and reaches its project's menu");
@@ -1850,9 +1857,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   // Primes: a run session stays out of the sidebar and its count; its report shows in the conversation.
   {
     const p1 = store.state.projects.find(p => p.id === "p1");
-    const countOf = () => root.querySelector("[data-act='project-row'][data-id='p1'] .count").textContent;
+    const listedCount = () => root.querySelectorAll("[data-act='session-row'][data-pid='p1']").length;
     store.set({ openTree: { ...store.state.openTree, p1: true } });
-    const before = Number(countOf());
+    const before = listedCount();
     p1.sessions.push(
       { id: "run1", title: "labrat: 2026-11-22 08:00", agent: "labrat", agentKind: "run", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] },
       { id: "conv1", title: "labrat", agent: "labrat", agentKind: "conversation", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] },
@@ -1862,7 +1869,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.ok(root.querySelector("[data-act='session-row'][data-id='conv1']"), "the conversation is listed");
     assert.equal(root.querySelector("[data-act='session-row'][data-id='run1']"), null, "the run is not");
     assert.ok(root.querySelector("[data-act='session-row'][data-id='agent1']"), "an agent session created through the API is listed, as before primes");
-    assert.equal(Number(countOf()), before + 2);
+    assert.equal(listedCount(), before + 2);
     store.state.transcripts.conv1 = { streaming: false, seq: 0, records: [{ id: "c1", role: "report", text: "**labrat: 2026-11-22 08:00** · [open the run](/?s=run1)\n\nAll quiet.", at: 1 }] };
     store.set({ view: "chat", projectId: "p1", sessionId: "conv1", chatId: null });
     store.notify("transcript");
@@ -1870,26 +1877,40 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.match(report.textContent, /All quiet\./);
     assert.equal(report.querySelector("a").getAttribute("href"), "/?s=run1");
 
-    // The Primes section lists each prime; its caret shows the Activity list; a run opens in the session view.
     const section = () => root.querySelector(".primes-section");
+    const panel = () => root.querySelector("pi-prime-panel");
     assert.equal(section().hidden, true, "no primes, no section");
+    const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
+    store.state.projects.push(labratProj);
     store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: null, runs: [
       { id: "run2", name: null, started: "2026-11-23T08:00:00.000Z", running: true, failed: false },
       { id: "run1", name: "labrat: 2026-11-22 08:00", started: "2026-11-22T08:00:00.000Z", running: false, failed: true },
     ] }] });
     assert.equal(section().hidden, false);
+    assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
     const primeRow = section().querySelector("[data-act='prime-row'][data-agent='labrat']");
-    assert.equal(primeRow.querySelector(".count").textContent, "2");
-    assert.equal(section().querySelector("[data-act='prime-run']"), null, "activity starts collapsed");
-    primeRow.querySelector("[data-act='toggle-tree']").click();
-    const runs = [...section().querySelectorAll("[data-act='prime-run']")];
+    assert.ok(primeRow.classList.contains("streaming"), "running prime run lights the prime row dot");
+    assert.equal(section().querySelector("[data-act='prime-run']"), null, "prime runs are hidden from the sidebar");
+
+    primeRow.querySelector("[data-act='prime-panel']").click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const dialogNode = panel().querySelector(".session-picker");
+    assert.ok(dialogNode, "prime panel opens in the shared sheet shell");
+    const runs = [...panel().querySelectorAll("[data-act='prime-run']")];
     assert.deepEqual(runs.map(r => [r.dataset.id, r.dataset.state]), [["run2", "running"], ["run1", "failed"]]);
     assert.match(runs[0].querySelector(".lbl").textContent, /^Run /, "a run with no name yet is named by its start");
     assert.match(runs[1].textContent, /labrat: 2026-11-22 08:00[\s\S]*failed ·/);
-    runs[1].click();
+    assert.doesNotMatch(panel().textContent, /PI_WEB_PRIME_RUNNER_URL/, "internal env var error text is not shown");
+    panel().querySelector("[data-act='prime-tab'][data-tab='memory']").click();
+    assert.equal(panel().querySelector(".session-picker"), dialogNode, "switching tabs patches in place without recreating the modal");
+    panel().querySelector("[data-act='prime-tab'][data-tab='workflows']").click();
+    panel().querySelector("[data-act='prime-run'][data-id='run1']").click();
+    await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(store.state.sessionId, "run1");
-    assert.ok(section().querySelector("[data-act='prime-run'][data-id='run1']").classList.contains("active"));
-    // No conversation yet: the first open creates it.
+    assert.equal(store.state.primePanelAgent, null, "opening a run closes the prime panel");
+    assert.equal(root.querySelector("pi-header .workspace-trigger").textContent.trim(), "labrat·Run");
+    assert.equal(root.querySelector("pi-header [data-act='prime-panel']").dataset.agent, "labrat");
+
     const bootFetch = globalThis.fetch;
     const opened = [];
     globalThis.fetch = async (input, options) => {
@@ -1902,10 +1923,11 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     } finally { globalThis.fetch = bootFetch; }
     assert.deepEqual(opened, ["POST"]);
     assert.equal(store.state.sessionId, "conv1");
-    // A closed run is not in state: it is restored, then opened.
+
     store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
       { id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false },
-    ] }] });
+    ] }], primePanelAgent: "labrat" });
+    await new Promise(resolve => setTimeout(resolve, 10));
     const restored = [];
     globalThis.fetch = async (input, options) => {
       if (String(input) === "/api/sessions/run3/restore") {
@@ -1916,7 +1938,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       return bootFetch(input, options);
     };
     try {
-      section().querySelector("[data-act='prime-run'][data-id='run3']").click();
+      panel().querySelector("[data-act='prime-run'][data-id='run3']").click();
       for (let i = 0; i < 50 && store.state.sessionId !== "run3"; i++) await new Promise(resolve => setTimeout(resolve, 10));
     } finally {
       globalThis.fetch = bootFetch;
@@ -1925,17 +1947,18 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     }
     assert.deepEqual(restored, ["POST"]);
     assert.equal(store.state.sessionId, "run3");
-    // A closed run whose copy the server could not attach is not opened: the reason shows instead.
-    store.set({ error: null, primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
+
+    store.set({ error: null, primePanelAgent: "labrat", primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
       { id: "run4", name: "labrat: detached", started: "2026-11-20T08:00:00.000Z", running: false, failed: false },
     ] }] });
+    await new Promise(resolve => setTimeout(resolve, 10));
     globalThis.fetch = async (input, options) => {
       if (String(input) !== "/api/sessions/run4/restore") return bootFetch(input, options);
       state.projects.find(p => p.id === "p1").sessions.push({ id: "run4", title: "labrat: detached", agent: "labrat", agentKind: "run", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] });
       return new Response(JSON.stringify({ ok: true, restored: false, syncError: "This conversation is not syncing: pi-sync is down. Try again." }), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
-      section().querySelector("[data-act='prime-run'][data-id='run4']").click();
+      panel().querySelector("[data-act='prime-run'][data-id='run4']").click();
       for (let i = 0; i < 50 && !store.state.error; i++) await new Promise(resolve => setTimeout(resolve, 10));
       await new Promise(resolve => setTimeout(resolve, 30));
     } finally {
@@ -1945,20 +1968,17 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     }
     assert.match(store.state.error, /not syncing: pi-sync is down/);
     assert.equal(store.state.sessionId, "run3", "the run that could not be opened is not selected");
-    assert.equal(section().querySelector("[data-act='prime-run'][data-id='run4']").dataset.state, "done", "a finished run is done, not ended");
+    assert.equal(panel().querySelector("[data-act='prime-run'][data-id='run4']").dataset.state, "done", "a finished run is done, not ended");
     store.set({ error: null });
 
-    // Pending follow-ups head the Activity list; each has a cancel button, and cancelling asks web, then reloads state.
     store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [
       { id: "f1", due: "2026-11-24T18:00:00.000Z", note: "Check the <deploy> again" },
       { id: "f2", due: "2026-11-25T08:00:00.000Z", note: "Look at the backup" },
     ], runs: [{ id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false }] }] });
-    const pending = () => [...section().querySelectorAll(".prime-follow-up")];
+    const pending = () => [...panel().querySelectorAll(".prime-follow-up")];
     assert.deepEqual(pending().map(r => [r.querySelector(".lbl").textContent, r.dataset.state]), [["Check the <deploy> again", "pending"], ["Look at the backup", "pending"]]);
     assert.match(pending()[0].querySelector(".when").textContent, /^follow-up · /);
     assert.equal(pending()[0].dataset.act, undefined, "a follow-up opens nothing");
-    const rows = [...section().querySelectorAll(".row")];
-    assert.ok(rows.indexOf(pending()[1]) < rows.indexOf(section().querySelector("[data-act='prime-run']")), "before the runs");
     const cancelButton = pending()[0].querySelector("button[data-act='cancel-follow-up']");
     assert.deepEqual([cancelButton.dataset.agent, cancelButton.dataset.id], ["labrat", "f1"]);
     assert.match(cancelButton.getAttribute("aria-label"), /^Cancel the follow-up due /);
@@ -1975,8 +1995,59 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.deepEqual(cancelled, [["DELETE", "/api/primes/labrat/follow-ups/f1"]]);
     assert.deepEqual(pending().map(r => r.querySelector("[data-act='cancel-follow-up']").dataset.id), ["f2"]);
     assert.equal(store.state.sessionId, "run3", "cancelling opens nothing");
-    store.set({ primes: [] });
+
+    const approved = [];
+    globalThis.fetch = async (input, options) => {
+      if (String(input).includes("/api/prime-runner/primes/labrat/overview")) {
+        return new Response(JSON.stringify({
+          configured: true,
+          primes: [{ name: "labrat", schedule: "0 */12 * * *", timeZone: "UTC", workflows: [{ name: "triage", description: "Inspect failing pods" }] }],
+          runs: [{ run_id: "wf-1", workflow: "triage", status: "waiting_approval", approvals: [{ status: "pending", prompt: "Restart pod?" }] }],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (String(input).includes("/api/prime-runner/runs/wf-1/approve")) {
+        approved.push(options?.method);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return bootFetch(input, options);
+    };
+    try {
+      panel().querySelector("[data-act='refresh-prime-panel']").click();
+      for (let i = 0; i < 50 && !panel().querySelector("[data-act='prime-approve']"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.ok(panel().querySelector("[data-act='prime-run-now']"));
+      assert.ok(panel().querySelector("[data-act='prime-run-workflow'][data-workflow='triage']"));
+      panel().querySelector("[data-act='prime-approve'][data-run-id='wf-1']").click();
+      for (let i = 0; i < 50 && !approved.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.deepEqual(approved, ["POST"]);
+    } finally { globalThis.fetch = bootFetch; }
+
+    store.set({ primePanelAgent: null, primes: [] });
+    store.state.projects.splice(store.state.projects.indexOf(labratProj), 1);
     p1.sessions.splice(-3);
+  }
+
+  {
+    dom.setNarrowViewport(true);
+    store.set({ view: "chat", drawerOpen: false });
+    const rail = root.querySelector("pi-sidebar aside.rail");
+    assert.ok(rail, "mobile drawer stays mounted when closed");
+    assert.equal(rail.classList.contains("drawer-open"), false);
+    assert.equal(rail.inert, true);
+    const railScroll = rail.querySelector(".rail-scroll");
+    railScroll.scrollTop = 64;
+    store.set({ drawerOpen: true });
+    assert.equal(root.querySelector("pi-sidebar aside.rail"), rail, "opening mobile drawer reuses mounted rail");
+    assert.equal(rail.classList.contains("drawer-open"), true);
+    assert.equal(rail.inert, false);
+    assert.equal(railScroll.scrollTop, 64, "mobile drawer preserves scroll position");
+    store.set({ view: "settings", drawerOpen: false });
+    assert.equal(root.querySelector("[data-screen='chat']").classList.contains("covered"), true, "settings covers chat without display:none teardown");
+    assert.equal(root.querySelector("[data-screen='chat']").classList.contains("hidden"), false);
+    assert.equal(root.querySelector("[data-screen='chat']").inert, true);
+    store.set({ view: "chat" });
+    assert.equal(root.querySelector("[data-screen='chat']").classList.contains("covered"), false);
+    assert.equal(root.querySelector("[data-screen='chat']").inert, false);
+    dom.setNarrowViewport(false);
   }
 
   dom.window.close();
