@@ -64,7 +64,7 @@ test("buildApi route inventory removes only the retired legacy merge route", () 
 
   const api = buildApi({});
   const routesAfterA2 = api.routes.map(({ method, path }) => `${method} ${path}`);
-  const addedSince = ["GET /projects/:id/synced-sessions", "GET /projects/:id/synced-sessions/:syncId", "POST /pi/reload", "GET /sessions/:id/history", "POST /sessions/:id/restore", "POST /projects/:id/end-idle", "DELETE /projects/:id", "POST /chats/import", "POST /sessions/:id/queue/clear", "POST /sessions/:id/note", "POST /sessions/:id/delete", "GET /follow-ups", "POST /follow-ups/ack", "POST /sessions/:id/role-run", "GET /memory", "GET /memory/topics/:slug"];
+  const addedSince = ["GET /projects/:id/synced-sessions", "GET /projects/:id/synced-sessions/:syncId", "POST /pi/reload", "GET /sessions/:id/history", "POST /sessions/:id/restore", "POST /projects/:id/end-idle", "DELETE /projects/:id", "POST /chats/import", "POST /sessions/:id/queue/clear", "POST /sessions/:id/note", "POST /sessions/:id/delete", "GET /follow-ups", "POST /follow-ups/ack", "POST /sessions/:id/role-run", "GET /memory", "GET /memory/topics/:slug", "GET /prime-runner/overview", "POST /prime-runner/primes/:name/run", "POST /prime-runner/primes/:name/workflows/:workflow/run", "POST /prime-runner/primes/:name/consolidate", "POST /prime-runner/runs/:id/approve", "POST /prime-runner/runs/:id/reject", "GET /prime-runner/primes/:name/memory", "GET /prime-runner/primes/:name/memory/topics/:slug"];
   assert.deepEqual(routesAfterA2.filter(route => !addedSince.includes(route)), routesBeforeA2.filter(route => route !== retiredRoute));
   assert.equal(routesAfterA2.length, 51 + addedSince.length);
 });
