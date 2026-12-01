@@ -113,17 +113,17 @@ test("responsive UI behaviors: loading state, context dedupe, optimistic pickers
   await new Promise(r => setTimeout(r, 20));
   assert.equal(calls.filter(c => c.includes("/sessions/bg-huge/transcript")).length, bgBefore, "non-active session_switched does not download transcript");
 
-  // 4. Switching to uncached c2 shows loading state (not greeting), clears stale 10% meter, and skips premature /context
+  // 4. Switching to uncached c2 shows loading state (not greeting), clears stale 10% meter, and fetches /context once in parallel
   selectChat("c2");
   assert.ok(root.querySelector("pi-thread .thread-loading"), "loading indicator shows instead of empty greeting");
   assert.doesNotMatch(root.querySelector("pi-thread").textContent, /What shall we build/);
   assert.doesNotMatch(root.querySelector("pi-context-meter").textContent, /10%/, "stale context meter cleared immediately");
-  assert.equal(calls.filter(c => c === "GET /api/sessions/c2/context").length, 0, "defers /context until transcript loads");
+  assert.equal(calls.filter(c => c === "GET /api/sessions/c2/context").length, 1, "starts /context immediately in parallel with transcript");
   releaseTranscript();
   await new Promise(r => setTimeout(r, 30));
   assert.match(root.querySelector("pi-thread").textContent, /second/);
   assert.match(root.querySelector("pi-context-meter").textContent, /42%/);
-  assert.equal(calls.filter(c => c === "GET /api/sessions/c2/context").length, 1, "fetches /context once after transcript loads");
+  assert.equal(calls.filter(c => c === "GET /api/sessions/c2/context").length, 1, "does not duplicate /context when transcript finishes");
 
   // 5. Thinking picker updates optimistically and reverts on error
   root.querySelector("pi-thinking-picker [data-thinking-toggle]").click();
