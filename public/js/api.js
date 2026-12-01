@@ -56,6 +56,14 @@ export const api = {
   newChat: () => fetch("/api/chats", { method: "POST" }).then(j),
   primeConversation: agent => fetch(`/api/primes/${encodeURIComponent(agent)}/conversation`, { method: "POST" }).then(j),
   cancelFollowUp: (agent, id) => fetch(`/api/primes/${encodeURIComponent(agent)}/follow-ups/${encodeURIComponent(id)}`, { method: "DELETE" }).then(j),
+  primeRunnerOverview: (prime = "") => fetch(`/api/prime-runner/overview${prime ? `?prime=${encodeURIComponent(prime)}` : ""}`, { cache: "no-store" }).then(j),
+  primeRunNow: (name, body = {}) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/run`, { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j),
+  primeRunWorkflow: (name, workflow, input = {}) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/workflows/${encodeURIComponent(workflow)}/run`, { method: "POST", headers: JH, body: JSON.stringify({ input }) }).then(j),
+  primeConsolidate: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/consolidate`, { method: "POST", headers: JH, body: "{}" }).then(j),
+  primeApproveRun: (id, note = "") => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: JH, body: JSON.stringify({ note }) }).then(j),
+  primeRejectRun: (id, note = "") => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/reject`, { method: "POST", headers: JH, body: JSON.stringify({ note }) }).then(j),
+  primeMemory: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory`, { cache: "no-store" }).then(j),
+  primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
   newProject: value => {
     const body = typeof value === "string" ? { repoPath: value } : (value || {});
     return fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j);
