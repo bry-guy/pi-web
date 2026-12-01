@@ -353,11 +353,11 @@ class PiPrimePanel extends HTMLElement {
       <button role="tab" aria-selected="${this.tab === "workflows"}" aria-pressed="${this.tab === "workflows"}" data-act="prime-tab" data-tab="workflows">${this.overview?.configured ? "Workflows &amp; Runs" : "Activity"}</button>
       <button role="tab" aria-selected="${this.tab === "memory"}" aria-pressed="${this.tab === "memory"}" data-act="prime-tab" data-tab="memory">Memory</button>
     </div></div>`;
-    const body = this.loading && !this.overview && !this.memory
-      ? `<div class="session-history-empty">Loading ${esc(agent)}…</div>`
-      : this.error
-        ? `<div class="logs-error">${esc(this.error)}</div>`
-        : this.tab === "memory" ? this.renderMemoryTab() : this.renderActivityTab(agent);
+    const body = this.error
+      ? `<div class="logs-error">${esc(this.error)}</div>`
+      : this.tab === "memory"
+        ? (this.loading && !this.memory ? `<div class="session-history-empty">Loading memory…</div>` : this.renderMemoryTab())
+        : this.renderActivityTab(agent);
 
     if (!this.querySelector(".session-picker")) {
       this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker prime-panel-modal" role="dialog" aria-modal="true"><div class="session-picker-head"></div><div class="prime-tabs-host"></div><div class="session-picker-body"></div></section></div>`;
