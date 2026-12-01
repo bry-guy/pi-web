@@ -216,7 +216,7 @@ class PiApp extends HTMLElement {
 
   sync() {
     const v = store.state.view;
-    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.logsOpen || store.state.confirm);
+    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
     document.body?.classList.toggle("modal-open", modalOpen);
     const previewBanner = this.querySelector("[data-preview-banner]");
     const preview = store.state.uiConfig?.preview === true;
@@ -226,14 +226,16 @@ class PiApp extends HTMLElement {
     }
     const bar = this.querySelector("pi-header .bar");
     if (bar) this.style.setProperty("--header-height", `${bar.getBoundingClientRect().height}px`);
-    // An open file covers the chat pane instead of replacing it, so the chat keeps its layout and scroll position.
     const screen = store.state.filePath && v === "chat" ? "file" : v;
-    // Settings has the one header, so the chat header steps aside while it is open.
     this.querySelector("main.col").classList.toggle("settings-open", v === "settings");
+    const chatCovered = screen === "file" || screen === "settings";
     for (const el of this.querySelectorAll("[data-screen]")) {
       const name = el.dataset.screen;
-      el.classList.toggle("hidden", name !== screen && !(screen === "file" && name === "chat"));
-      el.classList.toggle("covered", screen === "file" && name === "chat");
+      const isHidden = name !== screen && !(chatCovered && name === "chat");
+      const isCovered = chatCovered && name === "chat";
+      el.classList.toggle("hidden", isHidden);
+      el.classList.toggle("covered", isCovered);
+      el.inert = isHidden || isCovered;
     }
     this.querySelector(".shell").classList.toggle("file-open", screen === "file");
     setHTML(this.querySelector("[data-toasts]"), store.state.toasts.map(item => `<div class="app-toast ${esc(item.tone)}" role="status"><span>${esc(item.message)}</span>${item.actionLabel ? `<button class="app-toast-action" data-act="toast-action" data-toast-id="${esc(item.id)}">${esc(item.actionLabel)}</button>` : ""}</div>`).join(""));
