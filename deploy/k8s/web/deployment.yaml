@@ -218,6 +218,9 @@ spec:
             # Projects run in per-project workers via workspaced; chats in its "chats" worker.
             - name: PI_WEB_WORKSPACED_URL
               value: http://pi-workspaced.pi-workspaced.svc:3150
+            # Decoupled prime scheduler, workflow runner, and memory consolidator (bry-guy/prime-runner).
+            - name: PI_WEB_PRIME_RUNNER_URL
+              value: http://prime-runner.prime-runner.svc.cluster.local:3160
             # Run door (docs/web.md): scheduled agent runs from pi-agents; NetworkPolicy restricts TCP 3142.
             - name: PI_WEB_RUN_PORT
               value: "3142"
