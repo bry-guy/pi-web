@@ -373,15 +373,12 @@ class PiThread extends HTMLElement {
     }
     const history = this.historyRecords(visibleRecords);
     // Before the first prompt, extension activity (observational memory, advisor, …) and notices
-    // sit under the greeting instead of replacing it. While an uncached transcript is still loading,
-    // show a quiet loading state instead of flashing the new-conversation greeting.
+    // sit under the greeting instead of replacing it.
     if (!busy && visibleRecords.every(record => record.role === "activity")) {
-      if (!visibleRecords.length && transcriptLoading(activeKey)) {
-        startSpinners();
-        setHTML(this, `<div class="thread-loading" role="status" aria-live="polite" aria-busy="true"><span class="busy-dots" data-busy-dots aria-hidden="true">${dotGrid(spinnerFrame)}</span><span>Loading conversation…</span></div>${activity}${notice}`);
-        return;
-      }
-      setHTML(this, EMPTY_STATE + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
+      const loading = !visibleRecords.length && transcriptLoading(activeKey)
+        ? (startSpinners(), `<div class="thread-loading" role="status" aria-live="polite" aria-busy="true"><span class="busy-dots" data-busy-dots aria-hidden="true">${dotGrid(spinnerFrame)}</span><span>Loading conversation…</span></div>`)
+        : "";
+      setHTML(this, `<div class="empty-pi"><div class="tile">π</div><h1 class="empty-greeting">What shall we <em>build</em>?</h1>${loading}</div>` + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
       return;
     }
     const turns = turnsOf(visibleRecords);

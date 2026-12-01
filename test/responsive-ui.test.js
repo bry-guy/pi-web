@@ -113,10 +113,10 @@ test("responsive UI behaviors: loading state, context dedupe, optimistic pickers
   await new Promise(r => setTimeout(r, 20));
   assert.equal(calls.filter(c => c.includes("/sessions/bg-huge/transcript")).length, bgBefore, "non-active session_switched does not download transcript");
 
-  // 4. Switching to uncached c2 shows loading state (not greeting), clears stale 10% meter, and fetches /context once in parallel
   selectChat("c2");
-  assert.ok(root.querySelector("pi-thread .thread-loading"), "loading indicator shows instead of empty greeting");
-  assert.doesNotMatch(root.querySelector("pi-thread").textContent, /What shall we build/);
+  assert.ok(root.querySelector("pi-thread .empty-pi"), "hero greeting stays visible while loading");
+  assert.ok(root.querySelector("pi-thread .empty-pi .thread-loading"), "loading indicator appears beneath the hero greeting");
+  assert.match(root.querySelector("pi-thread").textContent, /What shall we build/);
   assert.doesNotMatch(root.querySelector("pi-context-meter").textContent, /10%/, "stale context meter cleared immediately");
   assert.equal(calls.filter(c => c === "GET /api/sessions/c2/context").length, 1, "starts /context immediately in parallel with transcript");
   releaseTranscript();
