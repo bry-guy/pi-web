@@ -46,7 +46,12 @@ test("remote-workspaces refresh() times out cleanly when workspaced hangs", asyn
   let receivedSignal = null;
   const fetchImpl = (_url, init = {}) => new Promise((_resolve, reject) => {
     receivedSignal = init.signal || null;
-    init.signal?.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")));
+    // AbortSignal.timeout() uses an unref'd timer in Node 22; keep the event loop alive while awaiting it.
+    const keepAlive = setTimeout(() => reject(new Error("safety_timeout")), 2_000);
+    init.signal?.addEventListener("abort", () => {
+      clearTimeout(keepAlive);
+      reject(init.signal.reason || new Error("aborted"));
+    });
   });
   const remote = createRemoteWorkspaces({
     url: "http://127.0.0.1:9",
