@@ -506,11 +506,11 @@ class PiSessionPicker extends HTMLElement {
         const sessionSection = `<section class="session-picker-actions" aria-label="Session">
           <div class="session-context-heading"><span>Session</span></div>
           <div class="panel-rows session-picker-session-buttons">
-            ${actionRow("Rename", "Names this session; the name shows in the sidebar.", `<button class="btn btn-secondary" data-act="rename-session" ${this.busy ? "disabled" : ""}>Rename…</button>`)}
-            ${folder ? "" : actionRow("Fork", "Copies this conversation to a new branch and worktree.", `<button class="btn btn-secondary" data-act="open-fork" ${this.busy ? "disabled" : ""}>Fork…</button>`)}
+            ${actionRow("Rename", "Change sidebar name.", `<button class="btn btn-secondary" data-act="rename-session" ${this.busy ? "disabled" : ""}>Rename…</button>`)}
+            ${folder ? "" : actionRow("Fork", "Copy to a new branch and worktree.", `<button class="btn btn-secondary" data-act="open-fork" ${this.busy ? "disabled" : ""}>Fork…</button>`)}
             ${folder ? "" : hookRows}
-            ${project.group ? actionRow("Project", `${project.group}'s repositories, sessions and worker.`, `<button class="btn btn-secondary" data-act="open-project-menu" ${this.busy ? "disabled" : ""}>Project…</button>`) : ""}
-            ${actionRow("Close", "Stops a running reply and takes it off the sidebar. The conversation is not changed and opens again from the project menu. Git is not touched.", `<button class="btn btn-caution" data-act="close-session" ${this.busy ? "disabled" : ""}>Close</button>`)}
+            ${project.group ? actionRow("Project", "Repositories, sessions, and worker.", `<button class="btn btn-secondary" data-act="open-project-menu" ${this.busy ? "disabled" : ""}>Project…</button>`) : ""}
+            ${actionRow("Close", "Remove from sidebar without changing Git.", `<button class="btn btn-caution" data-act="close-session" ${this.busy ? "disabled" : ""}>Close</button>`)}
           </div>
         </section>`;
         body = folder ? sessionSection : `${sessionSection}${gitSection}${this.historySection(picker)}`;
