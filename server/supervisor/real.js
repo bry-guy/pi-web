@@ -550,7 +550,7 @@ export class RealSupervisor {
         if (native) {
           st.liveRecords.set(native.id, native);
           hub.emit(id, "tool_start", { toolId: native.id, name: native.tool, argsSummary: native.arg });
-          hub.emit(id, "tool_end", { toolId: native.id, ok: !native.meta, output: native.out, meta: native.meta });
+          hub.emit(id, "tool_end", { toolId: native.id, ok: !/^error(?:\s*·|$)/.test(native.meta), output: native.out, meta: native.meta });
         }
         const activity = activityFromEntry(entry);
         if (activity) {
@@ -1836,13 +1836,34 @@ function toolStartRecord(evt) {
 
 // The Antigravity bridge keeps agy's own tool steps as display-only session entries, never Pi tool calls.
 function agyNativeToolRecord(entry) {
-  if (entry?.type !== "custom" || entry.customType !== "agy-native-event") return null;
+  if (entry?.type !== "custom") return null;
   const data = entry.data || {};
   const text = value => (typeof value === "string" ? value : "");
+  const firstLine = value => text(value).split(/\r?\n/, 1)[0].trim();
+  if (entry.customType === "agy-poll-run") {
+    const target = text(data.target) || "bridge call";
+    const count = Number.isFinite(Number(data.count)) ? Math.max(0, Math.floor(Number(data.count))) : 0;
+    const failed = data.state === "failed";
+    const firstAt = timeOf(data.firstAt);
+    const lastAt = timeOf(data.lastAt);
+    const durationMs = firstAt && lastAt > firstAt ? lastAt - firstAt : 0;
+    const polls = `${count} ${count === 1 ? "poll" : "polls"}`;
+    const span = text(data.firstAt) && text(data.lastAt) ? `${text(data.firstAt)} → ${text(data.lastAt)}` : "";
+    return {
+      id: entry.id,
+      role: "tool",
+      tool: "bridge_poll_result",
+      arg: `Poll ${target} (x${count}${failed ? ", failed" : ""})`,
+      meta: toolResultMeta(failed, durationMs),
+      out: [polls, span].filter(Boolean).join(" · "),
+      at: entryTime(entry) || lastAt || firstAt,
+    };
+  }
+  if (entry.customType !== "agy-native-event") return null;
   const failed = data.status === "failed";
   return {
     id: entry.id, role: "tool", tool: text(data.name) || "Antigravity",
-    arg: text(data.path) || text(data.command).split(/\r?\n/, 1)[0].trim(),
+    arg: text(data.path) || firstLine(data.query) || firstLine(data.command) || firstLine(data.output),
     meta: failed ? "error" : "",
     out: (!failed && text(data.diff)) || text(data.output),
     at: entryTime(entry),
