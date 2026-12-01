@@ -35,8 +35,10 @@ class PiRepoPicker extends HTMLElement {
       if (e.target.matches(".modal-filter")) {
         store.state.repoQuery = e.target.value;
         this.loaded = false;
+        this.loading = true;
         this.renderResults();
-        void this.load();
+        clearTimeout(this.searchTimer);
+        this.searchTimer = setTimeout(() => { void this.load(); }, 200);
       }
       if (e.target.matches(".git-url-input")) this.gitUrl = e.target.value;
     });
@@ -45,9 +47,11 @@ class PiRepoPicker extends HTMLElement {
   disconnectedCallback() {
     this.unsub?.();
     clearTimeout(this.githubTimer);
+    clearTimeout(this.searchTimer);
     document.removeEventListener("keydown", this.onDocumentKeydown);
   }
   async dismiss() {
+    clearTimeout(this.searchTimer);
     await this.cancelGithubLogin();
     store.set({ repoPickerOpen: false, repoPickerSource: null, repoPickerGroup: null });
   }
@@ -127,36 +131,48 @@ class PiRepoPicker extends HTMLElement {
   async load() {
     if (this.loaded || !store.state.repoPickerOpen) return;
     this.loaded = true;
+    clearTimeout(this.searchTimer);
     const source = this.source || "github";
-    if (source === "git-url") { this.renderResults(); return; }
+    if (source === "git-url") { this.loading = false; this.renderResults(); return; }
     {
       const status = store.state.repositorySources?.sources?.find(item => item.id === "github");
       this.githubNextPage = null;
       if (!status?.authenticated && !status?.owner) {
+        this.loading = false;
         this.githubRepos = [];
         this.errorMsg = "Set a GitHub owner in Settings to browse public repositories, or sign in to list your repositories.";
         this.renderResults();
         return;
       }
+      const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
+      const query = store.state.repoQuery;
+      this.loading = true;
+      this.errorMsg = null;
+      this.renderResults();
       try {
         const result = status?.authenticated
-          ? await api.githubRepos(store.state.repoQuery)
-          : await api.githubPublicRepos(status?.owner, store.state.repoQuery);
+          ? await api.githubRepos(query)
+          : await api.githubPublicRepos(status?.owner, query);
+        if (seq !== this.loadSeq || !store.state.repoPickerOpen) return;
         this.githubRepos = result.repos || [];
         this.githubNextPage = result.nextPage;
         this.githubPublicOnly = !status?.authenticated;
       } catch (err) {
+        if (seq !== this.loadSeq || !store.state.repoPickerOpen) return;
         this.errorMsg = err.error === "github_auth_required"
           ? "Sign in with GitHub to list private repositories."
           : err.error === "github_owner_required"
             ? "Set a default GitHub owner in Settings to browse public repositories."
             : `Could not load GitHub repositories: ${err.message || err.error || err}`;
         this.githubRepos = [];
+      } finally {
+        if (seq === this.loadSeq) {
+          this.loading = false;
+          if (store.state.repoPickerOpen) this.renderResults();
+        }
       }
-      this.renderResults();
       return;
     }
-    this.renderResults();
   }
   async loadGithubMore() {
     if (!this.githubNextPage || this.githubMoreLoading) return;
@@ -234,7 +250,8 @@ class PiRepoPicker extends HTMLElement {
   }
   render() {
     if (!store.state.repoPickerOpen) {
-      this.innerHTML = ""; this.loaded = false; this.errorMsg = null; this.sourceMenuOpen = false; this.source = null; this.grants = null; return;
+      clearTimeout(this.searchTimer);
+      this.innerHTML = ""; this.loaded = false; this.loading = false; this.errorMsg = null; this.sourceMenuOpen = false; this.source = null; this.grants = null; return;
     }
     if (!this.source) this.source = store.state.repoPickerSource || store.state.repositorySources?.default || "github";
     if (!this.querySelector(".scrim")) {
@@ -316,7 +333,7 @@ class PiRepoPicker extends HTMLElement {
         ? `<div class="modal-empty">GitHub sign-in needs server app setup. Set the advanced <span class="settings-mono">PI_WEB_GITHUB_CLIENT_ID</span> override.</div>`
         : "";
       const empty = !rows && !this.errorMsg && !setup && !this.githubNextPage
-        ? `<div class="modal-empty">No public GitHub repositories ${q ? "match" : `were found for ${esc(status?.owner || "this owner")}`}.</div>` : "";
+        ? `<div class="modal-empty">${this.loading ? "Loading repositories…" : `No public GitHub repositories ${q ? "match" : `were found for ${esc(status?.owner || "this owner")}`}.`}</div>` : "";
       const more = this.githubNextPage
         ? `<button class="settings-action github-more" data-github-more ${this.githubMoreLoading ? "disabled" : ""}>${this.githubMoreLoading ? "Loading…" : "Load more repositories"}</button>`
         : "";
