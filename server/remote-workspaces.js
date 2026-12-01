@@ -106,7 +106,7 @@ export function workerModelAuth(content) {
   return JSON.stringify(auth, null, 2);
 }
 
-export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, transfer = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
+export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, transfer = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
   const owners = { project: new Map(), session: new Map() };
 
   // pi projects with synced conversations (pi-sync), so a project not on web yet is still listed.
@@ -219,11 +219,14 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   }
   const sessionTitle = id => sessionNode(id)?.title || null;
 
-  const call = (path, init = {}) => fetchImpl(`${url}/v1${path}`, { ...init, headers: { ...auth, ...(init.headers || {}) } });
+  const call = (path, init = {}) => {
+    const signal = init.signal ?? (callTimeoutMs > 0 ? AbortSignal.timeout(callTimeoutMs) : undefined);
+    return fetchImpl(`${url}/v1${path}`, { ...init, ...(signal ? { signal } : {}), headers: { ...auth, ...(init.headers || {}) } });
+  };
   const workerPath = (name, rest) => `/workspaces/${encodeURIComponent(name)}/api${rest}`;
 
   async function list() {
-    const res = await call("/workspaces");
+    const res = await call("/workspaces", listTimeoutMs > 0 ? { signal: AbortSignal.timeout(listTimeoutMs) } : {});
     if (!res.ok) throw Object.assign(new Error("workspaced unavailable"), { code: "workspaced_unavailable" });
     return (await res.json()).workspaces || [];
   }
@@ -621,7 +624,8 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   async function waitReady(name) {
     const deadline = Date.now() + readyTimeoutMs;
     while (Date.now() < deadline) {
-      const res = await call(workerPath(name, "/health")).catch(() => null);
+      const remaining = Math.max(100, deadline - Date.now());
+      const res = await call(workerPath(name, "/health"), { signal: AbortSignal.timeout(Math.min(5_000, remaining)) }).catch(() => null);
       if (res?.ok) return;
       await new Promise(r => setTimeout(r, 2_000));
     }

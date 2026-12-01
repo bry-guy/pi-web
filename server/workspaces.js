@@ -924,3 +924,19 @@ export function fileTree(dir) {
   };
   return walk(dir);
 }
+
+export async function fileTreeAsync(dir) {
+  const walk = async (d, prefix = "") => {
+    let entries;
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return []; }
+    const visible = entries.filter(e => (e.isDirectory() || e.isFile()) && e.name !== ".git" && e.name !== "node_modules");
+    const nodes = await Promise.all(visible.map(async e => {
+      const relative = prefix ? `${prefix}/${e.name}` : e.name;
+      return e.isDirectory()
+        ? { n: e.name, p: relative, c: await walk(path.join(d, e.name), relative) }
+        : { n: e.name, p: relative };
+    }));
+    return nodes.sort(compareTreeNodes);
+  };
+  return walk(dir);
+}
