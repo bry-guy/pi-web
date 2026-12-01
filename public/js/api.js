@@ -7,6 +7,19 @@ const JH = { "content-type": "application/json" };
 export const BASE = new URL(".", document.baseURI).pathname;
 const withBase = url => typeof url === "string" && url.startsWith("/") ? BASE + url.slice(1) : url;
 const fetch = (url, init) => globalThis.fetch(withBase(url), init);
+function fetchWithTimeout(url, init = {}, timeoutMs = 15_000) {
+  if (typeof AbortController !== "function") return fetch(url, init);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+function fetchBootState() {
+  const boot = globalThis.__piBoot?.state;
+  if (globalThis.__piBoot) delete globalThis.__piBoot.state;
+  if (!boot) return fetchWithTimeout("/api/state", { cache: "no-store" }, 15_000);
+  return boot.then(r => (r || fetchWithTimeout("/api/state", { cache: "no-store" }, 15_000)), () => fetchWithTimeout("/api/state", { cache: "no-store" }, 15_000));
+}
 export function formatDuration(durationMs) {
   return durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(1)}s`;
 }
@@ -32,7 +45,7 @@ const j = async (r) => {
 };
 
 export const api = {
-  state: () => fetch("/api/state", { cache: "no-store" }).then(j),
+  state: () => fetchBootState().then(j),
   workspaceGrants: () => fetch("/api/remote-workspaces/grants").then(j),
   wakeWorkspace: name => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/wake`, { method: "POST", headers: JH, body: "{}" }).catch(() => {}),
   restartWorkspace: name => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/restart`, { method: "POST", headers: JH, body: "{}" }).then(j),
@@ -43,7 +56,7 @@ export const api = {
   sleepWorkspace: name => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/sleep`, { method: "POST", headers: JH, body: "{}" }).then(j),
   deleteWorkspace: (name, purge = false) => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}${purge ? "?purge=1" : ""}`, { method: "DELETE" }).then(j),
   resetWorkspace: (name, confirm) => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/reset`, { method: "POST", headers: JH, body: JSON.stringify({ confirm }) }).then(j),
-  health: () => fetch(`/api/health?probe=${Date.now()}`, { cache: "no-store" }).then(j),
+  health: () => fetchWithTimeout(`/api/health?probe=${Date.now()}`, { cache: "no-store" }, 8_000).then(j),
   logs: (limit = 500) => fetch(`/api/logs?limit=${encodeURIComponent(limit)}`, { cache: "no-store" }).then(j),
   models: () => fetch("/api/models").then(j),
   providers: () => fetch("/api/providers").then(j),
@@ -245,6 +258,7 @@ function findNode(nodes, id) {
 
 // --- transcript loading: subscribe first, buffer, snapshot, apply ---
 const loading = new Set();
+const primedLoading = new Set();
 const buffers = new Map();
 export function shouldBufferEvent(type) { return type !== "session_switched"; }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -258,11 +272,16 @@ async function fetchTranscriptWithRetry(id, delays = [300, 900, 2000]) {
   }
 }
 
-export function transcriptLoading(id) { return loading.has(id); }
+export function primeTranscriptLoading(id) {
+  if (id) primedLoading.add(id);
+}
+
+export function transcriptLoading(id) { return loading.has(id) || primedLoading.has(id); }
 
 const reloadAfterLoad = new Set();
 export async function openTranscript(id, { scrollToLatest = true, operation = null } = {}) {
   if (!id) return;
+  primedLoading.delete(id);
   if (loading.has(id)) { reloadAfterLoad.add(id); return; }
   const startedAt = Date.now();
   if (operation) appendOperationEvent(operation.id, { type: "request", message: `GET /api/sessions/${id}/transcript` });
@@ -467,9 +486,10 @@ function applyUiEvent(evt) {
     return true;
   }
   if (evt.type === "session_switched" && evt.toSessionId) {
-    // pi-sync catches up in place: the same id reloads its transcript, a different id selects the replacement.
+    // pi-sync catches up in place: reload if open, otherwise drop stale cache so background sessions don't download MBs.
     if (evt.toSessionId === evt.sessionId) {
-      void openTranscript(evt.sessionId, { scrollToLatest: false });
+      if (viewingSession(evt.sessionId)) void openTranscript(evt.sessionId, { scrollToLatest: false });
+      else delete store.state.transcripts[evt.sessionId];
       void refreshState().catch(err => store.setError(`Could not refresh state: ${err.message || err}`));
     } else if (viewingSession(evt.sessionId)) {
       void refreshState()

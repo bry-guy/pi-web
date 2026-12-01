@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, watchFile, writeFileSync } from "node:fs";
 import os from "node:os";
 import { Hono } from "hono";
+import { etag } from "hono/etag";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHome, exportSyncEnvironment, loadConfig } from "./config.js";
@@ -121,11 +122,15 @@ function addStaticRoutes(app, { uiOnly }) {
     return c.json(uiOnly ? UI_ONLY_CONFIG : { ...UI_ONLY_CONFIG, preview: false, productionData: false, label: null });
   });
   // PWA clients must always revalidate the shell and service worker after a
-  // rollout. The service worker supplies offline fallback itself; HTTP caches
-  // should never pin an older UI or worker in Safari.
+  // rollout. Weak ETags allow 304 responses through reverse-proxy compression
+  // without pinning an older UI or worker in Safari.
+  const staticEtag = etag({ weak: true });
   app.use("/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/") || c.req.path === "/ui-health" || c.req.path === "/ui-config.json") {
+      return next();
+    }
     c.header("cache-control", "no-cache");
-    await next();
+    return staticEtag(c, next);
   });
   const root = path.join(here, "..");
   // Expose only the two browser assets needed for rich, sanitized Markdown;
