@@ -5,11 +5,16 @@ import { esc, workerStateLabel } from "./shell.js";
 import { workerErrorMessage } from "./panel-utils.js";
 
 const amounts = values => Object.entries(values || {}).filter(([, value]) => value).map(([key, value]) => `${key} ${value}`).join(" · ") || "not set";
+const busyWorkers = new Map();
 
 export function workerCard(worker, usageAvailable, { canDelete = true } = {}) {
   const name = esc(worker.name);
   const state = workerStateLabel(worker.state);
   const asleep = worker.state === "sleeping";
+  const pendingAction = busyWorkers.get(worker.name) || null;
+  const keepAwakeBusy = pendingAction === "keep-awake-worker";
+  const reloadBusy = pendingAction === "reload-worker";
+  const stopBusy = pendingAction === "stop-worker";
   const usage = usageAvailable && worker.usage
     ? `${worker.usage.cpuMillicores}m CPU · ${Math.round(worker.usage.memoryBytes / 1048576)} MiB memory`
     : "n/a";
@@ -26,7 +31,7 @@ export function workerCard(worker, usageAvailable, { canDelete = true } = {}) {
       </div>
       <div class="settings-row">
         <div class="sr-main"><div class="sr-title">Keep awake</div><div class="sr-sub">Never put to sleep automatically.</div></div>
-        <button class="settings-action${worker.keepAwake ? " active" : ""}" data-act="keep-awake-worker" data-name="${name}" data-pinned="${worker.keepAwake ? 1 : 0}" aria-pressed="${!!worker.keepAwake}">${worker.keepAwake ? "On" : "Off"}</button>
+        <button class="settings-action${worker.keepAwake ? " active" : ""}" data-act="keep-awake-worker" data-name="${name}" data-pinned="${worker.keepAwake ? 1 : 0}" aria-pressed="${!!worker.keepAwake}" ${keepAwakeBusy ? `disabled aria-busy="true"` : ""}>${keepAwakeBusy ? "Updating…" : worker.keepAwake ? "On" : "Off"}</button>
       </div>
       <dl class="worker-facts">
         <div class="worker-fact"><dt>Last used</dt><dd>${worker.lastUsed ? esc(new Date(worker.lastUsed).toLocaleString()) : "never"}</dd></div>
@@ -37,9 +42,9 @@ export function workerCard(worker, usageAvailable, { canDelete = true } = {}) {
       </dl>
       <div class="settings-row settings-actions-row"><span class="settings-mono">${asleep ? "Asleep. Opening one of its projects wakes it." : ""}</span>
         <div class="settings-actions worker-actions">
-          <button class="settings-action" data-act="reload-worker" data-name="${name}" ${asleep ? "disabled" : ""}>Reload</button>
+          <button class="settings-action" data-act="reload-worker" data-name="${name}" ${asleep || reloadBusy ? "disabled" : ""} ${reloadBusy ? `aria-busy="true"` : ""}>${reloadBusy ? "Reloading…" : "Reload"}</button>
           <button class="settings-action" data-act="restart-worker" data-name="${name}">Restart</button>
-          <button class="settings-action" data-act="stop-worker" data-name="${name}" ${asleep ? "disabled" : ""} title="Put it to sleep now. Its disk is kept and it wakes on use.">Stop</button>
+          <button class="settings-action" data-act="stop-worker" data-name="${name}" ${asleep || stopBusy ? "disabled" : ""} ${stopBusy ? `aria-busy="true"` : ""} title="Put it to sleep now. Its disk is kept and it wakes on use.">${stopBusy ? "Stopping…" : "Stop"}</button>
           <button class="settings-action danger" data-act="reset-worker" data-name="${name}">Reset</button>
           ${canDelete ? `<button class="settings-action danger" data-act="delete-worker" data-name="${name}">Delete</button>` : ""}
         </div>
@@ -58,6 +63,9 @@ export async function workerAction(action, name, pinned, notify) {
     store.set({ confirm: { type: "deleteWorker", id: name, name, projectId: project?.id || null, purge: false, error: null } });
     return;
   }
+  if (busyWorkers.has(name)) return;
+  busyWorkers.set(name, action);
+  store.notify("state");
   try {
     if (action === "keep-awake-worker") await api.pinWorkspace(name, !pinned);
     else if (action === "stop-worker") await api.sleepWorkspace(name);
@@ -66,6 +74,9 @@ export async function workerAction(action, name, pinned, notify) {
     if (action === "stop-worker") void refreshState().catch(() => {});
   } catch (err) {
     notify(`${name}: ${workerErrorMessage(err)}`, "error");
+  } finally {
+    busyWorkers.delete(name);
+    store.notify("state");
   }
   await refreshWorkers();
 }

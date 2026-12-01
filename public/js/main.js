@@ -16,7 +16,9 @@ let updateReloadRequested = false;
 
 async function loadUiConfig() {
   try {
-    const response = await fetch("ui-config.json", { cache: "no-store" });
+    const boot = globalThis.__piBoot?.uiConfig;
+    if (globalThis.__piBoot) delete globalThis.__piBoot.uiConfig;
+    const response = (boot ? await boot : null) || await fetch("ui-config.json", { cache: "no-store" });
     if (!response.ok) return;
     const config = await response.json();
     if (config && typeof config === "object" && !Array.isArray(config)) store.set({ uiConfig: config });
@@ -55,7 +57,7 @@ async function registerServiceWorker() {
 window.addEventListener("offline", () => store.set({ offline: true, reconnecting: false }));
 window.addEventListener("online", resumeConnection);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resumeConnection(); });
-window.addEventListener("pageshow", resumeConnection);
+window.addEventListener("pageshow", e => { if (e.persisted) resumeConnection(); });
 // Back and Forward between sessions: open the one the URL names (a removed one leaves the view as it is).
 window.addEventListener("popstate", () => {
   const id = urlSessionId();
@@ -81,8 +83,8 @@ if (!s.fatalError && store.activeKey() && store.activeKey() !== earlyId) {
   // The user picked another conversation while startup state was loading; keep it.
 } else if (!s.fatalError && urlId && urlId !== earlyId && selectSessionById(urlId, startup)) {
   // The URL named a conversation other than the saved one, and it still exists.
-} else if (!s.fatalError && earlyId && restoreLastSelection(startup)) {
-  // Saved conversation still exists; restoreLastSelection() applied its full selection.
+} else if (!s.fatalError && earlyId && restoreLastSelection({ ...startup, skipTranscript: true })) {
+  // Saved conversation still exists; openSavedSelectionEarly() already started its transcript load.
 } else if (!s.fatalError && earlyId && store.activeKey() === earlyId) {
   // Saved conversation was closed or moved: drop the stale early selection, then fall back.
   store.set({ chatId: null, sessionId: null, projectId: null, model: s.effectiveDefaultModel || null, requestedModel: null, modelFallback: false, modelUnavailable: false });
