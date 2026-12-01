@@ -68,6 +68,8 @@ spec:
                 configMapKeyRef:
                   name: pi-workspaced-grants
                   key: grants.json
+            - name: WORKSPACED_PRIMES_DIR
+              value: /etc/pi-workspaced/primes
             # pi-web carries no Secrets by contract; network-policy.yaml admits
             # only the pi-ez-web pod, which is the authentication boundary.
             - name: WORKSPACED_AUTH
@@ -94,6 +96,9 @@ spec:
             - name: openshell-client-tls
               mountPath: /var/lib/openshell-client/openshell/gateways/openshell/mtls
               readOnly: true
+            - name: pi-primes
+              mountPath: /etc/pi-workspaced/primes
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -104,6 +109,10 @@ spec:
             secretName: openshell-client-tls
             optional: true
             defaultMode: 0440
+        - name: pi-primes
+          configMap:
+            name: pi-primes
+            optional: true
 ---
 apiVersion: v1
 kind: Service

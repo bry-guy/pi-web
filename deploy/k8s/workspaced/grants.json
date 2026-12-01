@@ -19,6 +19,7 @@
       "project:labrat"
     ],
     "provider": "openshell",
+    "memory": true,
     "packages": [
       "npm:@gotgenes/pi-anthropic-auth@3.4.4"
     ],
