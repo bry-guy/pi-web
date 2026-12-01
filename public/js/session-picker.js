@@ -164,19 +164,20 @@ class PiSessionPicker extends HTMLElement {
   }
 
   /** The workspace's own log (hooks, git operations, fork and switch), fetched once per opening. */
-  loadHistory() {
+  loadHistory(force = false) {
     const picker = this.picker();
-    if (!picker || !picker.sourceSessionId || picker.history !== undefined || this.project()?.kind === "folder") return;
-    picker.history = null;
+    if (!picker || !picker.sourceSessionId || this.project()?.kind === "folder") return;
+    if (!force && picker.history !== undefined) return;
+    if (picker.history === undefined) picker.history = null;
+    const seq = (this.historySeq = (this.historySeq || 0) + 1);
     api.sessionHistory(picker.sourceSessionId)
-      .then(result => { picker.history = result.entries || []; })
-      .catch(() => { picker.history = []; picker.historyError = "Could not load history."; })
-      .finally(() => { if (this.picker() === picker) this.render(); });
+      .then(result => { if (seq === this.historySeq && this.picker() === picker) { picker.history = result.entries || []; picker.historyError = null; } })
+      .catch(() => { if (seq === this.historySeq && this.picker() === picker) { picker.history = picker.history || []; picker.historyError = "Could not load history."; } })
+      .finally(() => { if (seq === this.historySeq && this.picker() === picker) this.render(); });
   }
 
   afterOperation() {
-    const picker = this.picker();
-    if (picker) picker.history = undefined;
+    this.loadHistory(true);
     this.render();
   }
 
@@ -249,12 +250,19 @@ class PiSessionPicker extends HTMLElement {
     if (entered === null) return;
     const name = entered.trim();
     if (!name || name.length > 120) { store.set({ sessionPickerError: "A session name is 1 to 120 characters." }); return; }
+    this.busy = true;
+    this.busyLabel = "Renaming session…";
+    this.render();
     try {
       await api.setName(id, name);
       store.set({ sessionPickerError: null });
       await refreshState();
     } catch (err) {
       store.set({ sessionPickerError: `Could not rename the session: ${err.error || err.message || err}` });
+    } finally {
+      this.busy = false;
+      this.busyLabel = null;
+      this.render();
     }
   }
 
