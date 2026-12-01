@@ -531,6 +531,7 @@ class PiSidebar extends HTMLElement {
     } else if (act === "chat-row") selectChat(t.dataset.id);
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
     else if (act === "prime-row") void openPrime(t.dataset.agent);
+    else if (act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
     else if (act === "prime-run") void openRun(t.dataset.id);
   }
 
@@ -691,6 +692,7 @@ class PiSidebar extends HTMLElement {
           <span class="caret" data-act="toggle-tree" data-tree-id="${esc(treeId)}" role="button" tabindex="0" aria-label="${open ? "Hide" : "Show"} activity of ${esc(p.agent)}">${icon("chevronRight")}</span>
           <span class="lbl">${esc(p.agent)}</span>
           <span class="count" title="${p.runs.length} runs">${p.runs.length}</span>
+          <button class="row-new" data-act="prime-panel" data-agent="${esc(p.agent)}" data-tip="Workflows & memory" aria-label="Workflows, approvals, and memory for ${esc(p.agent)}">${icon("settings")}</button>
         </div></div>`);
       if (!open) continue;
       for (const f of p.followUps || []) {

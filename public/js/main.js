@@ -1,6 +1,7 @@
 import "./shell.js";
 import "./thread.js";
 import "./dialogs.js";
+import "./prime-panel.js";
 import "./session-picker.js";
 import "./project-menu.js";
 import { settingsRoute } from "./settings.js";
