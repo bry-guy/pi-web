@@ -78,6 +78,7 @@ export const store = {
     drawerOpen: false,
     openTree: {},
     openTools: {},
+    primePanelAgent: null,
     openActivity: {},
     openDirs: {},
     confirm: null,          // merge | push | deleteBranch confirmation payload
