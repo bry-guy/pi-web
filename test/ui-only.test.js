@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { BUILD_ID } from "../server/version.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 let base;
 let server;
@@ -41,4 +46,33 @@ test("ui-only mode serves the shell without constructing the application API", a
 
   const api = await fetch(`${base}/api/health`);
   assert.equal(api.status, 404);
+});
+
+test("static assets return weak ETags and honor If-None-Match with 304", async () => {
+  for (const asset of ["/app.css", "/js/main.js", "/vendor/marked.umd.js"]) {
+    const first = await fetch(`${base}${asset}`);
+    assert.equal(first.status, 200, asset);
+    assert.equal(first.headers.get("cache-control"), "no-cache", asset);
+    const tag = first.headers.get("etag");
+    assert.match(tag || "", /^W\/".+"$/, `weak ETag expected for ${asset}`);
+    await first.text();
+
+    const second = await fetch(`${base}${asset}`, { headers: { "if-none-match": tag } });
+    assert.equal(second.status, 304, `304 expected for ${asset}`);
+    assert.equal(await second.text(), "");
+  }
+});
+
+test("index.html modulepreload links and sw.js shell cache stay in sync with public/js", () => {
+  const jsFiles = readdirSync(path.join(root, "public/js")).filter(f => f.endsWith(".js")).sort();
+  const indexHtml = readFileSync(path.join(root, "public/index.html"), "utf8");
+  const preloaded = [...indexHtml.matchAll(/<link\s+rel="modulepreload"\s+href="\.\/js\/([^"]+)">/g)]
+    .map(m => m[1])
+    .sort();
+  assert.deepEqual(preloaded, jsFiles.filter(f => f !== "panels.js"));
+
+  const swJs = readFileSync(path.join(root, "public/sw.js"), "utf8");
+  for (const file of jsFiles) {
+    assert.ok(swJs.includes(`"./js/${file}"`), `sw.js SHELL missing ./js/${file}`);
+  }
 });
