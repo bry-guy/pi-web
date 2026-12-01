@@ -479,11 +479,25 @@ class PiThread extends HTMLElement {
       else summaries.push({ ...record, toolCallIds: [...(record.toolCallIds || [])] });
     }
     const claimed = new Set();
-    const groups = summaries.map(summary => {
+    const groupsByAnchor = new Map();
+    for (const summary of summaries) {
       const ids = new Set(summary.toolCallIds);
       const members = turn.records.filter(record => (record.role === "tool" && ids.has(record.id))
         || (record.role === "assistant" && record.thinking && (record.toolIds || []).some(id => ids.has(id))));
       members.forEach(record => claimed.add(record));
+      const anchor = members[0] || turn.records.find(record => record.id === summary.id);
+      if (!anchor) continue;
+      if (!groupsByAnchor.has(anchor)) groupsByAnchor.set(anchor, []);
+      groupsByAnchor.get(anchor).push({ summary, members });
+    }
+    const sections = [];
+    let looseRun = [];
+    const flushLoose = () => {
+      if (!looseRun.length) return;
+      sections.push(`<div class="step-list">${this.stepRows(looseRun, turn.records)}</div>`);
+      looseRun = [];
+    };
+    const renderGroup = ({ summary, members }) => {
       const key = `summary:${summary.id}`;
       const open = this.isOpen(key);
       const count = members.filter(record => record.role === "tool").length;
@@ -492,20 +506,26 @@ class PiThread extends HTMLElement {
           <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span><span class="step-summary-text">${esc(summary.text)}</span><span class="bh-meta">${count} step${count === 1 ? "" : "s"}</span>
         </button>${open ? `<div class="step-group-body">${this.stepRows(members, turn.records)}</div>` : ""}
       </section>`;
-    }).join("");
-    const loose = turn.records.filter(record => !claimed.has(record)
-      && (record.role === "tool" || (record.role === "assistant" && record.thinking)));
-    const looseRows = loose.length
-      ? `${summaries.length ? `<h2 class="steps-subhead">Other steps</h2>` : ""}<div class="step-list">${this.stepRows(loose, turn.records)}</div>`
-      : "";
-    const empty = !groups && !looseRows ? `<p class="steps-empty">No steps were recorded for this turn.</p>` : "";
+    };
+    for (const record of turn.records) {
+      const anchored = groupsByAnchor.get(record);
+      if (anchored) {
+        flushLoose();
+        for (const group of anchored) sections.push(renderGroup(group));
+      }
+      if (!claimed.has(record) && (record.role === "tool" || (record.role === "assistant" && record.thinking))) {
+        looseRun.push(record);
+      }
+    }
+    flushLoose();
+    const body = sections.join("") || `<p class="steps-empty">No steps were recorded for this turn.</p>`;
     const meta = [duration ? `Worked ${workedFor(duration)}` : "", steps ? `${steps} step${steps === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
     return `<div class="steps-view">
       <header class="steps-head">
         <button class="steps-back" type="button" data-steps-back aria-label="Back to chat">${icon("chevronLeft")}</button>
         <div class="steps-title"><strong>Steps</strong><span>${esc(clip(turn.user.text, 70))}${meta ? ` · ${esc(meta)}` : ""}</span></div>
       </header>
-      <div class="steps-body">${groups}${looseRows}${empty}</div>
+      <div class="steps-body">${body}</div>
     </div>`;
   }
 
@@ -530,11 +550,13 @@ class PiThread extends HTMLElement {
 
   toolBlock(m) {
     const open = this.isOpen(m.id);
+    const arg = String(m.arg || "");
+    const pathArg = /^(?:\/|~\/)/.test(arg) || (!!arg && !/\s/.test(arg) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(arg) && arg.includes("/"));
     return `<div class="block step-block">
         <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${esc(m.id)}">
           <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
           <span class="bh-name">${esc(m.tool)}</span>
-          <span class="bh-arg">${esc(m.arg)}</span>
+          <span class="bh-arg${pathArg ? " rtl" : ""}"${arg ? ` title="${esc(arg)}"` : ""}>${pathArg ? `<bdi>${esc(arg)}</bdi>` : esc(arg)}</span>
           <span class="bh-meta">${esc(m.meta)}</span>
         </div>
         ${open ? `<pre>${esc(m.out)}</pre>` : ""}

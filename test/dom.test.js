@@ -1858,6 +1858,36 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(thread.querySelector(".steps-view"), null);
     assert.ok(thread.querySelector(".turn-done-row"), "the chat returns with its turn row");
     assert.equal(location.hash, "");
+
+    const T2 = T + 120_000;
+    store.state.transcripts.s1.records.push(
+      { id: "u2", role: "user", text: "Check screenshots", at: T2 },
+      { id: "tb1", role: "tool", tool: "bash", arg: "npm test", meta: "1.2s", out: "ok", at: T2 + 1000 },
+      { id: "sum-b1", role: "summary", text: "Ran test suite", toolCallIds: ["tb1"], at: T2 + 1500 },
+      { id: "poll1", role: "tool", tool: "bridge_poll_result", arg: "Poll bash (x4)", meta: "64ms", out: "4 polls · 2026-01-01T00:00:01Z → 2026-01-01T00:00:02Z", at: T2 + 2000 },
+      { id: "rf1", role: "tool", tool: "read_file", arg: "/Users/brain/.pi/agent/steps/362/media_0.png", meta: "", out: "Showing binary file of type image/png", at: T2 + 2500 },
+      { id: "tb2", role: "tool", tool: "edit", arg: "public/js/thread.js", meta: "", out: "edited", at: T2 + 3000 },
+      { id: "sum-b2", role: "summary", text: "Updated thread view", toolCallIds: ["tb2"], at: T2 + 3500 },
+      { id: "a:u2", role: "assistant", text: "Done.", at: T2 + 4000 },
+    );
+    store.notify("transcript");
+    thread.querySelector('[data-steps-open="u2"]').click();
+    const stepChildren = [...thread.querySelector(".steps-body").children];
+    assert.deepEqual(stepChildren.map(el => el.className), ["step-group", "step-list", "step-group"], "unclaimed bridge tools interleave chronologically between summary groups");
+    assert.equal(thread.querySelector(".steps-subhead"), null, "unclaimed steps are no longer separated under an Other steps heading");
+    const pollHead = stepChildren[1].querySelector('[data-toggle="poll1"]');
+    assert.equal(pollHead.querySelector(".bh-name").textContent, "bridge_poll_result");
+    assert.equal(pollHead.querySelector(".bh-arg").textContent, "Poll bash (x4)");
+    assert.equal(pollHead.querySelector(".bh-arg").classList.contains("rtl"), false);
+    pollHead.click();
+    assert.match(thread.querySelector(".steps-body .step-list pre").textContent, /4 polls/);
+    const readHead = thread.querySelector('[data-toggle="rf1"]');
+    assert.equal(readHead.querySelector(".bh-arg").classList.contains("rtl"), true, "file path tool args keep their filename tail visible");
+    assert.equal(readHead.querySelector(".bh-arg").getAttribute("title"), "/Users/brain/.pi/agent/steps/362/media_0.png");
+    assert.equal(readHead.querySelector(".bh-arg bdi")?.textContent, "/Users/brain/.pi/agent/steps/362/media_0.png");
+    thread.querySelector("[data-steps-back]").click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(thread.querySelector(".steps-view"), null);
   }
 
   // Primes: a run session stays out of the sidebar and its count; its report shows in the conversation.
