@@ -1,0 +1,336 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import YAML from "yaml";
+import { Hono } from "hono";
+import { appendNote, formatTopicFile } from "@bry-guy/pi-canonical-memory/store";
+import { parseGrants, withGrantCheck } from "../workspaced/grants.js";
+import { createPrimesLoader, mergeGrants } from "../workspaced/primes.js";
+import {
+  consolidateCreateArgs,
+  consolidatePolicy,
+  consolidateSandboxName,
+  createArgs,
+  openshellConfig,
+  openshellProvider,
+  withOpenShell,
+} from "../workspaced/openshell.js";
+import { createWorkspaced } from "../workspaced/index.js";
+import { runConsolidateMemory } from "../workspaced/consolidate-memory.mjs";
+import { register as registerMemory } from "../server/routes/memory.js";
+import { CANONICAL_MEMORY_EXTENSION, sandboxResources } from "../server/pi-configuration.js";
+
+const CONFIG = openshellConfig({
+  OPENSHELL_GATEWAY_ENDPOINT: "http://127.0.0.1:8080/",
+  OPENSHELL_BIN: "/opt/openshell",
+  WORKSPACE_IMAGE: "img@sha256:abc",
+});
+
+test("grants: memory flag is openshell-only and reserves memory env vars", () => {
+  const grants = parseGrants(JSON.stringify({
+    default: { anyProject: true },
+    labrat: { repos: ["project:labrat"], provider: "openshell", memory: true },
+  }));
+  assert.equal(grants.labrat.memory, true);
+  assert.equal(grants.default.memory, undefined);
+  assert.throws(
+    () => parseGrants(JSON.stringify({ default: { anyProject: true }, bad: { anyProject: true, memory: true } })),
+    /memory needs provider openshell/,
+  );
+  assert.throws(
+    () => parseGrants(JSON.stringify({ default: { anyProject: true }, bad: { anyProject: true, provider: "openshell", memory: "yes" } })),
+    /memory must be true or false/,
+  );
+  assert.throws(
+    () => parseGrants(JSON.stringify({
+      default: { anyProject: true },
+      bad: { anyProject: true, provider: "openshell", environment: { PI_CANONICAL_MEMORY_DIR: "/tmp" } },
+    })),
+    /PI_CANONICAL_MEMORY_DIR is reserved/,
+  );
+});
+
+test("openshell createArgs mounts /data/memory RO and /data/memory/inbox RW when memory is enabled", () => {
+  const grant = parseGrants(JSON.stringify({
+    default: { anyProject: true },
+    labrat: { repos: ["project:labrat"], provider: "openshell", memory: true, providers: ["labrat-github"] },
+  })).labrat;
+  const args = createArgs({ name: "labrat", repository: "project:labrat", grant, config: CONFIG, policyFile: "/tmp/p.yaml", model: true });
+  const driver = JSON.parse(args[args.indexOf("--driver-config-json") + 1]);
+  assert.deepEqual(driver.kubernetes.containers.agent.volume_mounts, [
+    { name: "data", mount_path: "/data", read_only: false },
+    { name: "data", mount_path: "/data/memory", sub_path: "memory", read_only: true },
+    { name: "data", mount_path: "/data/memory/inbox", sub_path: "memory/inbox", read_only: false },
+  ]);
+  const envs = args.flatMap((a, i) => (a === "--env" ? [args[i + 1]] : []));
+  assert.ok(envs.includes("PI_CANONICAL_MEMORY_DIR=/data/memory"));
+  assert.ok(envs.includes("PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE=0"));
+});
+
+test("consolidator sandbox attaches only MODEL_PROVIDER, anthropic egress, and /data/memory RW", () => {
+  const mcName = consolidateSandboxName("labrat");
+  assert.ok(mcName.startsWith("mc-"));
+  assert.ok(mcName.length <= 19);
+  assert.ok(consolidateSandboxName("very-long-prime-workspace-name").length <= 19);
+
+  const policy = consolidatePolicy();
+  assert.deepEqual(policy.filesystem_policy.read_write, ["/tmp", "/dev/null", "/data/memory"]);
+  assert.deepEqual(Object.keys(policy.network_policies), ["anthropic"]);
+  assert.equal(policy.network_policies.anthropic.endpoints[0].host, "api.anthropic.com");
+
+  const args = consolidateCreateArgs({ name: "labrat", config: CONFIG, policyFile: "/tmp/p.yaml", modelName: "anthropic/claude-sonnet-4-5" });
+  const providers = args.flatMap((a, i) => (a === "--provider" ? [args[i + 1]] : []));
+  assert.deepEqual(providers, ["pi-web-anthropic"]);
+  const driver = JSON.parse(args[args.indexOf("--driver-config-json") + 1]);
+  assert.deepEqual(driver.kubernetes.containers.agent.volume_mounts, [
+    { name: "data", mount_path: "/data/memory", sub_path: "memory", read_only: false },
+  ]);
+  const labels = args.flatMap((a, i) => (a === "--label" ? [args[i + 1]] : []));
+  assert.ok(labels.includes("pi-ez-managed-by=pi-ez-workspaced-consolidator"));
+});
+
+test("openshellProvider.consolidate runs one-shot sandbox and always cleans up on error", async () => {
+  const calls = [];
+  let failExec = false;
+  const exec = async (_bin, args) => {
+    calls.push(args);
+    if (args[0] === "provider" && args[1] === "get") return { stdout: "ok", stderr: "" };
+    if (args[0] === "sandbox" && args[1] === "exec") {
+      if (failExec) throw Object.assign(new Error("boom"), { stderr: "validation failed\n" });
+      return { stdout: `${JSON.stringify({ consolidated: 2, archived: ["a.md", "b.md"], committed: true })}\n`, stderr: "" };
+    }
+    return { stdout: "", stderr: "" };
+  };
+  const kube = {
+    request: async (_m, p) => (p.endsWith("/ws-labrat") ? { status: 200, body: {} } : { status: 404, body: {} }),
+  };
+  const provider = openshellProvider({ kube, config: CONFIG, exec, pollMs: 1, reconcileMs: 0, log: () => {} });
+  const res = await provider.consolidate("labrat", { model: "claude-sonnet-4-5" });
+  assert.equal(res.consolidated, 2);
+  assert.equal(res.committed, true);
+  assert.ok(calls.some(a => a[0] === "sandbox" && a[1] === "create"));
+  assert.ok(calls.some(a => a[0] === "sandbox" && a[1] === "exec" && a.includes("/app/workspaced/consolidate-memory.mjs")));
+  assert.ok(calls.filter(a => a[0] === "sandbox" && a[1] === "delete").length >= 2);
+
+  await assert.rejects(() => provider.consolidate("missing"), { code: "no_such_workspace" });
+
+  calls.length = 0;
+  failExec = true;
+  await assert.rejects(() => provider.consolidate("labrat"), /validation failed/);
+  assert.ok(calls.filter(a => a[0] === "sandbox" && a[1] === "delete").length >= 2, "must delete consolidator sandbox in finally");
+});
+
+test("createPrimesLoader loads primes/, hot-reloads on mtime change, and keeps last good map on error", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "primes-dir-"));
+  try {
+    const labratDir = path.join(dir, "labrat");
+    mkdirSync(path.join(labratDir, "workflows"), { recursive: true });
+    writeFileSync(path.join(labratDir, "prime.yaml"), YAML.stringify({
+      name: "labrat",
+      description: "Homelab health prime",
+      model: "anthropic/claude-opus-5-5",
+      schedule: "0 8,20 * * *",
+      timeZone: "America/Los_Angeles",
+      roles: ["infra/infra-proposer"],
+      grant: {
+        providers: ["labrat-github"],
+        egress: [{ host: "loki.observability.svc.cluster.local", port: 3100, access: "read-only" }],
+      },
+    }));
+    writeFileSync(path.join(labratDir, "brief.md"), "Check cluster health.\n");
+    writeFileSync(path.join(labratDir, "workflows", "fix-service.yaml"), YAML.stringify({
+      name: "fix-service",
+      description: "Diagnose and propose a fix PR",
+      steps: [{ id: "diagnose", type: "agent", prompt: "Inspect" }],
+    }));
+
+    let clock = 1000;
+    const logs = [];
+    const loader = createPrimesLoader(dir, { checkMs: 100, now: () => clock, log: m => logs.push(m) });
+    const first = loader.get();
+    assert.equal(first.primes.labrat.model, "anthropic/claude-opus-5-5");
+    assert.equal(first.primes.labrat.memory, true);
+    assert.equal(first.primes.labrat.workflows[0].name, "fix-service");
+    assert.equal(first.grants.labrat.provider, "openshell");
+    assert.equal(first.grants.labrat.memory, true);
+    assert.deepEqual(first.grants.labrat.repos, ["project:labrat"]);
+
+    // Modify prime.yaml and advance mtime + clock -> reloads automatically.
+    const primeFile = path.join(labratDir, "prime.yaml");
+    writeFileSync(primeFile, YAML.stringify({
+      name: "labrat",
+      model: "anthropic/claude-sonnet-4-5",
+      grant: { providers: ["labrat-github"] },
+    }));
+    const future = new Date(Date.now() + 5000);
+    utimesSync(primeFile, future, future);
+    clock += 200;
+    assert.equal(loader.get().primes.labrat.model, "anthropic/claude-sonnet-4-5");
+
+    // Corrupt prime.yaml -> keeps last good snapshot and logs once.
+    writeFileSync(primeFile, "name: default\ngrant:\n  anyProject: true\n");
+    const future2 = new Date(Date.now() + 10000);
+    utimesSync(primeFile, future2, future2);
+    clock += 200;
+    const afterBad = loader.get();
+    assert.equal(afterBad.primes.labrat.model, "anthropic/claude-sonnet-4-5");
+    assert.ok(afterBad.error);
+    assert.equal(logs.length, 1);
+
+    // Also supports flat ConfigMap keys (<name>__prime.yaml, <name>__workflows__<wf>.yaml).
+    const flatDir = mkdtempSync(path.join(tmpdir(), "primes-flat-"));
+    try {
+      writeFileSync(path.join(flatDir, "watcher__prime.yaml"), YAML.stringify({ name: "watcher", memory: true, grant: { providers: ["labrat-github"] } }));
+      writeFileSync(path.join(flatDir, "watcher__brief.md"), "Watch.\n");
+      writeFileSync(path.join(flatDir, "watcher__workflows__ping.yaml"), YAML.stringify({ name: "ping", steps: [{ id: "a", type: "run", command: "true" }] }));
+      const flatLoaded = createPrimesLoader(flatDir, { checkMs: 0 }).get();
+      assert.equal(flatLoaded.primes.watcher.hasBrief, true);
+      assert.equal(flatLoaded.primes.watcher.workflows[0].name, "ping");
+      assert.equal(flatLoaded.grants.watcher.memory, true);
+    } finally {
+      rmSync(flatDir, { recursive: true, force: true });
+    }
+
+    // mergeGrants never overrides default or role grants.
+    const staticGrants = parseGrants(JSON.stringify({
+      default: { anyProject: true },
+      "infra-proposer": { repos: ["project:labrat-infra-proposer"], provider: "openshell", role: "infra/infra-proposer" },
+    }));
+    const merged = mergeGrants(staticGrants, {
+      ...first.grants,
+      default: { anyProject: false },
+      "infra-proposer": { repos: ["project:infra-proposer"], provider: "openshell" },
+    }, { log: () => {} });
+    assert.equal(merged.default.anyProject, true);
+    assert.equal(merged["infra-proposer"].role, "infra/infra-proposer");
+    assert.equal(merged.labrat.memory, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workspaced exposes GET /v1/primes and POST /v1/workspaces/:name/consolidate", async () => {
+  const staticGrants = parseGrants(JSON.stringify({
+    default: { anyProject: true },
+    labrat: { repos: ["project:labrat"], provider: "openshell", memory: true },
+    plain: { repos: ["project:plain"], provider: "openshell" },
+  }));
+  const consolidated = [];
+  const fakeOpenshell = {
+    list: async () => [{ name: "labrat", repository: "project:labrat", grant: "labrat", provider: "openshell", state: "running" }],
+    consolidate: async (name, opts) => { consolidated.push([name, opts]); return { consolidated: 1, committed: true }; },
+    setGitHubAuth: async () => {},
+    setModelAuth: async () => {},
+  };
+  const primary = { list: async () => [], setGitHubAuth: async () => {}, setModelAuth: async () => {} };
+  const provider = withGrantCheck(withOpenShell(primary, fakeOpenshell, { refreshMs: 0 }), () => staticGrants);
+  const primes = { get: () => ({ primes: { labrat: { name: "labrat", memory: true } }, grants: {}, error: null }) };
+  const app = createWorkspaced({ provider, grants: () => staticGrants, primes, auth: "network" });
+
+  const listRes = await app.request("/v1/primes");
+  assert.equal(listRes.status, 200);
+  assert.equal((await listRes.json()).primes[0].name, "labrat");
+
+  const denied = await app.request("/v1/workspaces/plain/consolidate", { method: "POST" });
+  assert.equal(denied.status, 400);
+  assert.equal((await denied.json()).error, "memory_not_enabled");
+
+  const ok = await app.request("/v1/workspaces/labrat/consolidate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "anthropic/claude-sonnet-4-5" }),
+  });
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.result.committed, true);
+  assert.deepEqual(consolidated, [["labrat", { model: "anthropic/claude-sonnet-4-5" }]]);
+});
+
+test("runConsolidateMemory consolidates inbox via Anthropic OAuth placeholder and commits local git repo", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-mem-"));
+  try {
+    await appendNote(dir, "qBittorrent memory limit raised to 2Gi after OOM.", { tags: ["qbittorrent"] });
+    let captured = null;
+    const fetchImpl = async (url, init) => {
+      captured = { url, headers: init.headers, body: JSON.parse(init.body) };
+      return new Response(JSON.stringify({
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            core: "# Core\n\n- qBittorrent memory limit is 2Gi.\n",
+            topics: {
+              qbittorrent: { summary: "qBittorrent sizing and history", content: "## Sizing\n\nRaised to 2Gi after OOM.\n" },
+            },
+            deleteTopics: [],
+          }),
+        }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    const result = await runConsolidateMemory({
+      dir,
+      env: { OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-placeholder-123", PI_CANONICAL_MEMORY_MODEL: "anthropic/claude-sonnet-4-5" },
+      fetchImpl,
+    });
+    assert.equal(captured.url, "https://api.anthropic.com/v1/messages");
+    assert.equal(captured.headers.authorization, "Bearer os-placeholder-123");
+    assert.equal(captured.headers["anthropic-beta"], "oauth-2025-04-20");
+    assert.equal(captured.body.model, "claude-sonnet-4-5");
+    assert.equal(result.consolidated, 1);
+    assert.equal(result.committed, true);
+    assert.match(result.commitSha, /^[0-9a-f]{40}$/);
+
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).trim();
+    assert.equal(status, "");
+    const subject = execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: dir, encoding: "utf8" }).trim();
+    assert.equal(subject, "consolidate: 1 note");
+    assert.match(readFileSync(path.join(dir, "canonical", "core.md"), "utf8"), /qBittorrent/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("worker memory routes serve read-only canonical core and topics and block traversal", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "worker-mem-"));
+  try {
+    mkdirSync(path.join(dir, "canonical", "topics"), { recursive: true });
+    writeFileSync(path.join(dir, "canonical", "core.md"), "# Labrat Core\n\nHealthy.\n");
+    writeFileSync(path.join(dir, "canonical", "topics", "storage.md"), formatTopicFile("PVC layout", "local-path on worker-0.\n"));
+    await appendNote(dir, "Pending note");
+
+    const api = new Hono();
+    registerMemory(api, { memoryDir: () => dir });
+
+    const res = await api.request("/memory");
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.configured, true);
+    assert.match(body.core, /Labrat Core/);
+    assert.deepEqual(body.topics, [{ slug: "storage", summary: "PVC layout" }]);
+    assert.equal(body.inboxCount, 1);
+
+    const topicRes = await api.request("/memory/topics/storage");
+    assert.equal(topicRes.status, 200);
+    assert.match((await topicRes.json()).content, /local-path/);
+
+    assert.equal((await api.request("/memory/topics/..%2Fcore")).status, 400);
+    assert.equal((await api.request("/memory/topics/missing")).status, 404);
+
+    const offApi = new Hono();
+    registerMemory(offApi, { memoryDir: () => null });
+    const offBody = await (await offApi.request("/memory")).json();
+    assert.equal(offBody.configured, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sandboxResources includes bundled pi-canonical-memory extension when PI_CANONICAL_MEMORY_DIR is set", () => {
+  const off = sandboxResources({});
+  assert.ok(!off.extensions.includes(CANONICAL_MEMORY_EXTENSION));
+  const on = sandboxResources({ PI_CANONICAL_MEMORY_DIR: "/data/memory" });
+  assert.ok(on.extensions.includes(CANONICAL_MEMORY_EXTENSION));
+});

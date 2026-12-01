@@ -12,6 +12,7 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
   const lock = readJson("package-lock.json");
   const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
   const piSyncCommit = fs.readFileSync(path.join(root, "PI_SYNC_COMMIT"), "utf8").trim();
+  const piMemoryCommit = fs.readFileSync(path.join(root, "PI_CANONICAL_MEMORY_COMMIT"), "utf8").trim();
   const runtimeDependencies = ["@earendil-works/pi-coding-agent", "dompurify", "highlight.js", "marked"];
 
   for (const dependency of runtimeDependencies) {
@@ -24,10 +25,13 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
   assert.match(dockerfile, /npm ci --omit=dev --ignore-scripts/);
   assert.match(dockerfile, /ARG PI_WEB_BUILD_ID/);
   assert.match(piSyncCommit, /^[0-9a-f]{40}$/, "pi-sync is pinned to one full commit");
+  assert.match(piMemoryCommit, /^[0-9a-f]{40}$/, "pi-canonical-memory is pinned to one full commit");
   assert.doesNotMatch(dockerfile, /PI_SYNC_BASE_COMMIT|vendor\//);
   assert.match(dockerfile, /COPY PI_SYNC_COMMIT/);
   assert.match(dockerfile, /RUN \.\/scripts\/install-pi-sync\.sh/);
-  assert.equal(pkg.scripts.pretest, "scripts/install-pi-sync.sh");
+  assert.match(dockerfile, /COPY PI_CANONICAL_MEMORY_COMMIT/);
+  assert.match(dockerfile, /RUN \.\/scripts\/install-pi-canonical-memory\.sh/);
+  assert.equal(pkg.scripts.pretest, "scripts/install-pi-sync.sh && scripts/install-pi-canonical-memory.sh");
   assert.equal(fs.existsSync(path.join(root, "vendor")), false, "pi-sync is installed from its own repository, not copied");
   assert.doesNotMatch(dockerfile, /git clone/);
   // mise and yadm are credential-free prestart tools; secret tools stay out. kubectl is in for OpenShell agent
