@@ -951,6 +951,9 @@ class PiContextMeter extends HTMLElement {
     this.info = null;
     this.loading = false;
     this.sessionId = null;
+    this.wasStreaming = false;
+    this.seenAssistantId = null;
+    this.turnEpoch = 0;
     this.cache = new Map();
     this.unsub = store.subscribe(w => {
       if (w === "state" || w === "transcript") this.sync();
@@ -969,6 +972,9 @@ class PiContextMeter extends HTMLElement {
     if (!id) {
       this.sessionId = null;
       this.contextKey = null;
+      this.wasStreaming = false;
+      this.seenAssistantId = null;
+      this.turnEpoch = 0;
       this.info = null;
       this.loading = false;
       this.render();
@@ -977,18 +983,27 @@ class PiContextMeter extends HTMLElement {
     if (id !== this.sessionId) {
       this.sessionId = id;
       this.contextKey = null;
+      this.wasStreaming = false;
+      this.seenAssistantId = null;
+      this.turnEpoch = 0;
       this.open = false;
       this.info = this.cache.get(id) || null;
       this.loading = !this.info;
       this.render();
     }
-    if (transcriptLoading(id)) return;
     const transcript = store.transcript(id);
     const lastAssistant = [...transcript.records].reverse().find(record => record.role === "assistant");
     const remoteUsed = store.remoteSession()?.context?.used ?? "";
-    // Avoid fetching on every streaming text delta; refresh on switch, model change, turn completion, or remote update.
+    if (this.wasStreaming && !transcript.streaming) this.turnEpoch++;
+    this.wasStreaming = !!transcript.streaming;
+    if (!transcript.streaming && lastAssistant?.id) {
+      if (this.seenAssistantId && lastAssistant.id !== this.seenAssistantId) this.turnEpoch++;
+      this.seenAssistantId = lastAssistant.id;
+    }
+    // Avoid fetching on every streaming text delta; fetch immediately on switch (in parallel with transcript),
+    // on model change, when a turn completes, or when remote usage changes.
     if (transcript.streaming && this.contextKey?.startsWith(`${id}:`) && !remoteUsed) return;
-    const key = `${id}:${store.state.model || ""}:${transcript.streaming}:${lastAssistant?.id || ""}:${remoteUsed}`;
+    const key = `${id}:${store.state.model || ""}:${remoteUsed}:${this.turnEpoch}`;
     if (key === this.contextKey) return;
     this.contextKey = key;
     if (!this.info) { this.loading = true; this.render(); }
