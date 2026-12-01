@@ -180,6 +180,20 @@ test("createPrimesLoader loads primes/, hot-reloads on mtime change, and keeps l
     assert.ok(afterBad.error);
     assert.equal(logs.length, 1);
 
+    // Also supports flat ConfigMap keys (<name>__prime.yaml, <name>__workflows__<wf>.yaml).
+    const flatDir = mkdtempSync(path.join(tmpdir(), "primes-flat-"));
+    try {
+      writeFileSync(path.join(flatDir, "watcher__prime.yaml"), YAML.stringify({ name: "watcher", memory: true, grant: { providers: ["labrat-github"] } }));
+      writeFileSync(path.join(flatDir, "watcher__brief.md"), "Watch.\n");
+      writeFileSync(path.join(flatDir, "watcher__workflows__ping.yaml"), YAML.stringify({ name: "ping", steps: [{ id: "a", type: "run", command: "true" }] }));
+      const flatLoaded = createPrimesLoader(flatDir, { checkMs: 0 }).get();
+      assert.equal(flatLoaded.primes.watcher.hasBrief, true);
+      assert.equal(flatLoaded.primes.watcher.workflows[0].name, "ping");
+      assert.equal(flatLoaded.grants.watcher.memory, true);
+    } finally {
+      rmSync(flatDir, { recursive: true, force: true });
+    }
+
     // mergeGrants never overrides default or role grants.
     const staticGrants = parseGrants(JSON.stringify({
       default: { anyProject: true },

@@ -1,8 +1,8 @@
 // Loads data-only prime definitions from a mounted directory (WORKSPACED_PRIMES_DIR) with mtime
-// reload, mirroring openshell.js's mtlsAgent. Each prime lives in <dir>/<name>/:
-//   prime.yaml        # model, schedule, timeZone, roles, memory (default true), grant { ... }
-//   brief.md          # optional standing prompt
-//   workflows/*.yaml  # optional declarative workflow specs
+// reload, mirroring openshell.js's mtlsAgent. Supports both nested folders:
+//   <dir>/<name>/{prime.yaml,brief.md,workflows/*.yaml}
+// and flat Kubernetes ConfigMap mounts using "__" path separators:
+//   <dir>/<name>__prime.yaml, <name>__brief.md, <name>__workflows__<wf>.yaml
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
@@ -43,9 +43,9 @@ function loadWorkflowMeta(primeDir) {
   });
 }
 
-/** Parse one prime folder into { prime, grant }. Throws on invalid schema. */
-export function loadPrimeDir(primeDir, folderName) {
-  const raw = YAML.parse(readFileSync(path.join(primeDir, "prime.yaml"), "utf8"));
+/** Parse one prime definition from raw text inputs into { prime, grant }. Throws on invalid schema. */
+export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, workflows = [] }) {
+  const raw = YAML.parse(primeYamlText);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${folderName}/prime.yaml must be a YAML mapping`);
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : folderName;
   if (!K8S_NAME.test(name) || name === DEFAULT_GRANT) throw new Error(`invalid prime name ${name}`);
@@ -72,8 +72,6 @@ export function loadPrimeDir(primeDir, folderName) {
         : typeof raw.description === "string" ? raw.description : `Prime ${name}`,
     },
   }))[name];
-  const briefPath = path.join(primeDir, "brief.md");
-  const hasBrief = existsSync(briefPath);
   return {
     prime: {
       name,
@@ -85,10 +83,19 @@ export function loadPrimeDir(primeDir, folderName) {
       memory,
       grant: name,
       hasBrief,
-      workflows: loadWorkflowMeta(primeDir),
+      workflows,
     },
     grant: parsed,
   };
+}
+
+/** Parse one prime folder into { prime, grant }. Throws on invalid schema. */
+export function loadPrimeDir(primeDir, folderName) {
+  return parsePrimeSpec(folderName, {
+    primeYamlText: readFileSync(path.join(primeDir, "prime.yaml"), "utf8"),
+    hasBrief: existsSync(path.join(primeDir, "brief.md")),
+    workflows: loadWorkflowMeta(primeDir),
+  });
 }
 
 /** Loads all primes from `dir` with stat-based reload at most every `checkMs`. */
@@ -110,13 +117,38 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
       const dirs = readdirSync(dir, { withFileTypes: true })
         .filter(d => !d.name.startsWith("."))
         .sort((a, b) => a.name.localeCompare(b.name));
+      const flat = new Map();
       for (const entry of dirs) {
         const full = path.join(dir, entry.name);
         let st;
         try { st = statSync(full); } catch { continue; }
-        if (!st.isDirectory()) continue;
-        if (!existsSync(path.join(full, "prime.yaml"))) continue;
-        const loaded = loadPrimeDir(full, entry.name);
+        if (st.isDirectory()) {
+          if (!existsSync(path.join(full, "prime.yaml"))) continue;
+          const loaded = loadPrimeDir(full, entry.name);
+          primes[loaded.prime.name] = loaded.prime;
+          grants[loaded.prime.name] = loaded.grant;
+        } else if (st.isFile() && entry.name.includes("__")) {
+          const parts = entry.name.split("__");
+          const primeKey = parts[0];
+          if (!flat.has(primeKey)) flat.set(primeKey, { primeYamlText: null, hasBrief: false, workflows: [] });
+          const bucket = flat.get(primeKey);
+          if (parts.length === 2 && parts[1] === "prime.yaml") bucket.primeYamlText = readFileSync(full, "utf8");
+          else if (parts.length === 2 && parts[1] === "brief.md") bucket.hasBrief = true;
+          else if (parts.length === 3 && parts[1] === "workflows" && /\.(?:ya?ml)$/i.test(parts[2])) {
+            const rawWf = YAML.parse(readFileSync(full, "utf8")) || {};
+            const id = typeof rawWf.name === "string" && rawWf.name.trim() ? rawWf.name.trim() : parts[2].replace(/\.(?:ya?ml)$/i, "");
+            bucket.workflows.push({
+              name: id,
+              file: parts[2],
+              description: typeof rawWf.description === "string" ? rawWf.description : "",
+              steps: Array.isArray(rawWf.steps) ? rawWf.steps.length : 0,
+            });
+          }
+        }
+      }
+      for (const [primeKey, bucket] of flat.entries()) {
+        if (!bucket.primeYamlText || primes[primeKey]) continue;
+        const loaded = parsePrimeSpec(primeKey, bucket);
         primes[loaded.prime.name] = loaded.prime;
         grants[loaded.prime.name] = loaded.grant;
       }
