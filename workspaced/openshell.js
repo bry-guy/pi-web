@@ -46,6 +46,54 @@ export function sandboxName(name) {
   return prefix ? `ws-${prefix}-${hash}` : `ws-${hash}`;
 }
 
+/** Deterministic OpenShell sandbox name for a one-shot memory consolidator (<= 19 chars, never collides with ws-*). */
+export function consolidateSandboxName(name) {
+  const hash = createHash("sha256").update(`consolidate:${name}`).digest("hex").slice(0, 6);
+  const prefix = name.slice(0, MAX_SANDBOX_NAME - 3 - 1 - hash.length).replace(/-+$/, "");
+  return prefix ? `mc-${prefix}-${hash}` : `mc-${hash}`;
+}
+
+/** Policy for the out-of-band memory consolidator sandbox: /data/memory RW and api.anthropic.com only. */
+export function consolidatePolicy() {
+  return {
+    version: 1,
+    filesystem_policy: {
+      include_workdir: true,
+      read_only: ["/bin", "/usr", "/lib", "/proc", "/dev/urandom", "/etc", "/var/log", "/app"],
+      read_write: ["/tmp", "/dev/null", `${DATA}/memory`],
+    },
+    landlock: { compatibility: "best_effort" },
+    network_policies: {
+      anthropic: {
+        name: "anthropic",
+        endpoints: [{ protocol: "rest", enforcement: "enforce", host: "api.anthropic.com", port: 443, access: "read-write" }],
+        binaries: [{ path: NODE }],
+      },
+    },
+  };
+}
+
+/** Argv for creating the one-shot memory consolidator sandbox (ws-<name> /memory RW + MODEL_PROVIDER only). */
+export function consolidateCreateArgs({ name, config, policyFile, modelName = null }) {
+  const env = [
+    { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
+    ...(modelName ? [{ name: "PI_CANONICAL_MEMORY_MODEL", value: modelName }] : []),
+  ];
+  const driver = { kubernetes: {
+    volumes: [{ name: "data", persistent_volume_claim: { claim_name: `ws-${name}`, read_only: false } }],
+    containers: { agent: { volume_mounts: [{ name: "data", mount_path: `${DATA}/memory`, sub_path: "memory", read_only: false }] } },
+  } };
+  return [
+    "sandbox", "create", "--name", consolidateSandboxName(name), "--from", config.image, "--policy", policyFile,
+    "--detach", "--no-tty", "--restart-policy", "never", "--no-auto-providers",
+    "--provider", MODEL_PROVIDER,
+    "--label", `${MANAGED_LABEL}=${MANAGED_BY}-consolidator`, "--label", `${NAME_LABEL}=${name}`,
+    ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
+    "--driver-config-json", JSON.stringify(driver),
+    "--", "sleep", "600",
+  ];
+}
+
 export function openshellConfig(env = process.env) {
   if (!env.OPENSHELL_GATEWAY_ENDPOINT) return null;
   const endpoint = env.OPENSHELL_GATEWAY_ENDPOINT.replace(/\/+$/, "");
@@ -108,12 +156,26 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     { name: "PI_WEB_SANDBOX", value: "1" },
     ...(model ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: PLACEHOLDER_FILE }] : []),
     ...(grant?.packages?.length ? [{ name: "PI_WEB_PACKAGES", value: JSON.stringify(grant.packages) }] : []),
+    ...(grant?.memory ? [
+      { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
+      { name: "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE", value: "0" },
+    ] : []),
     ...Object.entries(grant?.environment || {}).map(([n, value]) => ({ name: n, value })),
   ];
   const providers = [...(model ? [MODEL_PROVIDER] : []), ...(grant?.providers || [])];
+  // When canonical memory is enabled, mount /data/memory RO and overlay /data/memory/inbox RW via
+  // Kubernetes sub_path bind mounts so workers can append notes but cannot tamper with canonical/,
+  // archive/, or the local memory git repository.
+  const volumeMounts = grant?.memory
+    ? [
+        { name: "data", mount_path: DATA, read_only: false },
+        { name: "data", mount_path: `${DATA}/memory`, sub_path: "memory", read_only: true },
+        { name: "data", mount_path: `${DATA}/memory/inbox`, sub_path: "memory/inbox", read_only: false },
+      ]
+    : [{ name: "data", mount_path: DATA, read_only: false }];
   const driver = { kubernetes: {
     volumes: [{ name: "data", persistent_volume_claim: { claim_name: `ws-${name}`, read_only: false } }],
-    containers: { agent: { volume_mounts: [{ name: "data", mount_path: DATA, read_only: false }] } },
+    containers: { agent: { volume_mounts: volumeMounts } },
   } };
   return [
     "sandbox", "create", "--name", sandboxName(name), "--from", config.image, "--policy", policyFile,
@@ -432,6 +494,40 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
       attempt = null;
       feedAttempt();
     },
+    // Out-of-band memory consolidation on ws-<name>'s PVC using a dedicated sandbox with MODEL_PROVIDER only.
+    async consolidate(name, { model: modelName = null } = {}) {
+      const pvc = await kube.request("GET", `${pvcs}/ws-${name}`);
+      if (pvc.status === 404) throw httpError("no such workspace pvc", 404, "no_such_workspace");
+      if (pvc.status !== 200) throw httpError(`kubernetes ${pvc.status}`, 502, "kubernetes_error");
+      await feedFirst(name);
+      providerExists ||= fed === null && await succeeds(["provider", "get", MODEL_PROVIDER]);
+      if (fed === null && !providerExists) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
+      const mcName = consolidateSandboxName(name);
+      await run(["sandbox", "delete", mcName], 30_000).catch(() => {});
+      const dir = mkdtempSync(path.join(tmpdir(), "openshell-consolidate-"));
+      try {
+        const policyFile = path.join(dir, "policy.yaml");
+        writeFileSync(policyFile, YAML.stringify(consolidatePolicy()));
+        await run(consolidateCreateArgs({ name, config, policyFile, modelName }), 300_000);
+        const execArgs = ["sandbox", "exec", "-n", mcName, "--no-login-shell", "--timeout", "300", "--", "node", "/app/workspaced/consolidate-memory.mjs"];
+        let stdout = "";
+        let lastErr = null;
+        for (let i = 0; i < 15; i++) {
+          try { stdout = await run(execArgs, 330_000); lastErr = null; break; } catch (e) {
+            lastErr = e;
+            // Sandbox exec rejects briefly while the pod finishes starting.
+            if (!/not running|not ready|connect|starting|unavailable|timeout/i.test(e.message) || i === 14) break;
+            await new Promise(r => setTimeout(r, pollMs));
+          }
+        }
+        if (lastErr) throw lastErr;
+        const line = stdout.trim().split("\n").filter(Boolean).pop() || "{}";
+        try { return JSON.parse(line); } catch { return { raw: line }; }
+      } finally {
+        await run(["sandbox", "delete", mcName], 30_000).catch(() => {});
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     // For tests: resolves once queued feeds and reconciles are done.
     settled: () => serial(() => {}),
   };
@@ -508,6 +604,7 @@ export function withOpenShell(primary, openshell, { log = console.log, refreshMs
       }
     },
     upstream: name => ownerOf(name).upstream(name),
+    async consolidate(name, opts) { return openshell.consolidate(name, opts); },
     async setGitHubAuth(auth) { await primary.setGitHubAuth(auth); await openshell.setGitHubAuth(auth); },
     async setModelAuth(content) {
       await primary.setModelAuth(content);
