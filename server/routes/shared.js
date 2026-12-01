@@ -89,6 +89,13 @@ export async function projectContextAsync(project, requestedId) {
   return contexts.find(context => path.resolve(context.path) === path.resolve(project.repoPath)) || contexts[0] || null;
 }
 
+export async function requestedContextAsync(project, c) {
+  if (c.req.query("contextId")) return projectContextAsync(project, c.req.query("contextId"));
+  const branch = c.req.query("branch");
+  if (branch) return (await ws.listContextsAsync(project.repoPath)).find(context => context.branch === branch) || null;
+  return projectContextAsync(project, null);
+}
+
 export function requestedContext(project, c) {
   if (c.req.query("contextId")) return projectContext(project, c.req.query("contextId"));
   const branch = c.req.query("branch");

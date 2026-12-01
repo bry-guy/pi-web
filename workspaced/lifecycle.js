@@ -59,12 +59,17 @@ export function createLifecycle({
   // briefly needs more memory than an idle worker, so they must not stack.
   let wakeQueue = Promise.resolve();
   let cache = { at: -Infinity, byName: new Map() };
+  let refreshing = null;
 
   async function refresh() {
-    const list = await provider.list();
-    cache = { at: now(), byName: new Map(list.map(w => [w.name, w])) };
-    for (const w of list) if (!lastUsed.has(w.name)) lastUsed.set(w.name, now());
-    return list;
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      const list = await provider.list();
+      cache = { at: now(), byName: new Map(list.map(w => [w.name, w])) };
+      for (const w of list) if (!lastUsed.has(w.name)) lastUsed.set(w.name, now());
+      return list;
+    })().finally(() => { refreshing = null; });
+    return refreshing;
   }
   async function info(name) {
     if (now() - cache.at > cacheMs) await refresh();
