@@ -56,8 +56,8 @@ self.addEventListener("fetch", event => {
       try {
         const response = await fetch(request);
         if (response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(self.registration.scope, response.clone());
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(self.registration.scope, copy)).catch(() => {}));
         }
         return response;
       } catch {
@@ -73,8 +73,8 @@ self.addEventListener("fetch", event => {
       // a deployment. The shell cache exists solely as an offline fallback.
       const response = await fetch(request);
       if (response.ok && ["script", "style", "image", "font", "manifest"].includes(request.destination)) {
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(request, response.clone());
+        const copy = response.clone();
+        event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(request, copy)).catch(() => {}));
       }
       return response;
     } catch {
