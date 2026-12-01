@@ -5,6 +5,7 @@ import { serve } from "@hono/node-server";
 import { createLifecycle, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle.js";
 import { CHATS_WORKSPACE, slugFromRepository, validName } from "./manifests.js";
 import { grantAllows, grantError, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
+import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createScoreSource, scoreFromFile, withScore } from "./score.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 
@@ -21,8 +22,9 @@ function tokenMatches(header, token) {
 // web's session traffic to each workspace's worker. Only web calls it.
 // auth "network" means a NetworkPolicy admits only web; otherwise a bearer token.
 // scores (createScoreSource) reads score.yaml when adding a project; without it, no repository is read.
-export function createWorkspaced({ provider, grants = parseGrants(""), token, auth = "token", fetchImpl = upstreamFetch, scores = null, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
+export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, token, auth = "token", fetchImpl = upstreamFetch, scores = null, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
   if (auth !== "network" && !token) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
+  const currentGrants = () => (typeof grants === "function" ? grants() : grants);
   const app = new Hono();
   const named = handler => async c => {
     const name = c.req.param("name");
@@ -48,15 +50,20 @@ export function createWorkspaced({ provider, grants = parseGrants(""), token, au
   // Grant shapes, optionally only those a repository may use (the add-project picker).
   app.get("/v1/grants", c => {
     const repository = c.req.query("repository");
-    const shown = Object.values(grants).filter(g => !repository || grantAllows(g, repository));
+    const shown = Object.values(currentGrants()).filter(g => !repository || grantAllows(g, repository));
     return c.json({ grants: shown });
+  });
+
+  app.get("/v1/primes", c => {
+    const loaded = primes?.get?.() || { primes: {}, error: null };
+    return c.json({ primes: Object.values(loaded.primes), ...(loaded.error ? { error: loaded.error } : {}) });
   });
 
   app.post("/v1/workspaces", async c => {
     const body = await c.req.json().catch(() => null);
     // The chats worker holds plain chats: no repository, no score, and only a grant any project may use.
     if (body?.chats === true) {
-      const grant = resolveGrant(grants, body.grant, null);
+      const grant = resolveGrant(currentGrants(), body.grant, null);
       await lifecycle.makeRoom(CHATS_WORKSPACE, 1).catch(() => {});
       await provider.create({ name: CHATS_WORKSPACE, repository: null, grant, score: null });
       return c.json({ name: CHATS_WORKSPACE }, 201);
@@ -68,7 +75,7 @@ export function createWorkspaced({ provider, grants = parseGrants(""), token, au
     if (!repository || repository.length > 300 || /\s/.test(repository)) return c.json({ error: "invalid_repository" }, 400);
     const name = project || (body.name ?? slugFromRepository(repository));
     if (!validName(name)) return c.json({ error: "invalid_name" }, 400);
-    const grant = resolveGrant(grants, body.grant, repository);
+    const grant = resolveGrant(currentGrants(), body.grant, repository);
     // Read before anything is created, so a bad score.yaml fails the add cleanly.
     const score = scores && !project ? scoreFromFile(await scores.read(repository)) : null;
     if (score && !provider.setScore) throw grantError("score.yaml declares resources, which need WORKSPACED_PROVIDER=kubernetes", 501, "score_unsupported");
@@ -140,11 +147,23 @@ export function createWorkspaced({ provider, grants = parseGrants(""), token, au
     return c.json({ ok: true, pinned: !!body?.pinned });
   }));
 
+  app.post("/v1/workspaces/:name/consolidate", named(async (c, name) => {
+    if (!provider.consolidate) return c.json({ error: "consolidate_unsupported" }, 501);
+    const body = await c.req.json().catch(() => ({}));
+    const allGrants = currentGrants();
+    const w = (await provider.list()).find(x => x.name === name);
+    const grant = w ? allGrants[w.grant] : allGrants[name];
+    if (!grant?.memory) return c.json({ error: "memory_not_enabled", message: `workspace ${name} does not have canonical memory enabled` }, 400);
+    const model = typeof body?.model === "string" && body.model.trim() ? body.model.trim() : null;
+    const result = await provider.consolidate(name, { model });
+    return c.json({ ok: true, workspace: name, result });
+  }));
+
   app.put("/v1/workspaces/:name/grant", named(async (c, name) => {
     const body = await c.req.json().catch(() => null);
     const w = (await provider.list()).find(x => x.name === name);
     if (!w) return c.json({ error: "no_such_workspace" }, 404);
-    const grant = resolveGrant(grants, body?.grant, w.repository);
+    const grant = resolveGrant(currentGrants(), body?.grant, w.repository);
     if (!provider.setGrant) return c.json({ error: "grants_unsupported" }, 501);
     await provider.setGrant(name, grant);
     return c.json({ ok: true, grant: grant.name });
@@ -234,22 +253,25 @@ async function providerFromEnv(grants, env = process.env, localOptions = {}) {
 // Everything workspaced needs from its environment; shared by the standalone
 // gateway below and the one web embeds (embedded.js).
 export async function workspacedFromEnv(env = process.env, { token = env.WORKSPACED_TOKEN, auth = env.WORKSPACED_AUTH, local = {} } = {}) {
-  const grants = parseGrants(env.WORKSPACED_GRANTS || "");
+  const staticGrants = parseGrants(env.WORKSPACED_GRANTS || "");
+  const primes = env.WORKSPACED_PRIMES_DIR ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR) : null;
+  const getGrants = () => mergeGrants(staticGrants, primes?.get().grants);
   const scores = createScoreSource();
-  const raw = await providerFromEnv(grants, env, local);
+  const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
   const openshell = config && openshellProvider({ kube: (await import("./kube.js")).kubeFromEnv(env), config });
-  const provider = withScore(withGrantCheck(withOpenShell(raw, openshell), grants), scores, grants);
+  const provider = withScore(withGrantCheck(withOpenShell(raw, openshell), getGrants), scores, staticGrants);
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
   const lifecycle = createLifecycle({ provider, idleMs: idleMinutes * 60_000, maxAwake });
-  const app = createWorkspaced({ provider, grants, lifecycle, scores, token, auth });
+  const app = createWorkspaced({ provider, grants: getGrants, primes, lifecycle, scores, token, auth });
   // Existing workers keep the manifest they were created with; re-apply the current one (Kubernetes
   // only rolls a worker whose template actually changed, e.g. new env).
   const refreshGrants = async () => {
+    const current = getGrants();
     if (provider.setGrant) for (const w of await provider.list().catch(() => [])) {
-      const grant = grants[w.grant];
+      const grant = current[w.grant];
       if (grant && !w.provider) await provider.setGrant(w.name, grant).catch(e => console.warn(`workspaced: could not refresh ${w.name}: ${e.message}`));
     }
   };

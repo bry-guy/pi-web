@@ -26,10 +26,10 @@ const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 // The gateway provider workspaced feeds the model login into, attached to every sandbox when fed.
 export const MODEL_PROVIDER = "pi-web-anthropic";
 // Sandbox variables workspaced sets itself, beside workerEnv.
-export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_WEB_PACKAGES"];
+export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE"];
 const RESERVED_ENV = new Set([...workerEnv({ name: "x", repository: "project:x" }).map(e => e.name), ...SANDBOX_ENV]);
-const KNOWN_KEYS = new Set(["anyProject", "repos", "env", "namespace", "serviceAccount", "runtimeClass", "provider", "egress", "description", "providers", "environment", "packages", "role", "middlewares"]);
-const OPENSHELL_ONLY = ["providers", "environment", "packages", "role", "middlewares"];
+const KNOWN_KEYS = new Set(["anyProject", "repos", "env", "namespace", "serviceAccount", "runtimeClass", "provider", "egress", "description", "providers", "environment", "packages", "role", "middlewares", "memory"]);
+const OPENSHELL_ONLY = ["providers", "environment", "packages", "role", "middlewares", "memory"];
 // OpenShell endpoint presets: read-only = GET/HEAD/OPTIONS, read-write adds POST/PUT/PATCH, full = every method.
 const ACCESS = ["read-only", "read-write", "full"];
 
@@ -60,7 +60,8 @@ function parseSandboxFields(name, g) {
     if (unknown.length) fail(`${at} has unknown fields ${unknown.join(", ")}`);
     return { middleware: m.middleware, hosts: [...m.hosts], ...(m.config ? { config: m.config } : {}) };
   });
-  return { providers: [...new Set(providers)], environment: { ...environment }, packages: [...new Set(packages)], ...(g.role ? { role: g.role } : {}), ...(middlewares.length ? { middlewares } : {}) };
+  if (g.memory != null && typeof g.memory !== "boolean") fail(`${name}.memory must be true or false`);
+  return { providers: [...new Set(providers)], environment: { ...environment }, packages: [...new Set(packages)], ...(g.role ? { role: g.role } : {}), ...(middlewares.length ? { middlewares } : {}), ...(g.memory ? { memory: true } : {}) };
 }
 
 // An OpenShell grant's egress: default deny, plus these endpoints.
@@ -149,11 +150,12 @@ export function resolveGrant(grants, name, repository) {
 // Re-check a worker's grant every time it wakes, so narrowing a grant in
 // deploy code takes effect without trusting what was allowed at creation.
 export function withGrantCheck(provider, grants) {
+  const current = () => (typeof grants === "function" ? grants() : grants);
   return Object.assign(Object.create(provider), {
     async scale(name, replicas) {
       if (replicas > 0) {
         const w = (await provider.list()).find(x => x.name === name);
-        if (w) resolveGrant(grants, w.grant, w.repository);
+        if (w) resolveGrant(current(), w.grant, w.repository);
       }
       return provider.scale(name, replicas);
     },

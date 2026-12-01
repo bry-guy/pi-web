@@ -42,6 +42,7 @@ import { register as registerHooks } from "./routes/hooks.js";
 import { register as registerLifecycle } from "./routes/lifecycle.js";
 import { register as registerBranches } from "./routes/branches.js";
 import { register as registerSettings } from "./routes/settings.js";
+import { register as registerMemory } from "./routes/memory.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
 import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-sessions.js";
 import { registerMockWorkers } from "./supervisor/mock.js";
@@ -99,6 +100,7 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerLifecycle(api, deps);
   registerBranches(api, deps);
   registerSettings(api, deps);
+  registerMemory(api, deps);
 
   return api;
 }

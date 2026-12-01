@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Self-hostable web UI for Pi coding-agent sessions",
   "scripts": {
-    "pretest": "scripts/install-pi-sync.sh",
+    "pretest": "scripts/install-pi-sync.sh && scripts/install-pi-canonical-memory.sh",
     "test": "node --import ./test/clean-env.js --test --test-concurrency=2 test/*.test.js",
     "test:dom": "node --test test/dom.test.js",
     "start": "PI_WEB_WORKSPACED_URL=${PI_WEB_WORKSPACED_URL-local} node server/index.js",
