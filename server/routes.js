@@ -13,7 +13,7 @@ import * as ws from "./workspaces.js";
 import { AuthFlowManager } from "./auth-flows.js";
 import { GitHubClient, GitHubDeviceFlowManager, normalizeGitHubOwner } from "./github.js";
 import { cloneRepository } from "./repositories.js";
-import { DEFAULT_DIFF_TARGET, readFileTree, readFileView } from "./file-explorer.js";
+import { DEFAULT_DIFF_TARGET, readFileTree, readFileTreeAsync, readFileView, readFileViewAsync } from "./file-explorer.js";
 import { hookResult, projectHooks, runHook } from "./hooks.js";
 import { resolveProjectEnvironment } from "./project-environment.js";
 import { gitCredentialEnvironment } from "./git-credentials.js";
@@ -24,7 +24,7 @@ import { assertRepositoryIdentity } from "./repository-admission.js";
 import {
   err, safe, withRepositoryAdmission, formatDuration,
   repositorySourceState, settingsState, suggestedWorktreeBranch,
-  projectContext, projectContextAsync, requestedContext, bindSessionToContext, bindRehomedSession,
+  projectContext, projectContextAsync, requestedContext, requestedContextAsync, bindSessionToContext, bindRehomedSession,
   boundProject, branchContext, branchContextAsync, primaryBranch, ensureBranchContext, sessionBelongsToProject,
 } from "./routes/shared.js";
 import { register as registerState } from "./routes/state.js";
@@ -75,11 +75,11 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     saveBindings, saveConfig, slug, syncConfig, worktreeRoot, worktreeTarget,
     chatsListing, chatsState, folderState, projectState, sessionWorkspace, sessionsUsingWorkspaceAsync,
     cleanupCandidate, closeSession, restoreSession, findProjectByWorkspace, findProjectByWorkspaceAsync, returnSessionToMain,
-    normalizeGitHubOwner, cloneRepository, DEFAULT_DIFF_TARGET, readFileTree, readFileView,
+    normalizeGitHubOwner, cloneRepository, DEFAULT_DIFF_TARGET, readFileTree, readFileTreeAsync, readFileView, readFileViewAsync,
     hookResult, projectHooks, runHook, resolveProjectEnvironment, gitCredentialEnvironment,
     createOperationReporter, operationRequestId, readLogs, logFileName, assertRepositoryIdentity,
     err, safe, withRepositoryAdmission, formatDuration, repositorySourceState, settingsState,
-    suggestedWorktreeBranch, projectContext, projectContextAsync, requestedContext,
+    suggestedWorktreeBranch, projectContext, projectContextAsync, requestedContext, requestedContextAsync,
     bindSessionToContext, bindRehomedSession, boundProject, branchContext, branchContextAsync,
     primaryBranch, ensureBranchContext, sessionBelongsToProject,
   };

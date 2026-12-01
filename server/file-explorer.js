@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import hljs from "highlight.js/lib/common";
 import dockerfile from "highlight.js/lib/languages/dockerfile";
-import { compareTreeNodes, defaultBranch, fileTree } from "./workspaces.js";
+import { compareTreeNodes, defaultBranch, defaultBranchAsync, fileTree, fileTreeAsync } from "./workspaces.js";
+
+const GIT_TIMEOUT_MS = 10_000;
 
 hljs.registerLanguage("dockerfile", dockerfile);
 
@@ -81,12 +83,109 @@ function git(cwd, args, options = {}) {
       cwd,
       encoding: "utf8",
       maxBuffer: options.maxBuffer || 4 * 1024 * 1024,
+      timeout: options.timeout ?? GIT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
     if (options.fallback !== undefined) return options.fallback;
     throw coded("git_failed", error?.stderr?.trim() || error?.message || "Git operation failed.");
   }
+}
+
+function gitAsync(cwd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: options.maxBuffer || 4 * 1024 * 1024,
+      timeout: options.timeout ?? GIT_TIMEOUT_MS,
+    }, (error, stdout, stderr) => {
+      if (!error) { resolve(stdout); return; }
+      if (options.fallback !== undefined) { resolve(options.fallback); return; }
+      reject(coded("git_failed", stderr?.trim() || error?.message || "Git operation failed."));
+    });
+    child.stdin?.end();
+  });
+}
+
+async function resolveFileAsync(workspace, rawPath) {
+  const relative = relativePath(rawPath);
+  let root;
+  let absolute;
+  try {
+    root = await fs.promises.realpath(workspace);
+    absolute = path.resolve(root, ...relative.split("/"));
+  } catch {
+    throw coded("file_not_found");
+  }
+  if (!inside(root, absolute)) throw coded("invalid_file_path");
+
+  let stat;
+  try { stat = await fs.promises.lstat(absolute); } catch { throw coded("file_not_found"); }
+  if (stat.isSymbolicLink()) throw coded("invalid_file_path", "Symbolic links are not previewed.");
+  if (stat.isDirectory()) throw coded("file_is_directory");
+  if (!stat.isFile()) throw coded("file_unsupported", "Only regular files are previewed.");
+
+  let real;
+  try { real = await fs.promises.realpath(absolute); } catch { throw coded("file_not_found"); }
+  if (!inside(root, real)) throw coded("invalid_file_path");
+  return { absolute: real, relative };
+}
+
+async function diffBaseAsync(workspace, repoPath, target) {
+  const primary = await defaultBranchAsync(repoPath);
+  const mergeBase = async () => {
+    for (const ref of [`origin/${primary}`, primary]) {
+      const base = (await gitAsync(workspace, ["merge-base", "HEAD", ref], { fallback: "" })).trim();
+      if (base) return base;
+    }
+    return null;
+  };
+  if (target === "primary") {
+    const base = await mergeBase();
+    return base ? { base, label: `vs ${primary}` } : null;
+  }
+  const upstream = (await gitAsync(workspace, ["rev-parse", "--verify", "-q", "@{upstream}"], { fallback: "" })).trim();
+  if (upstream) return { base: upstream, label: "vs origin" };
+  const base = await mergeBase();
+  return base ? { base, label: `vs ${primary} (no upstream)` } : null;
+}
+
+function parseWorkingTreeStatuses(output) {
+  const statuses = new Map();
+  for (const record of output.split("\0")) {
+    if (record.length < 4) continue;
+    const code = record.slice(0, 2);
+    const relative = record.slice(3);
+    if (!visiblePath(relative)) continue;
+    const status = code.includes("D") ? "removed" : code.includes("A") || code.includes("?") ? "new" : "modified";
+    statuses.set(relative, status);
+  }
+  return statuses;
+}
+
+async function workingTreeStatusesAsync(workspace) {
+  const output = await gitAsync(workspace, ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--"], { fallback: "" });
+  return parseWorkingTreeStatuses(output);
+}
+
+async function diffStatusesAsync({ workspace, base }) {
+  if (!base) return workingTreeStatusesAsync(workspace);
+  const [diff, working] = await Promise.all([
+    gitAsync(workspace, ["diff", "--no-ext-diff", "--no-color", "--name-status", "--no-renames", "-z", base, "--"], { fallback: "" }),
+    workingTreeStatusesAsync(workspace),
+  ]);
+  const statuses = new Map();
+  const fields = diff.split("\0");
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const code = fields[i];
+    const relative = fields[i + 1];
+    if (code && visiblePath(relative)) statuses.set(relative, statusKind(code[0]));
+  }
+  for (const [relative, status] of working) {
+    if (status === "new" && !statuses.has(relative)) statuses.set(relative, status);
+  }
+  return statuses;
 }
 
 // Commit the working tree is diffed against; null when there is no history to compare.
@@ -192,6 +291,16 @@ export function readFileTree({ workspace, repoPath, target = DEFAULT_DIFF_TARGET
   return { tree: statusTree(statuses, fileTree(workspace)), target, targets: DIFF_TARGETS };
 }
 
+export async function readFileTreeAsync({ workspace, repoPath, target = DEFAULT_DIFF_TARGET }) {
+  checkTarget(target);
+  const [baseInfo, tree] = await Promise.all([
+    diffBaseAsync(workspace, repoPath, target),
+    fileTreeAsync(workspace),
+  ]);
+  const statuses = await diffStatusesAsync({ workspace, base: baseInfo?.base });
+  return { tree: statusTree(statuses, tree), target, targets: DIFF_TARGETS };
+}
+
 function contentLines(content) {
   if (!content) return [];
   const lines = content.split(/\r?\n/);
@@ -294,6 +403,53 @@ function diffForFile({ workspace, relative, content, binary, target, base, langu
     highlightDiff(diff.lines, highlightedLines(highlight(previous, language)), highlightedLines(highlighted));
   } else highlightDiff(diff.lines, null, null);
   return { ...diff, label };
+}
+
+async function diffForFileAsync({ workspace, relative, content, binary, target, base, language = null, highlighted = null }) {
+  const label = base?.label || "working tree";
+  const status = await gitAsync(workspace, ["status", "--porcelain=v1", "--", relative], { fallback: "" });
+  if (status.split("\n").some(line => line.startsWith("?? "))) {
+    const diff = untrackedDiff(content, target, binary);
+    const newLines = highlightedLines(highlighted);
+    if (newLines) diff.lines.forEach((line, index) => { if (index > 0 && plainText(newLines[index - 1] ?? "") === line.text) line.html = newLines[index - 1]; });
+    return { ...diff, label };
+  }
+  if (!base) return null;
+  const patch = await gitAsync(workspace, ["diff", "--no-ext-diff", "--no-color", "--unified=3", base.base, "--", relative]);
+  const diff = parsePatch(patch, target);
+  if (language && diff.lines.length) {
+    const previous = await gitAsync(workspace, ["show", `${base.base}:${relative}`], { fallback: null, maxBuffer: MAX_FILE_BYTES * 2 });
+    highlightDiff(diff.lines, highlightedLines(highlight(previous, language)), highlightedLines(highlighted));
+  } else highlightDiff(diff.lines, null, null);
+  return { ...diff, label };
+}
+
+export async function readFileViewAsync({ workspace, repoPath, path: rawPath, target = DEFAULT_DIFF_TARGET }) {
+  checkTarget(target);
+  const [file, base] = await Promise.all([
+    resolveFileAsync(workspace, rawPath),
+    diffBaseAsync(workspace, repoPath, target),
+  ]);
+  let bytes;
+  try { bytes = await fs.promises.readFile(file.absolute); } catch { throw coded("file_not_found"); }
+  if (bytes.length > MAX_FILE_BYTES) throw coded("file_too_large", "Files larger than 1 MiB are not previewed.");
+  const size = bytes.length;
+  const binary = bytes.includes(0);
+  if (binary) {
+    return {
+      path: file.relative, size, binary: true, content: null, highlighted: null,
+      language: null, target, targets: DIFF_TARGETS,
+      diff: await diffForFileAsync({ workspace, relative: file.relative, content: null, binary, target, base }),
+    };
+  }
+
+  const content = bytes.toString("utf8");
+  const language = languageFor(file.relative);
+  const highlighted = highlight(content, language);
+  return {
+    path: file.relative, size, binary: false, content, highlighted, language, target, targets: DIFF_TARGETS,
+    diff: await diffForFileAsync({ workspace, relative: file.relative, content, binary: false, target, base, language, highlighted }),
+  };
 }
 
 export function readFileView({ workspace, repoPath, path: rawPath, target = DEFAULT_DIFF_TARGET }) {

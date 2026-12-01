@@ -1,19 +1,19 @@
 export function register(api, deps) {
-  const { path, loadConfig, DEFAULT_DIFF_TARGET, readFileTree, readFileView, err, requestedContext } = deps;
+  const { loadConfig, DEFAULT_DIFF_TARGET, readFileTreeAsync, readFileViewAsync, err, requestedContextAsync } = deps;
 
 
-  api.get("/projects/:id/files", c => {
+  api.get("/projects/:id/files", async c => {
     const p = loadConfig().projects.find(x => x.id === c.req.param("id"));
     if (!p) return err(c, 404, "no_such_project");
-    const context = requestedContext(p, c);
+    const context = await requestedContextAsync(p, c);
     if (!context) return err(c, 404, c.req.query("contextId") ? "no_such_context" : "no_such_branch");
     try {
       return c.json({
-        ...readFileTree({
+        ...(await readFileTreeAsync({
           workspace: context.path,
           repoPath: p.repoPath,
           target: c.req.query("target") || DEFAULT_DIFF_TARGET,
-        }),
+        })),
         contextId: context.id,
         branch: context.branch,
       });
@@ -23,19 +23,19 @@ export function register(api, deps) {
     }
   });
 
-  api.get("/projects/:id/file", c => {
+  api.get("/projects/:id/file", async c => {
     const p = loadConfig().projects.find(x => x.id === c.req.param("id"));
     if (!p) return err(c, 404, "no_such_project");
-    const context = requestedContext(p, c);
+    const context = await requestedContextAsync(p, c);
     if (!context) return err(c, 404, c.req.query("contextId") ? "no_such_context" : "no_such_branch");
     try {
       return c.json({
-        ...readFileView({
+        ...(await readFileViewAsync({
           workspace: context.path,
           repoPath: p.repoPath,
           path: c.req.query("path"),
           target: c.req.query("target") || DEFAULT_DIFF_TARGET,
-        }),
+        })),
         contextId: context.id,
         branch: context.branch,
       });
