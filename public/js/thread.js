@@ -1,4 +1,4 @@
-import { api, openTranscript, refreshState } from "./api.js";
+import { api, openTranscript, refreshState, transcriptLoading } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
 import { setHTML, store } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
@@ -375,7 +375,10 @@ class PiThread extends HTMLElement {
     // Before the first prompt, extension activity (observational memory, advisor, …) and notices
     // sit under the greeting instead of replacing it.
     if (!busy && visibleRecords.every(record => record.role === "activity")) {
-      setHTML(this, EMPTY_STATE + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
+      const loading = !visibleRecords.length && transcriptLoading(activeKey)
+        ? (startSpinners(), `<div class="thread-loading" role="status" aria-live="polite" aria-busy="true"><span class="busy-dots" data-busy-dots aria-hidden="true">${dotGrid(spinnerFrame)}</span><span>Loading conversation…</span></div>`)
+        : "";
+      setHTML(this, `<div class="empty-pi"><div class="tile">π</div><h1 class="empty-greeting">What shall we <em>build</em>?</h1>${loading}</div>` + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
       return;
     }
     const turns = turnsOf(visibleRecords);
@@ -816,6 +819,8 @@ class PiModelPicker extends HTMLElement {
     if (option && !option.disabled) void this.choose(option.dataset.model);
   }
   async choose(id) {
+    const seq = (this.chooseSeq = (this.chooseSeq || 0) + 1);
+    const activeId = store.activeKey();
     const previous = this.current();
     const previousModelState = {
       model: previous,
@@ -829,18 +834,20 @@ class PiModelPicker extends HTMLElement {
     try {
       if (this.mode === "default") {
         const result = await api.settings(id);
+        if (seq !== this.chooseSeq) return;
         store.set({
           defaultModel: result.defaultModel ?? null,
           effectiveDefaultModel: result.effectiveDefaultModel ?? null,
           defaultModelStatus: result.defaultModelStatus || "automatic",
           modelError: result.modelError || null,
         });
-      } else if (store.activeKey()) {
-        await api.setModel(store.activeKey(), id);
+      } else if (activeId) {
+        await api.setModel(activeId, id);
       }
     } catch (err) {
+      if (seq !== this.chooseSeq) return;
       if (this.mode === "default") store.set({ defaultModel: previous });
-      else store.set(previousModelState);
+      else if (store.activeKey() === activeId) store.set(previousModelState);
       store.setError(err.error === "model_unavailable"
         ? "That model is unavailable."
         : `Model change failed: ${err.message || err}`);
@@ -939,6 +946,12 @@ class PiContextMeter extends HTMLElement {
   connectedCallback() {
     this.open = false;
     this.info = null;
+    this.loading = false;
+    this.sessionId = null;
+    this.wasStreaming = false;
+    this.seenAssistantId = null;
+    this.turnEpoch = 0;
+    this.cache = new Map();
     this.unsub = store.subscribe(w => {
       if (w === "state" || w === "transcript") this.sync();
     });
@@ -953,21 +966,55 @@ class PiContextMeter extends HTMLElement {
   disconnectedCallback() { this.unsub?.(); }
   async sync() {
     const id = store.activeKey();
+    if (!id) {
+      this.sessionId = null;
+      this.contextKey = null;
+      this.wasStreaming = false;
+      this.seenAssistantId = null;
+      this.turnEpoch = 0;
+      this.info = null;
+      this.loading = false;
+      this.render();
+      return;
+    }
+    if (id !== this.sessionId) {
+      this.sessionId = id;
+      this.contextKey = null;
+      this.wasStreaming = false;
+      this.seenAssistantId = null;
+      this.turnEpoch = 0;
+      this.open = false;
+      this.info = this.cache.get(id) || null;
+      this.loading = !this.info;
+      this.render();
+    }
     const transcript = store.transcript(id);
     const lastAssistant = [...transcript.records].reverse().find(record => record.role === "assistant");
     const remoteUsed = store.remoteSession()?.context?.used ?? "";
-    const key = `${id || ""}:${store.state.model || ""}:${transcript.streaming}:${lastAssistant?.id || ""}:${lastAssistant?.text?.length || 0}:${remoteUsed}`;
-    if (!id || key === this.contextKey) return;
+    if (this.wasStreaming && !transcript.streaming) this.turnEpoch++;
+    this.wasStreaming = !!transcript.streaming;
+    if (!transcript.streaming && lastAssistant?.id) {
+      if (this.seenAssistantId && lastAssistant.id !== this.seenAssistantId) this.turnEpoch++;
+      this.seenAssistantId = lastAssistant.id;
+    }
+    // Avoid fetching on every streaming text delta; fetch immediately on switch (in parallel with transcript),
+    // on model change, when a turn completes, or when remote usage changes.
+    if (transcript.streaming && this.contextKey?.startsWith(`${id}:`) && !remoteUsed) return;
+    const key = `${id}:${store.state.model || ""}:${remoteUsed}:${this.turnEpoch}`;
+    if (key === this.contextKey) return;
     this.contextKey = key;
+    if (!this.info) { this.loading = true; this.render(); }
     try {
       const info = await api.context(id);
+      this.cache.set(id, info);
       if (id !== store.activeKey()) return;
       this.info = info;
+      this.loading = false;
       this.render();
     } catch (err) {
       // A detached copy the server could not attach as it loaded: say so now, not only when a message fails.
       if (err?.error === "sync_detached" && id === store.activeKey()) store.setError(err.message);
-      if (id === store.activeKey()) { this.info = null; this.render(); }
+      if (id === store.activeKey()) { this.info = null; this.loading = false; this.render(); }
     }
   }
   render() {
@@ -975,7 +1022,7 @@ class PiContextMeter extends HTMLElement {
     if (!store.activeKey()) { this.innerHTML = ""; return; }
     const percent = Number.isFinite(info?.percent) ? info.percent : null;
     const tone = percent == null ? "unknown" : percent >= 85 ? "danger" : percent >= 70 ? "warn" : "ok";
-    const label = percent == null ? "Context unavailable" : `Context ${tokenLabel(info.used)} / ${tokenLabel(info.window)} · ${percent}%`;
+    const label = percent == null ? (this.loading ? "Context…" : "Context unavailable") : `Context ${tokenLabel(info.used)} / ${tokenLabel(info.window)} · ${percent}%`;
     const details = info && percent != null ? `<div class="context-popover" role="status">
       <strong>Context window</strong>
       <span>${tokenLabel(info.used)} used · ${tokenLabel(info.remaining)} remaining</span>
@@ -983,7 +1030,7 @@ class PiContextMeter extends HTMLElement {
       ${info.model ? `<span>${esc(info.model)}</span>` : ""}
     </div>` : "";
     this.innerHTML = `<div class="context-meter ${tone}">
-      <button data-context-toggle aria-expanded="${this.open}" title="Context window usage">
+      <button data-context-toggle aria-expanded="${this.open}" ${this.loading && percent == null ? `aria-busy="true"` : ""} title="Context window usage">
         <span>${label}</span>${percent != null ? `<i><b style="width:${percent}%"></b></i>` : ""}
       </button>
       ${this.open ? details : ""}
@@ -1028,13 +1075,14 @@ class PiThinkingPicker extends HTMLElement {
     }
     this.sessionId = id;
     this.open = false;
+    const seq = (this.syncSeq = (this.syncSeq || 0) + 1);
     // Keep the effort control present even when a provider does not advertise
     // reasoning metadata. Pi will clamp unsupported choices server-side.
     this.info = { level: remoteLevel || "medium", levels: THINKING_LEVELS, supported: true };
     this.render();
     try {
       const info = await api.thinking(id);
-      if (id !== store.activeKey() || !Array.isArray(info.levels)) return;
+      if (seq !== this.syncSeq || id !== store.activeKey() || !Array.isArray(info.levels)) return;
       this.info = info.levels.length > 1
         ? info
         : { ...this.info, level: info.level || this.info.level };
@@ -1044,11 +1092,23 @@ class PiThinkingPicker extends HTMLElement {
   async choose(level) {
     const id = store.activeKey();
     if (!id) return;
+    const seq = (this.chooseSeq = (this.chooseSeq || 0) + 1);
+    const previous = this.info;
+    this.info = { ...(previous || { levels: THINKING_LEVELS, supported: true }), level };
+    this.open = false;
+    this.render();
     try {
-      this.info = await api.setThinking(id, level);
-      this.open = false;
+      const result = await api.setThinking(id, level);
+      if (seq !== this.chooseSeq || id !== store.activeKey()) return;
+      this.info = result;
       this.render();
-    } catch (err) { store.setError(`Thinking effort change failed: ${err.message || err}`); }
+    } catch (err) {
+      if (seq === this.chooseSeq && id === store.activeKey()) {
+        this.info = previous;
+        this.render();
+      }
+      store.setError(`Thinking effort change failed: ${err.message || err}`);
+    }
   }
   render() {
     const info = this.info;
@@ -1092,6 +1152,7 @@ class PiComposer extends HTMLElement {
     this.ta = this.querySelector("textarea");
     this.attachments = [];
     this.sendingIds = new Set();
+    this.stoppingIds = new Set();
     this.attachmentsEl = this.querySelector(".composer-attachments");
     this.imageInput = this.querySelector(".image-input");
     this.stopBtn = this.querySelector(".stop-btn");
@@ -1173,7 +1234,18 @@ class PiComposer extends HTMLElement {
       if (this.sendHeld) { this.sendHeld = false; return; }
       void this.send();
     });
-    this.stopBtn.addEventListener("click", () => api.stop(store.activeKey()).catch(err => store.setError(`Stop failed: ${err.message || err}`)));
+    this.stopBtn.addEventListener("click", () => {
+      const id = store.activeKey();
+      if (!id || this.stoppingIds.has(id)) return;
+      this.stoppingIds.add(id);
+      this.sync();
+      api.stop(id)
+        .catch(err => {
+          this.stoppingIds.delete(id);
+          store.setError(`Stop failed: ${err.message || err}`);
+          this.sync();
+        });
+    });
     this.unsub = store.subscribe(w => { if (w === "state" || w === "transcript") this.sync(); });
     this.commands = [];
     this.allCommands = [];
@@ -1281,7 +1353,12 @@ class PiComposer extends HTMLElement {
       }
       if (request !== this.commandRequest || id !== store.activeKey() || this.commandQuery() === null) return;
       this.commands = this.allCommands.filter(command => !query || command.name.toLowerCase().includes(query));
-      this.commandIndex = 0;
+      if (query !== this.lastCommandQuery) {
+        this.commandIndex = 0;
+        this.lastCommandQuery = query;
+      } else if (this.commandIndex >= this.commands.length) {
+        this.commandIndex = Math.max(0, this.commands.length - 1);
+      }
       this.commandOpen = this.commands.length > 0;
       this.renderCommands();
     } catch {
@@ -1554,11 +1631,20 @@ class PiComposer extends HTMLElement {
           : t.streaming ? "Enter a steering message, alt+enter a follow-up…"
           : store.inProject() && p ? `Ask about ${p.name}…` : "Send a message…");
     const watching = !!t.watch;
-    this.stopBtn.classList.toggle("hidden", !runningHere(t) || remoteOffline);
+    const activeRunning = runningHere(t);
+    if (!activeRunning && activeId) this.stoppingIds.delete(activeId);
+    const stopping = !!activeId && this.stoppingIds.has(activeId);
+    this.stopBtn.classList.toggle("hidden", !activeRunning || remoteOffline);
+    this.stopBtn.disabled = stopping;
+    this.stopBtn.setAttribute("aria-busy", String(stopping));
+    this.stopBtn.innerHTML = stopping ? '<span class="sq" aria-hidden="true"></span>Stopping…' : '<span class="sq" aria-hidden="true"></span>Stop';
     const draftState = store.draftData(activeId);
-    this.ta.disabled = !!draftState?.sending || remoteOffline;
+    // Keep the editor enabled while a send POST is in flight so focus is preserved and follow-up typing is never blocked;
+    // sendingIds prevents duplicate submissions.
+    this.ta.disabled = remoteOffline;
     this.imageInput.disabled = !!draftState?.sending || remoteOffline;
     this.sendBtn.disabled = compacting || watching || !!draftState?.sending || !!draftState?.pendingAttachments || remoteOffline;
+    this.sendBtn.setAttribute("aria-busy", String(!!draftState?.sending));
     // While Pi waits for a typed answer, the message box answers it.
     const answering = !!this.asking(activeId);
     this.sendBtn.classList.toggle("answer", answering);

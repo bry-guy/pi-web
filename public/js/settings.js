@@ -126,6 +126,14 @@ class PiSettings extends HTMLElement {
     this.drafts = new Map();
     this.detailsOpen = new Map();
     this.workerResults = null;
+    this.busyActions = new Set();
+  }
+  isBusy(key) { return !!this.busyActions?.has(key); }
+  setBusy(key, active) {
+    this.busyActions ||= new Set();
+    if (active) this.busyActions.add(key);
+    else this.busyActions.delete(key);
+    this.render();
   }
   settingKey(control) {
     if (control?.matches?.(".repos-root-input")) return "reposRoot";
@@ -214,11 +222,13 @@ class PiSettings extends HTMLElement {
     if (e.target.closest("[data-auth-submit]")) return this.submitAuth();
   }
   async saveReposRoot() {
+    if (this.isBusy("save-repos-root")) return;
     const input = this.querySelector(".repos-root-input");
     if (!input) return;
     const snapshot = this.snapshotDrafts(["reposRoot"]);
     const value = input.value.trim() || null;
     const previous = store.state.reposRoot;
+    this.setBusy("save-repos-root", true);
     try {
       const result = await api.settings(undefined, value);
       store.set({ reposRoot: result.reposRoot || null, reposRootSource: result.reposRootSource || "default", repos: [] });
@@ -227,6 +237,8 @@ class PiSettings extends HTMLElement {
     } catch (err) {
       store.set({ reposRoot: previous });
       this.setFeedback(`Repository path failed: ${err.error || err.message || err}`, "error");
+    } finally {
+      this.setBusy("save-repos-root", false);
     }
   }
   async saveDefaultThinking(level) {
@@ -243,6 +255,7 @@ class PiSettings extends HTMLElement {
     }
   }
   async saveSyncSettings() {
+    if (this.isBusy("save-sync-settings")) return;
     const syncSettings = store.state.settings?.sync || {};
     const patch = { sync: {} };
     if (syncSettings.serverUrl?.editable !== false) patch.sync.serverUrl = this.querySelector("[data-setting='syncServerUrl']")?.value.trim() || null;
@@ -250,6 +263,7 @@ class PiSettings extends HTMLElement {
     if (syncSettings.allConversations?.editable !== false) { const v = choice("syncAllConversations"); patch.sync.allConversations = v; }
     patch.sync.code = choice("syncCode");
     const snapshot = this.snapshotDrafts(Object.keys(patch.sync).map(key => ({ serverUrl: "syncServerUrl", allConversations: "syncAllConversations", code: "syncCode" })[key]));
+    this.setBusy("save-sync-settings", true);
     try {
       await api.settingsPatch(patch);
       await refreshState();
@@ -260,14 +274,18 @@ class PiSettings extends HTMLElement {
         ? "One or more synchronization settings are deployment-controlled."
         : `Synchronization settings failed: ${err.error || err.message || err}`;
       this.setFeedback(message, "error");
+    } finally {
+      this.setBusy("save-sync-settings", false);
     }
   }
   async saveRepositorySettings() {
+    if (this.isBusy("save-repository-settings")) return;
     const patch = {};
     if (store.state.settings?.defaultRepositorySource?.editable !== false) patch.defaultRepositorySource = this.querySelector("[data-setting='defaultRepositorySource']")?.value;
     if (store.state.settings?.githubOwner?.editable !== false) patch.githubOwner = this.querySelector("[data-setting='githubOwner']")?.value.trim() || null;
     if (!Object.keys(patch).length) return;
     const snapshot = this.snapshotDrafts(Object.keys(patch));
+    this.setBusy("save-repository-settings", true);
     try {
       await api.settingsPatch(patch);
       await refreshState();
@@ -278,9 +296,12 @@ class PiSettings extends HTMLElement {
         ? "Enter a valid GitHub user or organization name."
         : `Repository settings failed: ${err.error || err.message || err}`;
       this.setFeedback(message, "error");
+    } finally {
+      this.setBusy("save-repository-settings", false);
     }
   }
   async savePiConfiguration() {
+    if (this.isBusy("save-pi-configuration")) return;
     const lines = selector => (this.querySelector(selector)?.value || "")
       .split("\n").map(value => value.trim()).filter(Boolean);
     const current = store.state.piConfiguration?.config || {};
@@ -295,6 +316,8 @@ class PiSettings extends HTMLElement {
     await this.applyPiConfiguration(pi, "applied", snapshot);
   }
   async applyPiConfiguration(pi, verb, snapshot) {
+    if (this.isBusy("save-pi-configuration")) return;
+    this.setBusy("save-pi-configuration", true);
     const operation = beginOperation("pi-profile", "Apply Pi resources", "", "Request started.");
     try {
       const result = await api.settingsPatch({ pi, operationId: operation.id, activeSessionId: store.activeKey() });
@@ -316,19 +339,27 @@ class PiSettings extends HTMLElement {
         ? "Stop active sessions before changing Pi extensions."
         : `Pi configuration failed: ${err.error || err.message || err}`;
       this.setFeedback(message, "error");
+    } finally {
+      this.setBusy("save-pi-configuration", false);
     }
   }
   async reloadAllWorkers() {
+    if (this.isBusy("reload-all-workers")) return;
+    this.setBusy("reload-all-workers", true);
     try {
       this.workerResults = (await api.reloadWorkspaces()).results;
     } catch (err) {
       this.workerResults = null;
       this.setFeedback(`Reload failed: ${workerErrorMessage(err)}`, "error");
+    } finally {
+      this.setBusy("reload-all-workers", false);
     }
     await refreshWorkers();
   }
   async startAuth(providerId, type) {
-    if (this.flow) return;
+    const busyKey = `auth:${providerId}:${type}`;
+    if (this.flow || this.isBusy(busyKey)) return;
+    this.setBusy(busyKey, true);
     try {
       const result = await api.authStart(providerId, type);
       this.flow = result.flow;
@@ -336,6 +367,8 @@ class PiSettings extends HTMLElement {
       void this.pollAuth(this.flow.id);
     } catch (err) {
       store.setError(`Provider login failed: ${err.error || err.message || err}`);
+    } finally {
+      this.setBusy(busyKey, false);
     }
   }
   async pollAuth(id) {
@@ -425,8 +458,9 @@ class PiSettings extends HTMLElement {
       : method?.label && method.label !== title ? method.label : "Not connected";
     const actions = [];
     if (method && !fromEnvironment && (!active || provider.error)) {
-      const text = active ? "Reconnect" : subscription ? "Sign in" : "Add key";
-      actions.push(`<button class="settings-action" data-auth-login="${esc(provider.id)}" data-auth-type="${esc(method.id)}" title="${text}">${text}</button>`);
+      const starting = this.isBusy(`auth:${provider.id}:${method.id}`);
+      const text = starting ? "Starting…" : active ? "Reconnect" : subscription ? "Sign in" : "Add key";
+      actions.push(`<button class="settings-action" data-auth-login="${esc(provider.id)}" data-auth-type="${esc(method.id)}" title="${text}" ${starting ? `disabled aria-busy="true"` : ""}>${text}</button>`);
     }
     if (active && provider.canLogout) actions.push(`<button class="settings-action quiet" data-auth-logout="${esc(provider.id)}">${subscription ? "Sign out" : "Remove key"}</button>`);
     return `<div class="settings-row provider-row">
@@ -539,7 +573,7 @@ class PiSettings extends HTMLElement {
             <div class="sr-main"><div class="sr-title">Local extension paths (advanced)</div><div class="sr-sub">Optional server-local extension files or directories, one path per line. These are not package names; relative paths resolve from <span class="settings-mono">PI_WEB_HOME</span>.</div></div>
             <textarea class="settings-inline-input pi-resource-list" data-setting="piExtensions" rows="4" placeholder="/data/extensions/my-extension.ts">${esc((piConfig.extensions || []).join("\n"))}</textarea>
           </div></details>
-          <div class="settings-row settings-actions-row"><span class="sr-sub">Fetches the profile, installs missing packages and reloads idle sessions; refused while a session is running. Remote extensions run with the server user's full permissions.</span><div class="settings-actions"><button class="settings-save" data-act="save-pi-configuration">Save &amp; reload</button>${piOperation}</div></div>
+          <div class="settings-row settings-actions-row"><span class="sr-sub">Fetches the profile, installs missing packages and reloads idle sessions; refused while a session is running. Remote extensions run with the server user's full permissions.</span><div class="settings-actions"><button class="settings-save" data-act="save-pi-configuration" ${this.isBusy("save-pi-configuration") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-pi-configuration") ? "Saving &amp; reloading…" : "Save &amp; reload"}</button>${piOperation}</div></div>
         </div>
       </section>
       <section class="settings-section">
@@ -574,7 +608,7 @@ class PiSettings extends HTMLElement {
     return `<section class="settings-section">
         <div class="settings-card settings-card-spaced"><div class="settings-row">
           <div class="sr-main"><div class="sr-title">Reload</div><div class="sr-sub">Re-reads the dotfiles profile and extensions in each awake worker. Sleeping workers are not woken.</div></div>
-          <button class="settings-save" data-act="reload-all-workers" ${awake ? "" : "disabled"}>Reload all awake workers</button>
+          <button class="settings-save" data-act="reload-all-workers" ${awake && !this.isBusy("reload-all-workers") ? "" : "disabled"} ${this.isBusy("reload-all-workers") ? `aria-busy="true"` : ""}>${this.isBusy("reload-all-workers") ? "Reloading…" : "Reload all awake workers"}</button>
         </div>${results}</div>
         ${store.state.workersError ? `<div class="provider-error">${esc(store.state.workersError)}</div>` : ""}
         ${list}
@@ -605,7 +639,7 @@ class PiSettings extends HTMLElement {
             <select class="settings-inline-input" data-setting="syncCode">${option("", "Follow dotfiles", syncCode)}${option("ask", "Ask per repository", syncCode)}${option("auto", "Always", syncCode)}${option("off", "Never", syncCode)}</select>
           </div>
           <div class="settings-row"><div class="sr-main"><div class="sr-title">${esc(syncLabel)}</div><div class="sr-sub">${syncState.configured ? esc(syncState.serverUrl || syncServerUrl) : "No sync server configured; conversations stay on this host."}</div></div><span class="status-dot ${syncState.configured ? "" : "off"}"></span></div>
-          ${`<div class="settings-row settings-actions-row"><span></span><button class="settings-save" data-act="save-sync-settings">Save</button></div>`}
+          ${`<div class="settings-row settings-actions-row"><span></span><button class="settings-save" data-act="save-sync-settings" ${this.isBusy("save-sync-settings") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-sync-settings") ? "Saving…" : "Save"}</button></div>`}
         </div>
       </section>`;
   }
@@ -632,7 +666,7 @@ class PiSettings extends HTMLElement {
             <input class="settings-inline-input" data-setting="githubOwner" value="${esc(owner)}" placeholder="bry-guy" ${ownerEditable ? "" : "disabled"}>
           </div>
           <div class="settings-row"><div class="sr-main"><div class="sr-title">GitHub account</div><div class="sr-sub">${esc(githubSummary)}. Use the project picker to sign in or choose a repository.</div><div class="provider-actions"><button class="settings-action" data-act="open-github-picker">${githubStatus?.authenticated ? "Manage repositories" : "Sign in with GitHub"}</button>${githubStatus?.authenticated && githubStatus.credentialSource === "stored" ? `<button class="settings-action quiet" data-github-logout>Sign out</button>` : ""}</div></div></div>
-          <div class="settings-row settings-actions-row"><span class="settings-mono">${sourceEditable && ownerEditable ? "Stored in config.json" : "One or more values are environment-controlled"}</span><div class="settings-actions"><button class="settings-save" data-act="save-repository-settings" ${sourceEditable || ownerEditable ? "" : "disabled"}>Save</button></div></div>
+          <div class="settings-row settings-actions-row"><span class="settings-mono">${sourceEditable && ownerEditable ? "Stored in config.json" : "One or more values are environment-controlled"}</span><div class="settings-actions"><button class="settings-save" data-act="save-repository-settings" ${(sourceEditable || ownerEditable) && !this.isBusy("save-repository-settings") ? "" : "disabled"} ${this.isBusy("save-repository-settings") ? `aria-busy="true"` : ""}>${this.isBusy("save-repository-settings") ? "Saving…" : "Save"}</button></div></div>
         </div>
       </section>`;
   }
@@ -656,13 +690,17 @@ class PiSettings extends HTMLElement {
           <div class="sr-main"><div class="sr-title">Local repositories</div><div class="sr-sub">Folder scanned by the project picker. Empty uses <span class="settings-mono">~/src</span>${store.state.reposRootSource === "environment" ? ". <span class=\"settings-mono\">PI_WEB_REPOS_ROOT</span> currently overrides this value" : ""}.</div></div>
           <div class="settings-path-control">
             <input class="repos-root-input" aria-label="Local repositories path" value="${esc(store.state.reposRoot || "")}" placeholder="~/src">
-            <button class="settings-save" data-act="save-repos-root">Save</button>
+            <button class="settings-save" data-act="save-repos-root" ${this.isBusy("save-repos-root") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-repos-root") ? "Saving…" : "Save"}</button>
           </div>
         </div>`}
       </div>
       </section>`;
   }
   render() {
+    if (store.state.view !== "settings" && !store.state.settingsCategory) {
+      this.syncWorkers();
+      return;
+    }
     const category = store.state.settingsCategory || DEFAULT_CATEGORY;
     const [parent, subLabel] = SUBPAGES[category] || [];
     const label = subLabel || CATEGORIES.find(([id]) => id === category)[1];

@@ -1,4 +1,4 @@
-import { api, openTranscript, refreshState, transcriptLoading } from "./api.js";
+import { api, openTranscript, primeTranscriptLoading, refreshState, transcriptLoading } from "./api.js";
 import { activeOperations, beginOperation, completeOperation, operationForScope, operationHint } from "./operations.js";
 import { setHTML, store, toast } from "./store.js";
 import { launchSetup } from "./panel-utils.js";
@@ -143,24 +143,34 @@ export async function newPiProject() {
   }
 }
 
+const openingPrimes = new Set();
 // A prime's conversation; the first open creates it (and wakes or creates its worker).
 async function openPrime(agent) {
   const prime = (store.state.primes || []).find(p => p.agent === agent);
-  if (!prime) return;
+  if (!prime || openingPrimes.has(agent)) return;
   if (prime.conversation && selectSessionById(prime.conversation, { showOperation: true })) return;
+  openingPrimes.add(agent);
+  store.notify("state");
   try {
     const { id } = await api.primeConversation(agent);
     await refreshState();
     if (!selectSessionById(id)) selectSession(`pp-${prime.project}`, id);
   } catch (err) {
     store.setError(`Could not open ${agent}: ${err.error || err.message || err}`);
+  } finally {
+    openingPrimes.delete(agent);
+    store.notify("state");
   }
 }
 
+const openingRuns = new Set();
 // A closed run is in no list state sends: open it on the server first, then select it. One the server could not
 // open (a detached copy it could not attach) is not selected: its copy here may be stale.
 async function openRun(id) {
+  if (!id || openingRuns.has(id)) return;
   if (selectSessionById(id, { showOperation: true })) return;
+  openingRuns.add(id);
+  store.notify("state");
   try {
     const result = await api.restore(id);
     if (result.syncError) { store.setError(result.syncError); return; }
@@ -168,6 +178,9 @@ async function openRun(id) {
     selectSessionById(id, { showOperation: true });
   } catch (err) {
     store.setError(`Could not open the run: ${err.detail || err.error || err.message || err}`);
+  } finally {
+    openingRuns.delete(id);
+    store.notify("state");
   }
 }
 
@@ -187,12 +200,14 @@ function wakeEarly(project) {
   if (project?.workspace && project.workspaceState === "sleeping") void api.wakeWorkspace(project.workspace);
 }
 
-export function selectSession(projectId, sessionId, { showOperation = false, history: urlMode } = {}) {
+export function selectSession(projectId, sessionId, { showOperation = false, history: urlMode, skipTranscript = false } = {}) {
   const project = store.state.projects.find(p => p.id === projectId);
   const node = findNode(project?.sessions, sessionId);
   wakeEarly(project);
   // Before the view changes, so a closing settings view goes back over its own entry, not this one.
   showInUrl(sessionId, urlMode);
+  const needsOperation = showOperation && !skipTranscript && !transcriptLoading(sessionId);
+  if (!skipTranscript) primeTranscriptLoading(sessionId);
   store.set({
     view: "chat", projectId, sessionId, chatId: null, remoteSessionId: null, remoteSessionMeta: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: store.state.filesOpen, files: [], fileError: null, filePath: null, fileView: null,
@@ -204,7 +219,8 @@ export function selectSession(projectId, sessionId, { showOperation = false, his
   });
   saveActiveSession({ kind: "session", projectId, id: sessionId });
   store.markRead(sessionId);
-  const operation = showOperation && !transcriptLoading(sessionId)
+  if (skipTranscript) return;
+  const operation = needsOperation
     ? beginOperation("open-session", "Open session", "", "Request started.", sessionId, {
       projectId, contextId: node?.contextId, workspacePath: node?.workspacePath, action: "open-session",
     })
@@ -232,9 +248,10 @@ export function selectSessionById(sessionId, options = {}) {
   return false;
 }
 
-export function selectRemoteSession(remoteId, { history: urlMode } = {}) {
+export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript = false } = {}) {
   const remote = (store.state.remoteSessions || []).find(item => item.id === remoteId);
   showInUrl(remoteId, urlMode);
+  if (!skipTranscript) primeTranscriptLoading(remoteId);
   store.set({
     view: "chat", remoteSessionId: remoteId, remoteSessionMeta: remote || store.state.remoteSessionMeta || null,
     chatId: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
@@ -247,12 +264,13 @@ export function selectRemoteSession(remoteId, { history: urlMode } = {}) {
   });
   saveActiveSession({ kind: "remote", id: remoteId });
   store.markRead(remoteId);
-  openTranscript(remoteId);
+  if (!skipTranscript) openTranscript(remoteId);
 }
 
-export function selectChat(chatId, { history: urlMode } = {}) {
+export function selectChat(chatId, { history: urlMode, skipTranscript = false } = {}) {
   const chat = store.state.chats.find(c => c.id === chatId);
   showInUrl(chatId, urlMode);
+  if (!skipTranscript) primeTranscriptLoading(chatId);
   store.set({
     view: "chat", chatId, remoteSessionId: null, remoteSessionMeta: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: false, files: [], fileError: null, filePath: null, fileView: null,
@@ -264,7 +282,7 @@ export function selectChat(chatId, { history: urlMode } = {}) {
   });
   saveActiveSession({ kind: "chat", id: chatId });
   store.markRead(chatId);
-  openTranscript(chatId);
+  if (!skipTranscript) openTranscript(chatId);
 }
 
 // On reload, open the saved conversation before /api/state returns so its
@@ -275,6 +293,7 @@ export function openSavedSelectionEarly() {
   if (urlSessionId() && urlSessionId() !== saved.id) return null; // the URL names another conversation; main.js opens it
 
   const isChat = saved.kind === "chat";
+  primeTranscriptLoading(saved.id);
   store.set({ view: "chat", chatId: isChat ? saved.id : null, sessionId: isChat ? null : saved.id, projectId: isChat ? null : saved.projectId || null, model: null, requestedModel: null, modelFallback: false, modelUnavailable: false });
   openTranscript(saved.id);
   return saved.id;
@@ -301,13 +320,22 @@ export function restoreLastSelection(options = {}) {
   }
   return false;
 }
+let creatingChat = false;
 export async function newChat() {
-  const { id } = await api.newChat();
-  // Select immediately: real `/api/state` discovery can be slow, and waiting
-  // here leaves the previous chat active long enough for a prompt to land in
-  // the wrong transcript.
-  selectChat(id);
-  await refreshState();
+  if (creatingChat) return;
+  creatingChat = true;
+  store.notify("state");
+  try {
+    const { id } = await api.newChat();
+    // Select immediately: real `/api/state` discovery can be slow, and waiting
+    // here leaves the previous chat active long enough for a prompt to land in
+    // the wrong transcript.
+    selectChat(id);
+    await refreshState();
+  } finally {
+    creatingChat = false;
+    store.notify("state");
+  }
 }
 
 // A new project session opens at once on the main checkout; the server updates main in the background.
@@ -327,6 +355,7 @@ export async function newProjectSession(projectId) {
   const project = store.state.projects.find(p => p.id === projectId);
   if (!project || creatingSession.has(projectId)) return;
   creatingSession.add(projectId);
+  store.notify("state");
   wakeEarly(project);
   const branch = project.defaultBranch || project.primaryBranch || "main";
   const operation = beginOperation("create-session", "New session", "", "Request started.", null, { projectId, action: "create-session" });
@@ -356,6 +385,7 @@ export async function newProjectSession(projectId) {
     store.setError(`Could not start a session: ${error.detail || error.message || error.error || error}`);
   } finally {
     creatingSession.delete(projectId);
+    store.notify("state");
   }
 }
 
@@ -377,6 +407,7 @@ function removeNode(nodes, id) {
 export async function closeConversation(id, kind = "session") {
   if (!id || closesInFlight.has(id)) return;
   closesInFlight.add(id);
+  store.notify("state");
   const label = kind === "chat" ? "Close chat" : "Close session";
   const title = (kind === "chat" ? store.state.chats.find(chat => chat.id === id) : store.state.projects.map(p => findNode(p.sessions, id)).find(Boolean))?.title || (kind === "chat" ? "Chat" : "Session");
   const operation = beginOperation("close", label, "", "Request started.", id, { action: "close" });
@@ -398,6 +429,7 @@ export async function closeConversation(id, kind = "session") {
     store.setError(displayError.message);
   } finally {
     closesInFlight.delete(id);
+    store.notify("state");
   }
 }
 
@@ -555,13 +587,14 @@ class PiSidebar extends HTMLElement {
       const sel = store.state.sessionId === n.id && !store.state.chatId && store.state.view === "chat";
       const streaming = store.transcript(n.id).streaming;
       const unread = !!store.state.unread[n.id];
+      const closing = closesInFlight.has(n.id);
       out.push(`<div class="row-wrap nested" style="margin-left:${20 + depth * 14}px">
-        <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread" : ""}" role="button" tabindex="0" ${kids ? `aria-expanded="${open || !!q}"` : ""} data-act="session-row" data-id="${esc(n.id)}" data-pid="${esc(n.pid || p.id)}" data-kids="${kids ? 1 : 0}">
+        <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${kids ? `aria-expanded="${open || !!q}"` : ""} data-act="session-row" data-id="${esc(n.id)}" data-pid="${esc(n.pid || p.id)}" data-kids="${kids ? 1 : 0}">
           <span class="caret" ${kids ? `data-act="toggle-tree" data-tree-id="${esc(n.id)}" role="button" tabindex="0" aria-label="${open ? "Collapse" : "Expand"} ${esc(n.title)}"` : ""}>${kids ? icon("chevronRight") : ""}</span>
           <span class="lbl">${esc(n.title)}</span>
           <span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span>
           <button class="row-close" data-act="close-row" data-kind="session" data-pid="${esc(n.pid || p.id)}" data-id="${esc(n.id)}"
-            data-label="${esc(n.title)}" data-branch="${esc(n.branch || "")}" title="Close" aria-label="Close ${esc(n.title)}">${icon("close")}</button>
+            data-label="${esc(n.title)}" data-branch="${esc(n.branch || "")}" title="${closing ? "Closing…" : "Close"}" aria-label="Close ${esc(n.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
         </div></div>`);
       // Children belong to the same repository as their parent.
       if (kids && (open || q || forceAll)) this.sessionRows(p, n.pid ? n.children.map(c => ({ ...c, pid: n.pid })) : n.children, depth + 1, forceAll ? "" : q, out, forceAll);
@@ -616,12 +649,23 @@ class PiSidebar extends HTMLElement {
         </button>
       </aside>`);
     }
+    if (layout === "mini") {
+      const miniNew = this.querySelector("[data-act='new-chat']");
+      if (miniNew) { miniNew.disabled = creatingChat; miniNew.setAttribute("aria-busy", String(creatingChat)); }
+    }
     if (layout === "rail") {
       const sha = this.querySelector(".rail-build-sha"), at = this.querySelector(".rail-build-at");
       if (sha) sha.textContent = s.buildId ? s.buildId.slice(0, 7) : "";
       if (at) at.textContent = deployedAt(s.startedAt);
       const inp = this.querySelector(".rail-search");
       if (inp && inp.value !== s.query && document.activeElement !== inp) inp.value = s.query;
+      const newChatBtn = this.querySelector(".rail [data-act='new-chat']");
+      if (newChatBtn) {
+        newChatBtn.disabled = creatingChat;
+        newChatBtn.setAttribute("aria-busy", String(creatingChat));
+        const lbl = newChatBtn.querySelector("span");
+        if (lbl) lbl.textContent = creatingChat ? "Creating chat…" : "New chat";
+      }
       this.renderResults();
     }
   }
@@ -638,12 +682,13 @@ class PiSidebar extends HTMLElement {
       if (q && !nameMatch && !p.sessions.some(n => nodeMatches(n, q))) continue;
       const open = !!s.openTree[p.id] || !!q;
       const active = s.view === "chat" && (s.projectId === p.id || (p.members || []).some(m => m.id === s.projectId)) && !s.chatId;
+      const creating = creatingSession.has(p.id) || (p.members || []).some(m => creatingSession.has(m.id));
       projRows.push(`<div class="row-wrap" style="margin-top:1px">
         <div class="row mono ${active && !open ? "active" : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="project-row" data-id="${esc(p.id)}">
           <span class="caret" data-act="toggle-tree" data-tree-id="${esc(p.id)}" role="button" tabindex="0" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${icon("chevronRight")}</span>
           <span class="lbl">${esc(p.name)}</span>
           <span class="count" title="${sessionCount(this.count(p.sessions))}" aria-label="${sessionCount(this.count(p.sessions))}">${this.count(p.sessions)}</span>
-          <button class="row-new" data-act="project-new-session" data-id="${esc(p.id)}" data-tip="New session" aria-label="New session in ${esc(p.name)}">${icon("plus")}</button>
+          <button class="row-new" data-act="project-new-session" data-id="${esc(p.id)}" data-tip="${creating ? "Starting session…" : "New session"}" aria-label="New session in ${esc(p.name)}" ${creating ? `disabled aria-busy="true"` : ""}>${icon("plus")}</button>
         </div></div>`);
       if (open) this.sessionRows(p, p.sessions, 0, nameMatch ? "" : q, projRows, !!q && nameMatch);
     }
@@ -652,10 +697,11 @@ class PiSidebar extends HTMLElement {
       .map(cRow => {
         const streaming = cRow.streaming || store.transcript(cRow.id).streaming;
         const unread = !!s.unread[cRow.id];
-        return `<div class="row ${s.chatId === cRow.id ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="chat-row" data-id="${esc(cRow.id)}">
+        const closing = closesInFlight.has(cRow.id);
+        return `<div class="row ${s.chatId === cRow.id ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} data-act="chat-row" data-id="${esc(cRow.id)}">
         <span class="lbl">${esc(cRow.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span><span class="when">${esc(cRow.when)}</span>
         <button class="row-close" data-act="close-row" data-kind="chat" data-id="${esc(cRow.id)}"
-          data-label="${esc(cRow.title)}" data-branch="" title="Close" aria-label="Close ${esc(cRow.title)}">${icon("close")}</button>
+          data-label="${esc(cRow.title)}" data-branch="" title="${closing ? "Closing…" : "Close"}" aria-label="Close ${esc(cRow.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
       </div>`;
       }).join("");
     const deviceGroups = new Map();
@@ -687,8 +733,9 @@ class PiSidebar extends HTMLElement {
       const treeId = `prime:${p.agent}`;
       const open = !!s.openTree[treeId];
       const sel = s.view === "chat" && !!p.conversation && s.sessionId === p.conversation && !s.chatId;
+      const opening = openingPrimes.has(p.agent);
       primeRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${sel ? "active" : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="prime-row" data-agent="${esc(p.agent)}" title="Open the conversation with ${esc(p.agent)}">
+        <div class="row mono ${sel ? "active " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" aria-expanded="${open}" ${opening ? `aria-busy="true"` : ""} data-act="prime-row" data-agent="${esc(p.agent)}" title="Open the conversation with ${esc(p.agent)}">
           <span class="caret" data-act="toggle-tree" data-tree-id="${esc(treeId)}" role="button" tabindex="0" aria-label="${open ? "Hide" : "Show"} activity of ${esc(p.agent)}">${icon("chevronRight")}</span>
           <span class="lbl">${esc(p.agent)}</span>
           <span class="count" title="${p.runs.length} runs">${p.runs.length}</span>
@@ -706,8 +753,9 @@ class PiSidebar extends HTMLElement {
       for (const r of p.runs) {
         const state = r.running ? "running" : r.failed ? "failed" : "done";
         const active = s.view === "chat" && s.sessionId === r.id && !s.chatId;
+        const opening = openingRuns.has(r.id);
         primeRows.push(`<div class="row-wrap nested" style="margin-left:20px">
-          <div class="row ${active ? "active " : ""}${r.running ? "streaming " : ""}" role="button" tabindex="0" data-act="prime-run" data-id="${esc(r.id)}" data-state="${state}">
+          <div class="row ${active ? "active " : ""}${r.running ? "streaming " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" ${opening ? `aria-busy="true"` : ""} data-act="prime-run" data-id="${esc(r.id)}" data-state="${state}">
             <span class="lbl">${esc(r.name || `Run ${runWhen(r.started)}`)}</span><span class="live-dot" aria-label="Running"></span><span class="when" title="${esc(r.started || "")}">${state} · ${esc(runWhen(r.started))}</span>
           </div></div>`);
       }

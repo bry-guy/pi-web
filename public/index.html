@@ -14,15 +14,35 @@
 <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <title>pi</title>
+<script>try { window.__piBoot = { state: fetch(new URL("api/state", document.baseURI), { cache: "no-store" }).catch(() => null), uiConfig: fetch(new URL("ui-config.json", document.baseURI), { cache: "no-store" }).catch(() => null) }; } catch {}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="./app.css">
+<link rel="modulepreload" href="./js/main.js">
+<link rel="modulepreload" href="./js/api.js">
+<link rel="modulepreload" href="./js/app.js">
+<link rel="modulepreload" href="./js/dialogs.js">
+<link rel="modulepreload" href="./js/files.js">
+<link rel="modulepreload" href="./js/hints.js">
+<link rel="modulepreload" href="./js/markdown.js">
+<link rel="modulepreload" href="./js/operations.js">
+<link rel="modulepreload" href="./js/panel-utils.js">
+<link rel="modulepreload" href="./js/prime-panel.js">
+<link rel="modulepreload" href="./js/project-menu.js">
+<link rel="modulepreload" href="./js/repo-picker.js">
+<link rel="modulepreload" href="./js/session-picker.js">
+<link rel="modulepreload" href="./js/settings.js">
+<link rel="modulepreload" href="./js/shell.js">
+<link rel="modulepreload" href="./js/store.js">
+<link rel="modulepreload" href="./js/thread.js">
+<link rel="modulepreload" href="./js/workers.js">
 </head>
 <body>
 <pi-app></pi-app>
-<script src="./vendor/marked.umd.js"></script>
-<script src="./vendor/dompurify.min.js"></script>
+<script defer src="./vendor/marked.umd.js"></script>
+<script defer src="./vendor/dompurify.min.js"></script>
 <script type="module" src="./js/main.js"></script>
 </body>
 </html>
