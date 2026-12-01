@@ -1886,12 +1886,16 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const section = () => root.querySelector(".primes-section");
     const panel = () => root.querySelector("pi-prime-panel");
     assert.equal(section().hidden, true, "no primes, no section");
+    const setPrimes = (primes, extra = {}) => {
+      state.primes = primes;
+      store.set({ primes, ...extra });
+    };
     const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
     store.state.projects.push(labratProj);
-    store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: null, runs: [
+    setPrimes([{ agent: "labrat", project: "labrat", conversation: null, runs: [
       { id: "run2", name: null, started: "2026-11-23T08:00:00.000Z", running: true, failed: false },
       { id: "run1", name: "labrat: 2026-11-22 08:00", started: "2026-11-22T08:00:00.000Z", running: false, failed: true },
-    ] }] });
+    ] }]);
     assert.equal(section().hidden, false);
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
     const primeRow = section().querySelector("[data-act='prime-row'][data-agent='labrat']");
@@ -1930,9 +1934,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.deepEqual(opened, ["POST"]);
     assert.equal(store.state.sessionId, "conv1");
 
-    store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
+    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
       { id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false },
-    ] }], primePanelAgent: "labrat" });
+    ] }], { primePanelAgent: "labrat" });
     await new Promise(resolve => setTimeout(resolve, 10));
     const restored = [];
     globalThis.fetch = async (input, options) => {
@@ -1954,9 +1958,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.deepEqual(restored, ["POST"]);
     assert.equal(store.state.sessionId, "run3");
 
-    store.set({ error: null, primePanelAgent: "labrat", primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
+    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
       { id: "run4", name: "labrat: detached", started: "2026-11-20T08:00:00.000Z", running: false, failed: false },
-    ] }] });
+    ] }], { error: null, primePanelAgent: "labrat" });
     await new Promise(resolve => setTimeout(resolve, 10));
     globalThis.fetch = async (input, options) => {
       if (String(input) !== "/api/sessions/run4/restore") return bootFetch(input, options);
@@ -1977,10 +1981,10 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(panel().querySelector("[data-act='prime-run'][data-id='run4']").dataset.state, "done", "a finished run is done, not ended");
     store.set({ error: null });
 
-    store.set({ primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [
+    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [
       { id: "f1", due: "2026-11-24T18:00:00.000Z", note: "Check the <deploy> again" },
       { id: "f2", due: "2026-11-25T08:00:00.000Z", note: "Look at the backup" },
-    ], runs: [{ id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false }] }] });
+    ], runs: [{ id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false }] }]);
     const pending = () => [...panel().querySelectorAll(".prime-follow-up")];
     assert.deepEqual(pending().map(r => [r.querySelector(".lbl").textContent, r.dataset.state]), [["Check the <deploy> again", "pending"], ["Look at the backup", "pending"]]);
     assert.match(pending()[0].querySelector(".when").textContent, /^follow-up · /);
@@ -2027,7 +2031,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.deepEqual(approved, ["POST"]);
     } finally { globalThis.fetch = bootFetch; }
 
-    store.set({ primePanelAgent: null, primes: [] });
+    setPrimes([], { primePanelAgent: null });
     store.state.projects.splice(store.state.projects.indexOf(labratProj), 1);
     p1.sessions.splice(-3);
   }
