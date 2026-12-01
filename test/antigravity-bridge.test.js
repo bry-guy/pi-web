@@ -99,3 +99,37 @@ test("agy's native tool steps stream as finished tool cards", () => {
   ]);
   assert.equal(st.liveRecords.get("n2").meta, "error");
 });
+
+const pollEntries = [
+  { type: "custom", id: "p1", parentId: "a1", timestamp: "2026-01-01T00:00:05.000Z", customType: "agy-poll-run", data: { target: "bash", count: 4, state: "done", firstAt: "2026-01-01T00:00:01.000Z", lastAt: "2026-01-01T00:00:02.500Z" } },
+  { type: "custom", id: "p2", parentId: "p1", timestamp: "2026-01-01T00:00:06.000Z", customType: "agy-poll-run", data: { target: "subagent", count: 2, state: "failed", firstAt: "2026-01-01T00:00:05.100Z", lastAt: "2026-01-01T00:00:05.450Z" } },
+  { type: "custom", id: "p3", parentId: "p2", timestamp: "2026-01-01T00:00:07.000Z", customType: "agy-poll-run", data: { count: 1, state: "running" } },
+];
+
+test("agy poll runs and query/output native events map to tool records in history", () => {
+  const extraNative = [
+    { type: "custom", id: "n3", parentId: "p3", timestamp: "2026-01-01T00:00:08.000Z", customType: "agy-native-event", data: { name: "search_web", status: "completed", query: "pi-web steps\nmore", output: "results" } },
+    { type: "custom", id: "n4", parentId: "n3", timestamp: "2026-01-01T00:00:09.000Z", customType: "agy-native-event", data: { name: "read_file", status: "completed", output: "Showing binary file of type image/png\nextra" } },
+  ];
+  const records = entriesToRecords([{ type: "message", id: "u1", parentId: null, message: { role: "user", content: "go" } }, ...pollEntries, ...extraNative]);
+  assert.deepEqual(records.slice(1), [
+    { id: "p1", role: "tool", tool: "bridge_poll_result", arg: "Poll bash (x4)", meta: "1.5s", out: "4 polls · 2026-01-01T00:00:01.000Z → 2026-01-01T00:00:02.500Z", at: Date.parse("2026-01-01T00:00:05.000Z") },
+    { id: "p2", role: "tool", tool: "bridge_poll_result", arg: "Poll subagent (x2, failed)", meta: "error · 350ms", out: "2 polls · 2026-01-01T00:00:05.100Z → 2026-01-01T00:00:05.450Z", at: Date.parse("2026-01-01T00:00:06.000Z") },
+    { id: "p3", role: "tool", tool: "bridge_poll_result", arg: "Poll bridge call (x1)", meta: "", out: "1 poll", at: Date.parse("2026-01-01T00:00:07.000Z") },
+    { id: "n3", role: "tool", tool: "search_web", arg: "pi-web steps", meta: "", out: "results", at: Date.parse("2026-01-01T00:00:08.000Z") },
+    { id: "n4", role: "tool", tool: "read_file", arg: "Showing binary file of type image/png", meta: "", out: "Showing binary file of type image/png\nextra", at: Date.parse("2026-01-01T00:00:09.000Z") },
+  ]);
+});
+
+test("agy poll runs stream with ok matching failure state even when duration meta is present", () => {
+  const events = [];
+  const supervisor = new RealSupervisor({ emit: (id, type, data) => events.push({ type, data }) });
+  const st = { liveRecords: new Map(), pendingMessages: [] };
+  for (const entry of pollEntries.slice(0, 2)) supervisor._onEvent("s", st, { type: "entry_appended", entry });
+  assert.deepEqual(events, [
+    { type: "tool_start", data: { toolId: "p1", name: "bridge_poll_result", argsSummary: "Poll bash (x4)" } },
+    { type: "tool_end", data: { toolId: "p1", ok: true, output: "4 polls · 2026-01-01T00:00:01.000Z → 2026-01-01T00:00:02.500Z", meta: "1.5s" } },
+    { type: "tool_start", data: { toolId: "p2", name: "bridge_poll_result", argsSummary: "Poll subagent (x2, failed)" } },
+    { type: "tool_end", data: { toolId: "p2", ok: false, output: "2 polls · 2026-01-01T00:00:05.100Z → 2026-01-01T00:00:05.450Z", meta: "error · 350ms" } },
+  ]);
+});
