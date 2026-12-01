@@ -93,6 +93,13 @@ RUN ./scripts/install-pi-sync.sh \
     && rm -rf .cache \
     && npm cache clean --force
 
+# pi-canonical-memory is installed from the public bry-guy/pi-canonical-memory
+# repository at the commit pinned in PI_CANONICAL_MEMORY_COMMIT.
+COPY PI_CANONICAL_MEMORY_COMMIT ./
+COPY scripts/install-pi-canonical-memory.sh ./scripts/
+RUN ./scripts/install-pi-canonical-memory.sh \
+    && rm -rf .cache
+
 COPY server ./server
 COPY workspaced ./workspaced
 

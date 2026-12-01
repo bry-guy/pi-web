@@ -121,8 +121,17 @@ function prepareProfileSettings(value, { baseDir, remote, warnings }) {
 }
 
 export const OPENSHELL_OAUTH_EXTENSION = path.join(path.dirname(fileURLToPath(import.meta.url)), "extensions", "openshell-oauth.js");
+export const CANONICAL_MEMORY_EXTENSION = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "node_modules",
+  "@bry-guy",
+  "pi-canonical-memory",
+  "src",
+  "extension.ts",
+);
 
-/** What an OpenShell sandbox worker loads besides its config: the grant's packages (PI_WEB_PACKAGES, JSON) and, with a model login, the shim. */
+/** What an OpenShell sandbox worker loads besides its config: the grant's packages (PI_WEB_PACKAGES, JSON), the model shim, and canonical memory when enabled. */
 export function sandboxResources(env = process.env, warnings = []) {
   let packages = [];
   try {
@@ -130,7 +139,10 @@ export function sandboxResources(env = process.env, warnings = []) {
     if (!Array.isArray(parsed) || parsed.some(p => typeof p !== "string")) throw new Error("not a list of strings");
     packages = parsed;
   } catch (error) { warnings.push(`Ignored PI_WEB_PACKAGES: ${error.message}`); }
-  return { packages, extensions: env.PI_ANTHROPIC_PLACEHOLDER_FILE ? [OPENSHELL_OAUTH_EXTENSION] : [] };
+  const extensions = [];
+  if (env.PI_ANTHROPIC_PLACEHOLDER_FILE) extensions.push(OPENSHELL_OAUTH_EXTENSION);
+  if (env.PI_CANONICAL_MEMORY_DIR && fs.existsSync(CANONICAL_MEMORY_EXTENSION)) extensions.push(CANONICAL_MEMORY_EXTENSION);
+  return { packages, extensions };
 }
 
 function inlineSettings(piConfig, warnings) {
