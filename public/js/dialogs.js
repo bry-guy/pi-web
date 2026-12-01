@@ -75,22 +75,31 @@ class PiLogs extends HTMLElement {
   render() {
     if (!store.state.logsOpen) {
       this.loaded = false;
-      if (this.__html) setHTML(this, "");
+      if (this.firstElementChild) {
+        this.innerHTML = "";
+        this.__html = null;
+      }
       return;
     }
     if (!this.loaded) {
       this.loaded = true;
       queueMicrotask(() => void this.load());
     }
-    const prevBody = this.querySelector(".logs-body");
-    const scrollTop = prevBody ? prevBody.scrollTop : 0;
     const operations = [...(store.state.operations || [])].reverse().map(operation => this.localOperation(operation)).join("");
     const serverLogs = (store.state.logs || []).map(entry => this.serverEntry(entry)).join("");
     const loading = store.state.logsLoading ? `<div class="logs-empty">Loading server logs…</div>` : "";
     const error = store.state.logsError ? `<div class="logs-error">Could not load the server log: ${esc(store.state.logsError)}</div>` : "";
-    setHTML(this, `<div class="logs-scrim"><section class="logs-modal" role="dialog" aria-modal="true" aria-label="Logs"><div class="logs-head"><button class="ghost-btn session-picker-back" data-act="close-logs" aria-label="Back" title="Back">${icon("chevronLeft")}</button><div><div class="logs-title">Logs</div><div class="logs-subtitle">Live actions in this tab and the server log file.</div></div></div><div class="logs-body">${error}${loading}<section class="logs-section"><div class="logs-section-title">Recent actions</div>${operations || `<div class="logs-empty">No actions have run in this tab.</div>`}</section><section class="logs-section"><div class="logs-section-title">Server log · ${esc(store.state.logsFile || "logs/pi-ez-web.log")}</div><div class="logs-server-list">${serverLogs || `<div class="logs-empty">No server log entries yet.</div>`}</div></section></div><div class="logs-actions"><button class="settings-action quiet" data-act="refresh-logs" ${store.state.logsLoading ? "disabled" : ""}>Refresh</button></div></section></div>`);
-    const nextBody = this.querySelector(".logs-body");
-    if (nextBody && scrollTop) nextBody.scrollTop = scrollTop;
+    const head = `<button class="ghost-btn session-picker-back" data-act="close-logs" aria-label="Back" title="Back">${icon("chevronLeft")}</button><div class="panel-head-title"><div class="logs-title">Logs</div><div class="logs-subtitle">Live actions and server log</div></div><div class="panel-head-actions"><button class="ghost-btn" data-act="refresh-logs" title="Refresh" aria-label="Refresh" ${store.state.logsLoading ? "disabled" : ""}>${icon("refresh")}</button></div>`;
+    const body = `${error}${loading}<section class="logs-section"><div class="logs-section-title">Recent actions</div>${operations || `<div class="logs-empty">No actions have run in this tab.</div>`}</section><section class="logs-section"><div class="logs-section-title">Server log · ${esc(store.state.logsFile || "logs/pi-ez-web.log")}</div><div class="logs-server-list">${serverLogs || `<div class="logs-empty">No server log entries yet.</div>`}</div></section>`;
+    if (!this.querySelector(".logs-modal")) {
+      this.innerHTML = `<div class="logs-scrim"><section class="logs-modal" role="dialog" aria-modal="true" aria-label="Logs"><div class="logs-head"></div><div class="logs-body"></div></section></div>`;
+      this.__html = null;
+    }
+    const scroller = this.querySelector(".logs-body");
+    const scrollTop = scroller.scrollTop;
+    setHTML(this.querySelector(".logs-head"), head);
+    setHTML(scroller, body);
+    scroller.scrollTop = scrollTop;
   }
 }
 
