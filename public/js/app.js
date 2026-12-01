@@ -51,6 +51,7 @@ class PiApp extends HTMLElement {
         <pi-repo-picker></pi-repo-picker>
         <pi-session-picker></pi-session-picker>
         <pi-project-menu></pi-project-menu>
+        <pi-prime-panel></pi-prime-panel>
         <pi-logs></pi-logs>
         <pi-confirm></pi-confirm>
         <div class="reload-prompt hidden" data-reload-prompt>
