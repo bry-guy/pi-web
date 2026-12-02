@@ -60,12 +60,8 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   const authFlows = new AuthFlowManager(sup);
   const github = new GitHubClient();
   const githubFlows = new GitHubDeviceFlowManager(github);
-  let remote = null;
-  const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, {
-    hub,
-    onEvent: evt => remote?.notifyDiscordEvent?.(evt),
-  });
-  remote = remoteWorkspacesFromEnv(process.env, { hub, github, sup, remoteSessions });
+  const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, { hub });
+  const remote = remoteWorkspacesFromEnv(process.env, { hub, github, sup });
   if (remote) runDoorFromEnv(process.env, remote);
   const deps = {
     remote, remoteSessions, sup, extensionUi, hub, roleRunner, github, githubFlows, authFlows, guardedWorkspaceSessions,
