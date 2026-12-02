@@ -24,6 +24,14 @@ const NAME_LABEL = "pi-ez-workspace";
 const REPO_ANNOTATION = "pi-ez-repository";
 const GRANT_ANNOTATION = "pi-ez-grant";
 const IMAGE_ANNOTATION = "pi-ez-image";
+// Hash of what a sandbox was created from (image + resolved grant). A sandbox only takes its env,
+// mounts and policy at create, so a different hash means it must be recreated (same PVC).
+const SPEC_ANNOTATION = "pi-ez-spec";
+
+/** Short hash of a sandbox's creation inputs; stable while image and grant are unchanged. */
+export function sandboxSpec(image, grant) {
+  return createHash("sha256").update(JSON.stringify({ image, grant: grant || null })).digest("hex").slice(0, 16);
+}
 // Model login (docs/workspaced.md#model-login): the gateway provider MODEL_PROVIDER holds the Claude access
 // token; a sandbox sees only a placeholder in this variable, which the worker's shim sends as the bearer.
 const PLACEHOLDER_VAR = "OPENSHELL_ANTHROPIC_PLACEHOLDER";
@@ -183,6 +191,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     ...providers.flatMap(p => ["--provider", p]),
     "--label", `${MANAGED_LABEL}=${MANAGED_BY}`, "--label", `${NAME_LABEL}=${name}`,
     "--annotation", `${GRANT_ANNOTATION}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${IMAGE_ANNOTATION}=${config.image}`,
+    "--annotation", `${SPEC_ANNOTATION}=${sandboxSpec(config.image, grant)}`,
     ...(repository ? ["--annotation", `${REPO_ANNOTATION}=${repository}`] : []),
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -221,15 +230,21 @@ export function mtlsAgent(dir, { log = console.log, checkMs = 30_000, now = Date
 }
 
 // One `sandbox list -o json` entry as a workspace.
-function toWorkspace(s) {
+// current: { image, specOf(grantName) } to tell an outdated sandbox; specOf returns null for a grant it cannot resolve.
+function toWorkspace(s, current = null) {
   const state = PHASE_STATE[s.phase] || "starting";
+  const grantName = s.annotations?.[GRANT_ANNOTATION] || DEFAULT_GRANT;
+  const want = current?.specOf?.(grantName) ?? null;
+  const outdated = Boolean(current && s.phase && s.phase !== "Provisioning" && (
+    (current.image && s.annotations?.[IMAGE_ANNOTATION] !== current.image) ||
+    (want !== null && s.annotations?.[SPEC_ANNOTATION] !== want)));
   // The first condition with a message is usually "Sandbox is not suspended"; the failing one is False.
   const failure = (s.conditions || []).find(c => c.status === "False" && c.type !== "Suspended" && c.message)?.message;
   return {
     name: s.labels?.[NAME_LABEL] || null,
     provider: "openshell",
     repository: s.annotations?.[REPO_ANNOTATION] || null,
-    grant: s.annotations?.[GRANT_ANNOTATION] || DEFAULT_GRANT,
+    grant: grantName,
     image: s.annotations?.[IMAGE_ANNOTATION] || null,
     phase: s.phase,
     ready: s.phase === "Ready",
@@ -237,8 +252,8 @@ function toWorkspace(s) {
     problem: state === "failed" ? { reason: "SandboxError", message: failure || "The sandbox reported an error.", fatal: true, restarts: 0, last: null } : null,
     pinned: false,
     resources: null,
-    // shortcut: no upgrade (a new image means delete + create); add it when OpenShell workers outlive an image.
-    outdated: false,
+    // A new image or grant means delete + create on the same PVC (upgrade, or the next wake).
+    outdated,
   };
 }
 
@@ -249,7 +264,8 @@ function toWorkspace(s) {
 // settleWaitMs: how long creating or waking a worker waits for its placeholder file to be written.
 // Worst case a wake or create waits feedWaitMs + settleWaitMs (40 s) on the model login before workspaced polls its health.
 // setTimer/clearTimer: the feed retry timer, injectable for tests.
-export function openshellProvider({ kube, config, exec = promisify(execFile), waitMs = 90_000, pollMs = 2_000, log = console.log, tlsCheckMs = 30_000, reconcileMs = 300_000, feedRetryMs = [5_000, 15_000, 45_000], feedWaitMs = 20_000, settleWaitMs = 20_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+// grants: the current grants (object or getter) by name, to tell sandboxes created from an older grant or image.
+export function openshellProvider({ kube, config, grants = null, exec = promisify(execFile), waitMs = 90_000, pollMs = 2_000, log = console.log, tlsCheckMs = 30_000, reconcileMs = 300_000, feedRetryMs = [5_000, 15_000, 45_000], feedWaitMs = 20_000, settleWaitMs = 20_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   // The CLI gets only what it reads: never workspaced's own token or the workers' secrets.
   const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_.*)$/.test(k)));
   const env = {
@@ -378,7 +394,9 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
   async function list() {
     const out = JSON.parse(await run(["sandbox", "list", "-o", "json", "--selector", `${MANAGED_LABEL}=${MANAGED_BY}`], 10_000) || "{}");
     // shortcut: one page (100 sandboxes); follow next_page_token if a gateway ever holds more workers.
-    return (out.sandboxes || []).map(toWorkspace).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
+    const all = (typeof grants === "function" ? grants() : grants) || null;
+    const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g]) : null) };
+    return (out.sandboxes || []).map(s => toWorkspace(s, current)).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
   }
   async function mustFind(name) {
     const w = (await list()).find(x => x.name === name);
@@ -410,8 +428,27 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
     await waitFor(async () => (await kube.request("GET", `${pvcs}/ws-${name}`)).status === 404, `PVC ws-${name} to go`);
   }
 
-  return {
+  // Same PVC, new sandbox from the current image and grant. A failed create leaves the PVC and the
+  // workspace unlisted until it is added or created again; the disk is never touched.
+  async function recreate(w) {
+    const all = (typeof grants === "function" ? grants() : grants) || {};
+    const grant = all[w.grant];
+    if (!grant) throw httpError(`grant ${w.grant} is gone; not recreating ws-${w.name}`, 409, "no_such_grant");
+    await run(["sandbox", "delete", sandboxName(w.name)]);
+    pinned.delete(w.name);
+    await waitFor(async () => !(await list()).some(x => x.name === w.name), `ws-${w.name} to go`);
+    await api.create({ name: w.name, repository: w.repository, grant });
+    log(`workspaced: recreated ws-${w.name} from the current image and grant ${w.grant}`);
+  }
+
+  const api = {
     list,
+    // Awake, idle workers (lifecycle checks idle): recreate now. Sleeping ones are recreated when next woken.
+    async upgrade(name) {
+      const w = await mustFind(name);
+      if (!w.outdated || w.state === "sleeping" || w.pinned) return;
+      await recreate(w);
+    },
     async create({ name, repository, grant, score = null }) {
       if (score) throw httpError("score.yaml resources need a Kubernetes worker, not an OpenShell one", 501, "score_unsupported");
       const existing = (await list()).find(w => w.name === name);
@@ -442,6 +479,10 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
     async scale(name, replicas) {
       const w = await mustFind(name);
       if (replicas === 0 && w.state !== "sleeping") await run(["sandbox", "stop", sandboxName(name)]);
+      if (replicas > 0 && w.state === "sleeping" && w.outdated) {
+        await recreate(w);
+        return;
+      }
       if (replicas > 0 && w.state === "sleeping") {
         await feedFirst(name);
         await run(["sandbox", "start", sandboxName(name)]);
@@ -531,6 +572,7 @@ export function openshellProvider({ kube, config, exec = promisify(execFile), wa
     // For tests: resolves once queued feeds and reconciles are done.
     settled: () => serial(() => {}),
   };
+  return api;
 }
 
 // Routes each workspace to the provider that owns it: OpenShell for sandboxes it lists, the primary
@@ -611,7 +653,12 @@ export function withOpenShell(primary, openshell, { log = console.log, refreshMs
       try { await openshell.setModelAuth(content); } catch (e) { log(`workspaced: OpenShell model feed failed: ${e.message}`); }
     },
   };
-  if (primary.upgrade) overrides.upgrade = async name => { if (ownerOf(name) === primary) return primary.upgrade(name); };
+  overrides.upgrade = async name => {
+    if (ownerOf(name) === openshell) {
+      try { return await openshell.upgrade?.(name); } finally { changed(); }
+    }
+    return primary.upgrade?.(name);
+  };
   // Score resources are sidecars, which only Deployment workers have.
   if (primary.setScore) overrides.setScore = async (name, ...args) => { if (ownerOf(name) === primary) return primary.setScore(name, ...args); };
   if (primary.setGrant) {

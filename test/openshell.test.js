@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { openshellConfig, openshellProvider, sandboxName, sandboxPolicy, withOpenShell } from "../workspaced/openshell.js";
+import { openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -830,4 +830,62 @@ test("long workspace names shorten their OpenShell sandbox name to 19 chars whil
   await provider.remove(longName, { purge: true });
   const acts = cli.calls.filter(a => a[0] === "sandbox" && ["stop", "start", "delete"].includes(a[1])).map(a => `${a[1]} ${a[2]}`);
   assert.deepEqual(acts, [`stop ${sb}`, `start ${sb}`, `delete ${sb}`]);
+});
+
+test("openshell recreates a sandbox made from an older grant or image: idle awake now, sleeping at next wake, never the disk", async () => {
+  const current = { "pi-ez-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) };
+  const cli = fakeCli([
+    sandbox("fresh", "Ready", current),
+    sandbox("nospec"),                                   // created before specs existed
+    sandbox("oldimage", "Ready", { ...current, "pi-ez-image": "img@sha256:old" }),
+    sandbox("asleep", "Stopped"),
+    sandbox("orphan", "Ready", { "pi-ez-grant": "gone" }), // grant no longer exists: only the image counts
+  ]);
+  const kube = fakeKube({ "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-nospec": { status: 200, body: {} },
+    "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-oldimage": { status: 200, body: {} },
+    "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-asleep": { status: 200, body: {} } });
+  const provider = openshellProvider({ kube, config: CONFIG, grants: () => GRANTS, exec: cli.exec, pollMs: 1, log: () => {} });
+  const outdated = Object.fromEntries((await provider.list()).map(w => [w.name, w.outdated]));
+  assert.deepEqual(outdated, { fresh: false, nospec: true, oldimage: true, asleep: true, orphan: false });
+
+  const acts = () => cli.calls.filter(a => a[0] === "sandbox" && a[1] !== "list").map(a => a.slice(1, 3).join(" "));
+  await provider.upgrade("fresh");
+  await provider.upgrade("asleep"); // sleeping: left for the next wake
+  assert.deepEqual(acts(), []);
+  await provider.upgrade("nospec");
+  await provider.upgrade("oldimage");
+  assert.deepEqual(acts(), ["delete ws-nospec", "create --name", "delete ws-oldimage", "create --name"]);
+  const after = (await provider.list()).find(w => w.name === "oldimage");
+  assert.equal(after.outdated, false);
+  assert.equal(after.repository, "project:oldimage");
+  assert.equal(after.state, "running");
+
+  // Waking an outdated sleeping worker recreates it instead of starting the old sandbox.
+  await provider.scale("asleep", 1);
+  assert.deepEqual(acts().slice(-2), ["delete ws-asleep", "create --name"]);
+  assert.ok(!acts().includes("start ws-asleep"));
+  assert.ok(!kube.calls.some(([m]) => m === "DELETE"), "the PVC is never deleted");
+  assert.equal((await provider.list()).find(w => w.name === "asleep").outdated, false);
+
+  // Pinned workers are left alone.
+  const pinnedCli = fakeCli([sandbox("pin")]);
+  const pinnedProvider = openshellProvider({ kube, config: CONFIG, grants: GRANTS, exec: pinnedCli.exec, pollMs: 1, log: () => {} });
+  await pinnedProvider.setPinned("pin", true);
+  await pinnedProvider.upgrade("pin");
+  assert.ok(!pinnedCli.calls.some(a => a[1] === "delete"));
+});
+
+test("withOpenShell routes upgrade to OpenShell for sandboxes and to the primary for the rest", async () => {
+  const cli = fakeCli([sandbox("agent")]);
+  const primary = fakePrimary(["plain"]);
+  let primaryUpgrades = 0;
+  primary.upgrade = async () => { primaryUpgrades += 1; };
+  const kube = fakeKube({ "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-agent": { status: 200, body: {} } });
+  const provider = withOpenShell(primary, openshellProvider({ kube, config: CONFIG, grants: GRANTS, exec: cli.exec, pollMs: 1, log: () => {} }), { log: () => {}, refreshMs: 0 });
+  await provider.refreshSandboxes();
+  await provider.upgrade("plain");
+  await provider.upgrade("agent");
+  assert.equal(primaryUpgrades, 1);
+  assert.ok(cli.calls.some(a => a[1] === "delete" && a[2] === "ws-agent"));
+  assert.ok(cli.calls.some(a => a[1] === "create"));
 });
