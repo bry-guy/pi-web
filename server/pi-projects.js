@@ -51,7 +51,7 @@ export function piProject(name, env = process.env) {
   return listPiProjects(env).find(p => p.name === name) || null;
 }
 
-const PRIME_AGENTS = `# Prime
+export const PRIME_AGENTS = `# Prime
 
 This project belongs to a prime: an unattended agent whose conversation and scheduled runs are separate sessions.
 No session here remembers another.
@@ -61,10 +61,47 @@ No session here remembers another.
 - \`notes.md\` is the only memory between runs.
 `;
 
-/** Writes a prime project's AGENTS.md if it has none; an existing file is never changed. */
-export function ensurePrimeAgentsFile(dir) {
-  try { fs.writeFileSync(path.join(dir, "AGENTS.md"), PRIME_AGENTS, { flag: "wx" }); return true; }
-  catch (e) { if (e.code !== "EEXIST") throw e; return false; }
+// When the worker has canonical memory (PI_CANONICAL_MEMORY_DIR, from a grant with memory: true).
+const PRIME_AGENTS_MEMORY = `# Prime
+
+This project belongs to a prime: an unattended agent whose conversation and scheduled runs are separate sessions.
+No session here remembers another, except through canonical memory.
+
+- Your memory is injected at the start of every turn: core notes, the topic index, and notes not yet consolidated.
+- Record a durable fact (a recurring issue, a root cause, a decision, a quirk, a resolved incident) with the \`memory_note\` tool. One fact per note. Do not record routine healthy checks.
+- Notes are consolidated into core and topics out of band; you cannot edit core or topics yourself.
+- Do not keep a notes.md; it is not read by later sessions.
+`;
+
+/**
+ * Writes a prime project's AGENTS.md if it has none. An existing file is never changed, except the
+ * old notes.md default, which moves to the memory text once the worker has canonical memory.
+ */
+export function ensurePrimeAgentsFile(dir, { memory = !!process.env.PI_CANONICAL_MEMORY_DIR } = {}) {
+  const file = path.join(dir, "AGENTS.md");
+  const text = memory ? PRIME_AGENTS_MEMORY : PRIME_AGENTS;
+  try { fs.writeFileSync(file, text, { flag: "wx" }); return true; }
+  catch (e) { if (e.code !== "EEXIST") throw e; }
+  if (memory && fs.readFileSync(file, "utf8") === PRIME_AGENTS) { fs.writeFileSync(file, text); return true; }
+  return false;
+}
+
+/**
+ * Once canonical memory is on, a prime's old notes.md becomes one inbox note (consolidated like any
+ * other) and is renamed notes.md.imported, so it is imported once. Returns true when it imported.
+ */
+export async function importPrimeNotes(dir, memoryDir = process.env.PI_CANONICAL_MEMORY_DIR) {
+  if (!memoryDir) return false;
+  const notes = path.join(dir, "notes.md");
+  let text;
+  try { text = fs.readFileSync(notes, "utf8"); } catch (e) { if (e.code === "ENOENT") return false; throw e; }
+  if (fs.existsSync(`${notes}.imported`)) return false;
+  if (text.trim()) {
+    const { appendNote } = await import("@bry-guy/pi-canonical-memory/store");
+    await appendNote(memoryDir, `Imported from this prime's notes.md (the memory it kept before canonical memory):\n\n${text.trim()}`, { source: "notes.md", tags: ["imported"] });
+  }
+  fs.renameSync(notes, `${notes}.imported`);
+  return true;
 }
 
 /** Web's project entry for one repository of a pi project; the id is stable across machines. */

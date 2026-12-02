@@ -260,7 +260,7 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
   const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
-  const openshell = config && openshellProvider({ kube: (await import("./kube.js")).kubeFromEnv(env), config });
+  const openshell = config && openshellProvider({ kube: (await import("./kube.js")).kubeFromEnv(env), config, grants: getGrants });
   const provider = withScore(withGrantCheck(withOpenShell(raw, openshell), getGrants), scores, staticGrants);
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
