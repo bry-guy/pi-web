@@ -95,7 +95,6 @@ export const store = {
     repoPickerSource: null,
     projectMenu: null,         // { projectId } while the Project menu is open
     sessionPicker: null,       // { projectId, mode: "new"|"switch"|"fork", sourceSessionId, branch, name }
-    sessionPickerContextId: null,
     sessionPickerError: null,
     query: "",
     repoQuery: "",

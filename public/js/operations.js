@@ -54,12 +54,6 @@ export function activeOperations(scope = {}) {
   return operationsFor(null, scope).filter(operation => operation.status === "running");
 }
 
-export function operationFeed(scope = {}, kinds = null) {
-  return operationsFor(kinds, scope)
-    .flatMap(operation => (operation.events || []).map(eventValue => ({ ...eventValue, operation, operationId: operation.id })))
-    .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
-}
-
 export function operationHint(operation, fallback = "Working…") {
   if (!operation) return "";
   const last = operation.events?.at(-1);
