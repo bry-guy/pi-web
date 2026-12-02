@@ -30,9 +30,8 @@ export const WEB_SUBAGENT_EXTENSION = path.join(
 export const FOLLOW_UP_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "follow-up.js");
 export const AGY_SIGN_IN_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "agy-sign-in.js");
 
-// Both packages register the `antigravity` provider (npm, git or local sources).
+// The bridge package registers the `antigravity` provider (npm, git or local sources).
 export const isAntigravityBridgeSource = source => /(?:^|[:/])pi-antigravity-bridge(?:@[^/]*|\.git)?\/?$/i.test(source || "");
-export const isPiAntigravitySource = source => /(?:^|[:/])pi-antigravity(?:@[^/]*|\.git)?\/?$/i.test(source || "");
 
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);

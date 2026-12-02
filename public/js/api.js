@@ -58,8 +58,6 @@ export const api = {
   resetWorkspace: (name, confirm) => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/reset`, { method: "POST", headers: JH, body: JSON.stringify({ confirm }) }).then(j),
   health: () => fetchWithTimeout(`/api/health?probe=${Date.now()}`, { cache: "no-store" }, 8_000).then(j),
   logs: (limit = 500) => fetch(`/api/logs?limit=${encodeURIComponent(limit)}`, { cache: "no-store" }).then(j),
-  models: () => fetch("/api/models").then(j),
-  providers: () => fetch("/api/providers").then(j),
   authStart: (providerId, type) => fetch(`/api/providers/${encodeURIComponent(providerId)}/login`, { method: "POST", headers: JH, body: JSON.stringify({ type }) }).then(j),
   authFlow: id => fetch(`/api/auth-flows/${encodeURIComponent(id)}`).then(j),
   authInput: (id, promptId, value) => fetch(`/api/auth-flows/${encodeURIComponent(id)}/input`, { method: "POST", headers: JH, body: JSON.stringify({ promptId, value }) }).then(j),
@@ -77,10 +75,7 @@ export const api = {
   primeRejectRun: (id, note = "") => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/reject`, { method: "POST", headers: JH, body: JSON.stringify({ note }) }).then(j),
   primeMemory: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory`, { cache: "no-store" }).then(j),
   primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
-  newProject: value => {
-    const body = typeof value === "string" ? { repoPath: value } : (value || {});
-    return fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j);
-  },
+  newProject: body => fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
   syncedSessions: (projectId) => fetch(`/api/projects/${projectId}/synced-sessions`).then(j),
   piProjectSynced: name => fetch(`/api/pi-projects/${encodeURIComponent(name)}/synced`).then(j),
   piProjectSyncedPreview: syncId => fetch(`/api/pi-projects/synced/${encodeURIComponent(syncId)}`).then(j),
@@ -96,7 +91,6 @@ export const api = {
     return fetch(`/api/sessions/${encodeURIComponent(id)}/push`, { method: "POST", headers: { ...JH, ...(operationId ? { "x-pi-operation-id": operationId } : {}) }, body: JSON.stringify(body) }).then(j);
   },
   deleteBranch: (projectId, branch, options = {}) => fetch(`/api/projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branch)}`, { method: "DELETE", headers: { ...JH, ...(options?.operationId ? { "x-pi-operation-id": options.operationId } : {}) }, body: JSON.stringify(options || {}) }).then(j),
-  repositorySources: () => fetch("/api/repository-sources").then(j),
   githubRepos: (query = "", page = 1) => fetch(`/api/github/repos?q=${encodeURIComponent(query)}&page=${encodeURIComponent(page)}`).then(j),
   githubPublicRepos: (owner, query = "", page = 1) => {
     const params = new URLSearchParams({ q: query, page: String(page) });
@@ -118,7 +112,6 @@ export const api = {
     return fetch(`/api/projects/${encodeURIComponent(projectId)}/file?${params}`).then(j);
   },
   transcript: (id) => fetch(`/api/sessions/${id}/transcript`).then(j),
-  meta: (id) => fetch(`/api/sessions/${id}/meta`).then(j),
   message: (id, text, mode = "prompt", images = [], clientMessageId = null) => fetch(`/api/sessions/${id}/message`, {
     method: "POST", headers: JH, body: JSON.stringify({ text, mode, images, ...(clientMessageId ? { clientMessageId } : {}) }),
   }).then(j),
