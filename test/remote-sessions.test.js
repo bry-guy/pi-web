@@ -88,13 +88,11 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
   const hub = new EventHub();
   const hubFrames = [];
   hub.addClient(frame => { if (frame.startsWith("id:")) hubFrames.push(JSON.parse(frame.split("\ndata: ")[1])); });
-  const discordEvents = [];
 
   const rs = createRemoteSessions({
     baseUrl: relay.url,
     token: "ctrl-tok",
     hub,
-    onEvent: evt => discordEvents.push(evt),
     log: () => {},
   });
   const app = new Hono();
@@ -156,7 +154,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.text === "ping"), true);
     assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/stop"), true);
 
-    // Streaming events flow onto hub + Discord onEvent, including pi-summarize live working & summary lines.
+    // Streaming events flow onto the hub, including pi-summarize live working & summary lines.
     relay.emitEvent("r-1", { type: "turn_start" });
     relay.emitEvent("r-1", { type: "working_message", message: "Inspecting remote routes…" });
     relay.emitEvent("r-1", {
@@ -171,7 +169,6 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     assert.equal(hubFrames.some(f => f.type === "extension_ui_working" && f.message === "Inspecting remote routes…"), true);
     assert.equal(hubFrames.some(f => f.type === "summary" && f.record?.text === "Inspecting remote routes…"), true);
     assert.equal(hubFrames.some(f => f.type === "text_delta" && f.delta === "hi!"), true);
-    assert.equal(discordEvents.some(e => e.type === "turn_end"), true);
 
     // Ask-user questionnaire stepper walks select + custom input, then submits rpiv answers.
     relay.emitEvent("r-1", {
@@ -241,8 +238,7 @@ test("a watch-only stream reaches the hub under its session id, marked with its 
   const hub = new EventHub();
   const frames = [];
   hub.addClient(frame => { if (frame.startsWith("id:")) frames.push(JSON.parse(frame.split("\ndata: ")[1])); });
-  const notified = [];
-  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, onEvent: evt => notified.push(evt), log: () => {} });
+  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, log: () => {} });
   const app = new Hono();
   registerRemoteSessionRoutes(app, rs);
   app.all("*", c => c.json({ worker: true }));
@@ -271,7 +267,6 @@ test("a watch-only stream reaches the hub under its session id, marked with its 
       assert.deepEqual(await (await app.request(`/sessions/s-1/${path}`, { method, body: method === "POST" ? "{}" : undefined })).json(), { worker: true });
     }
     assert.deepEqual(relay.posted, []);
-    assert.deepEqual(notified, []);
 
     // The device stops publishing without a turn_end (it quit): the turn stops looking like it runs.
     relay.setSessions([]);

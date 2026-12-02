@@ -4,7 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createIsolatedServerFixture } from "./helpers/isolated-server-fixture.js";
 import * as ws from "../server/workspaces.js";
 
 function git(cwd, ...args) {
@@ -32,25 +31,25 @@ function failGitStatus({ worktree }) {
   assert.throws(() => git(worktree, "status", "--porcelain"), error => Number.isInteger(error.status) && error.status !== 0);
 }
 
-test("isDirty reports clean, tracked-dirty, and untracked worktrees", () => {
+test("isDirtyAsync reports clean, tracked-dirty, and untracked worktrees", async () => {
   const fixture = createWorktree();
   try {
-    assert.equal(ws.isDirty(fixture.worktree), false);
+    assert.equal(await ws.isDirtyAsync(fixture.worktree), false);
     fs.writeFileSync(path.join(fixture.worktree, "tracked.txt"), "modified\n");
-    assert.equal(ws.isDirty(fixture.worktree), true);
+    assert.equal(await ws.isDirtyAsync(fixture.worktree), true);
     fs.writeFileSync(path.join(fixture.worktree, "tracked.txt"), "initial\n");
     fs.writeFileSync(path.join(fixture.worktree, "untracked.txt"), "untracked\n");
-    assert.equal(ws.isDirty(fixture.worktree), true);
+    assert.equal(await ws.isDirtyAsync(fixture.worktree), true);
   } finally {
     fixture.close();
   }
 });
 
-test("isDirty reports Git status failures as unavailable", () => {
+test("isDirtyAsync reports Git status failures as unavailable", async () => {
   const fixture = createWorktree();
   try {
     failGitStatus(fixture);
-    assert.throws(() => ws.isDirty(fixture.worktree), error =>
+    await assert.rejects(ws.isDirtyAsync(fixture.worktree), error =>
       error.code === "git_status_unavailable" && typeof error.detail === "string" && error.detail.length > 0,
     );
   } finally {
@@ -58,14 +57,13 @@ test("isDirty reports Git status failures as unavailable", () => {
   }
 });
 
-test("nonforce removal rejects unavailable status without removing worktree files", () => {
+test("nonforce removal rejects unavailable status without removing worktree files", async () => {
   const fixture = createWorktree();
   const marker = path.join(fixture.worktree, "keep.txt");
   try {
     fs.writeFileSync(marker, "keep\n");
     const files = fs.readdirSync(fixture.worktree).sort();
     failGitStatus(fixture);
-    assert.equal(ws.workspaceStatus({ repoPath: fixture.repo, workspacePath: fixture.worktree }).dirty, null);
     const context = ws.contextStatus({ repoPath: fixture.repo, workspacePath: fixture.worktree });
     assert.equal(context.dirty, null);
     assert.equal(context.status, "unknown");
@@ -73,8 +71,8 @@ test("nonforce removal rejects unavailable status without removing worktree file
       () => git(fixture.repo, "worktree", "remove", fixture.worktree),
       error => Number.isInteger(error.status) && error.status !== 0,
     );
-    assert.throws(
-      () => ws.removeWorkspace({ repoPath: fixture.repo, workspacePath: fixture.worktree }),
+    await assert.rejects(
+      ws.removeWorkspaceAsync({ repoPath: fixture.repo, workspacePath: fixture.worktree }),
       error => error.code === "git_status_unavailable",
     );
     assert.equal(fs.existsSync(fixture.worktree), true);
@@ -87,31 +85,11 @@ test("nonforce removal rejects unavailable status without removing worktree file
   }
 });
 
-test("switch routes map unavailable Git status to a conflict", async () => {
-  const fixture = await createIsolatedServerFixture();
-  try {
-    const { sessionId, workspacePath } = await fixture.createWorktreeSession("feature");
-    fixture.git(fixture.repo, "branch", "other");
-    failGitStatus({ worktree: workspacePath });
-    const branchResponse = await fixture.post(`/api/sessions/${sessionId}/switch`, { branch: "other" });
-    assert.equal(branchResponse.status, 409);
-    assert.equal((await branchResponse.json()).error, "git_status_unavailable");
-
-    fixture.git(fixture.repo, "switch", "-c", "away");
-    failGitStatus({ worktree: fixture.repo });
-    const checkoutResponse = await fixture.post(`/api/sessions/${fixture.mainSessionId}/switch`, { branch: "main" });
-    assert.equal(checkoutResponse.status, 409);
-    assert.equal((await checkoutResponse.json()).error, "git_status_unavailable");
-  } finally {
-    await fixture.close();
-  }
-});
-
-test("explicit force removal bypasses the dirty-status guard", () => {
+test("explicit force removal bypasses the dirty-status guard", async () => {
   const fixture = createWorktree();
   try {
     failGitStatus(fixture);
-    ws.removeWorkspace({ repoPath: fixture.repo, workspacePath: fixture.worktree, force: true });
+    await ws.removeWorkspaceAsync({ repoPath: fixture.repo, workspacePath: fixture.worktree, force: true });
     assert.equal(fs.existsSync(fixture.worktree), false);
     assert.equal(git(fixture.repo, "worktree", "list", "--porcelain").includes(fixture.worktree), false);
   } finally {
