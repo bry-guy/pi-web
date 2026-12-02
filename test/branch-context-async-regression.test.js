@@ -133,9 +133,9 @@ exec "$PI_TEST_REAL_GIT" "$@"
       assert.equal(available.status, 200, JSON.stringify(available.body));
       return outcome.value;
     };
-    for (const name of ["feature/async", " spaced "]) assert.equal(await ws.validateBranchNameAsync(name), ws.validateBranchName(name));
+    for (const name of ["feature/async", " spaced "]) assert.equal(await ws.validateBranchNameAsync(name), name.trim());
     for (const name of ["-bad", "bad..name", "bad/"]) await assert.rejects(ws.validateBranchNameAsync(name), error => error.code === "bad_branch");
-    assert.deepEqual(await ws.prepareMainAsync(repo, { fetch: false }), ws.prepareMain(repo, { fetch: false }));
+    assert.deepEqual(await ws.prepareMainAsync(repo, { fetch: false }), { branch: "main", upstream: null, fetched: false, fastForwarded: false });
     git(repo, "switch", "-c", "checkout-other");
     await command({ unheld: true });
     const created = await held("read", `/api/projects/${projectId}/sessions`, { branch: "created-async", baseBranch: "main" });

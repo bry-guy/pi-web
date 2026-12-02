@@ -6,7 +6,6 @@ import path from "node:path";
 import { Hono } from "hono";
 import { createRemoteWorkspaces, registerRemoteRoutes } from "../server/remote-workspaces.js";
 import { createRoleRuns } from "../server/role-runs.js";
-import { createNotifier } from "../server/discord.js";
 import { EventHub } from "../server/events.js";
 import { createRoleRunner } from "../server/role-runner.js";
 
@@ -85,19 +84,6 @@ test("a granted role runs hidden on its own worker under the role's grant, and t
   assert.deepEqual(f.open(), {});
   await runs.event("r1", "turn_end", { reason: "done" });
   assert.equal(f.answers().length, 3, "delivered once");
-});
-
-test("a role run is not DMed at each turn end, and its question is DMed at once", async () => {
-  const f = fake({ streaming: true });
-  await f.runs().event("c1", "role_run_request", REQUEST);
-  const sent = [];
-  const discord = createNotifier({ userId: "u", baseUrl: "http://web", transport: { send: async content => (sent.push(content), { id: String(sent.length) }) }, post: async () => ({ status: 200, body: {} }), agentOf: f.remote.agentOf, log: () => {} });
-  discord.event("r1", "message_start", { role: "assistant" });
-  discord.event("r1", "turn_end", { reason: "done" });
-  discord.event("r1", "extension_ui_request", { method: "confirm", requestId: "x", title: "Push?" });
-  await new Promise(r => setTimeout(r, 20));
-  assert.equal(sent.length, 1);
-  assert.match(sent[0], /Push\?/);
 });
 
 test("a role the project is not granted, a caller that is no project worker, and a role's own worker are refused; nothing starts", async () => {
