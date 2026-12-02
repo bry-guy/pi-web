@@ -21,7 +21,7 @@ test("merge-local refuses dirty worktree changes without cleanup", async () => {
   const worktreeHead = fixture.git(worktree, "rev-parse", "HEAD").trim();
   const branchHead = fixture.git(fixture.repo, "rev-parse", `refs/heads/${branch}`).trim();
   const status = fixture.git(worktree, "status", "--short");
-  const worktrees = ws.listWorktrees(fixture.repo);
+  const worktrees = await ws.listWorktreeRecordsAsync(fixture.repo);
   const binding = loadBindings()[sessionId];
   const meta = await (await fixture.get(`/api/sessions/${sessionId}/meta`)).json();
 
@@ -34,7 +34,7 @@ test("merge-local refuses dirty worktree changes without cleanup", async () => {
   assert.equal(fixture.git(worktree, "rev-parse", "HEAD").trim(), worktreeHead);
   assert.equal(fixture.git(fixture.repo, "rev-parse", `refs/heads/${branch}`).trim(), branchHead);
   assert.equal(fixture.git(worktree, "status", "--short"), status);
-  assert.deepEqual(ws.listWorktrees(fixture.repo), worktrees);
+  assert.deepEqual(await ws.listWorktreeRecordsAsync(fixture.repo), worktrees);
   assert.deepEqual(loadBindings()[sessionId], binding);
   assert.deepEqual(await (await fixture.get(`/api/sessions/${sessionId}/meta`)).json(), meta);
 });
@@ -75,7 +75,7 @@ test("retired merge route returns 404 without changing Git or session state", as
   const mainHead = fixture.git(fixture.repo, "rev-parse", "HEAD").trim();
   const worktreeHead = fixture.git(worktree, "rev-parse", "HEAD").trim();
   const branchHead = fixture.git(fixture.repo, "rev-parse", `refs/heads/${branch}`).trim();
-  const worktrees = ws.listWorktrees(fixture.repo);
+  const worktrees = await ws.listWorktreeRecordsAsync(fixture.repo);
   const binding = loadBindings()[sessionId];
   const meta = await (await fixture.get(`/api/sessions/${sessionId}/meta`)).json();
 
@@ -85,7 +85,7 @@ test("retired merge route returns 404 without changing Git or session state", as
   assert.equal(fixture.git(worktree, "rev-parse", "HEAD").trim(), worktreeHead);
   assert.equal(fixture.git(fixture.repo, "rev-parse", `refs/heads/${branch}`).trim(), branchHead);
   assert.equal(fs.readFileSync(feature, "utf8"), "committed feature\n");
-  assert.deepEqual(ws.listWorktrees(fixture.repo), worktrees);
+  assert.deepEqual(await ws.listWorktreeRecordsAsync(fixture.repo), worktrees);
   assert.deepEqual(loadBindings()[sessionId], binding);
   assert.deepEqual(await (await fixture.get(`/api/sessions/${sessionId}/meta`)).json(), meta);
 });

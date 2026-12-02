@@ -40,7 +40,7 @@ Every chat and project runs in a worker. web alone is still a complete app: with
 
 **pi-sync (optional)**: set `PI_SYNC_SERVER_URL` (or `sync.serverUrl` in `config.json`) to a pi-syncd server. web then lists the projects your other devices synced, with their conversations. With `PI_SYNC_REMOTE_TOKEN` set too, a Pi session outside a pi project can opt in to remote control with `/remote on` on its device, and web lists it; and a synced conversation whose turn runs on another device shows that turn's text as it is written (watch-only: nothing can be sent to that device from web). → [Optional integrations](docs/configuration.md#optional-integrations)
 
-**workspaced**: the same `WORKSPACED_TOKEN` and a provider. With `WORKSPACED_PROVIDER=local`, workers are child processes. With `kubernetes`, each worker is a pod with its own PVC, and you also set `WORKSPACE_IMAGE` and RBAC. Optional: `WORKSPACED_GRANTS` (what each project's worker may hold) and `WORKSPACED_MAX_AWAKE` (default 3; the Compose files set 2. The least recently used idle worker sleeps to make room). → [workspaced](docs/workspaced.md)
+**workspaced**: the same `WORKSPACED_TOKEN` and a provider. With `WORKSPACED_PROVIDER=local`, workers are child processes. With `kubernetes`, each worker is a pod with its own PVC, and you also set `WORKSPACE_IMAGE` and RBAC. Optional: `WORKSPACED_GRANTS` (what each project's worker may hold) and `WORKSPACED_MAX_AWAKE` (default 3; Compose sets 2. The least recently used idle worker sleeps to make room). → [workspaced](docs/workspaced.md)
 
 **workers**: nothing to deploy. Each project brings its own tools (`mise.toml`, `script/bootstrap`, …) installed by its **setup** hook. Secrets and cluster access come from the grant you pick when adding the repository. For OS packages, build a derived image (`FROM ghcr.io/bry-guy/pi-ez-web`) and set `WORKSPACE_IMAGE`. → [worker](docs/worker.md)
 
@@ -50,7 +50,7 @@ web's environment variables are in [Environment variables](docs/configuration.md
 
 You need Docker with the Compose plugin.
 
-**1. web only.** One container; each chat and project runs in a worker process inside it.
+One container; each chat and project runs in a worker process inside it.
 
 ```sh
 git clone https://github.com/bry-guy/pi-web.git && cd pi-web
@@ -59,16 +59,9 @@ docker compose up --build -d
 
 Open <http://127.0.0.1:3141>. In **Settings**, sign in to a model provider, then use **Projects → Git URL** to clone a public repository and start a chat.
 
-**2. Separate workspaced.** Moves the workers to a workspaced container of their own.
+Workers in Compose run as processes in the same container and user, so this separates state, not trust. For real isolation (own pod, volume, ServiceAccount, egress policy), run workspaced with `WORKSPACED_PROVIDER=kubernetes`; see [workspaced](docs/workspaced.md#grants).
 
-```sh
-echo "WORKSPACED_TOKEN=$(openssl rand -hex 32)" >> .env
-docker compose -f compose.yaml -f compose.workers.yaml up --build -d
-```
-
-Workers in Compose share one container and one user, so this separates state, not trust. For real isolation (own pod, volume, ServiceAccount, egress policy), run workspaced with `WORKSPACED_PROVIDER=kubernetes`; see [workspaced](docs/workspaced.md#grants).
-
-State lives in the `pi-ez-web-data` and `pi-ez-workspaced-data` volumes. Compose prefixes their names with the folder name. `docker compose down` keeps them; `down --volumes` deletes them.
+State lives in the `pi-ez-web-data` volume. Compose prefixes its name with the folder name. `docker compose down` keeps it; `down --volumes` deletes it.
 
 ## Access from another device
 

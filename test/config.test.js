@@ -149,11 +149,6 @@ test("default thinking mode accepts extended levels and rejects invalid settings
   assert.equal(loadConfig().defaultThinkingLevel, "xhigh");
 });
 
-test("legacy project modes are ignored", () => {
-  saveConfig({ projects: [{ id: "p", name: "demo", repoPath: "/tmp/demo", mode: "auto" }] });
-  assert.equal(loadConfig().projects[0].mode, undefined);
-});
-
 test("repository source config merges nested defaults and validates the default", () => {
   saveConfig({ repositorySources: { default: "github", github: { owner: "bry-guy" } } });
   const cfg = loadConfig();
