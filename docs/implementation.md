@@ -154,7 +154,3 @@ repository cloning and public HTTPS Git URLs.
 `defaultModel: null` means Automatic; an explicit default must be currently
 available. Chats and project sessions can be created without a model and return
 `409 model_required` on the first prompt when no provider is usable.
-
-The design (tokens, screens, event contract) is preserved in the [Revision 2
-design handoff](../design/revision-2/README.md); the UI is a direct port of the
-approved prototype.
