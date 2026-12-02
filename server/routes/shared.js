@@ -1,9 +1,9 @@
 import path from "node:path";
 import {
-  chatsDir, githubConfig, loadBindings, loadConfig, newId, normalizeHookSets, normalizeHooks, normalizePiConfig, normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath, saveBindings, saveConfig, sessionSlug, slug, syncConfig, syncSettingsState, worktreeTarget,
+  chatsDir, githubConfig, loadBindings, loadConfig, newId, normalizeHookSets, normalizeHooks, normalizePiConfig, normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath, saveBindings, saveConfig, slug, syncConfig, syncSettingsState, worktreeTarget,
 } from "../config.js";
 import { chatsState, projectState, sessionWorkspace, sessionsUsingWorkspace, sessionsUsingWorkspaceAsync } from "../domain.js";
-import { closeSession, findProjectByWorkspace, findProjectByWorkspaceAsync, returnSessionToMain } from "../lifecycle.js";
+import { closeSession, findProjectByWorkspace, findProjectByWorkspaceAsync } from "../lifecycle.js";
 import * as ws from "../workspaces.js";
 import { AuthFlowManager } from "../auth-flows.js";
 import { assertRepositoryIdentity, withRepositoryAdmission as runRepositoryAdmission } from "../repository-admission.js";
@@ -63,18 +63,6 @@ export function settingsState(cfg, github) {
       editable: !process.env.PI_WEB_GITHUB_OWNER,
     },
   };
-}
-
-export async function suggestedWorktreeBranch(repoPath, sessionId, sup) {
-  const records = await sup.transcript(sessionId);
-  const firstMessage = records.find(record => record.role === "user")?.text || "";
-  const base = sessionSlug(firstMessage);
-  const branches = await ws.listBranchesAsync(repoPath);
-  if (!branches.includes(base)) return base;
-  for (let n = 2; ; n++) {
-    const candidate = `${base}-${n}`;
-    if (!branches.includes(candidate)) return candidate;
-  }
 }
 
 export function projectContext(project, requestedId) {
