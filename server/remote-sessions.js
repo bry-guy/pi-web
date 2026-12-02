@@ -23,7 +23,7 @@ function sessionDisplayTitle(meta) {
   return cwd || `Session ${String(meta?.sessionId || "").slice(-8)}`;
 }
 
-export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetchImpl = globalThis.fetch, log = console.log } = {}) {
+export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalThis.fetch, log = console.log } = {}) {
   const root = String(baseUrl || "").replace(/\/+$/, "");
   const live = new Map(); // sessionId -> normalized SessionMeta
   const known = new Map(); // sessionId -> last-seen SessionMeta (for offline banners)
@@ -68,9 +68,7 @@ export function createRemoteSessions({ baseUrl, token, hub, onEvent = null, fetc
   }
 
   function emitEvent(sessionId, type, data = {}) {
-    const evt = hub?.emit(sessionId, type, data);
-    onEvent?.({ sessionId, type, ...data });
-    return evt;
+    return hub?.emit(sessionId, type, data);
   }
 
   function clearStepper(sessionId, notifyResolved = true) {
