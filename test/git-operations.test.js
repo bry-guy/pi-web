@@ -81,16 +81,15 @@ test("network Git operations use protocol credentials without changing Git seman
   const events = [];
   try {
     await withEnvironment(environment, async () => {
-      ws.prepareMain(repo, { report: event => events.push(event) });
       await ws.prepareMainAsync(repo, { report: event => events.push(event) });
       await ws.fetchRepositoryAsync(repo, { report: event => events.push(event) });
-      ws.pullWorkspace(repo);
+      await ws.pullWorkspaceAsync(repo);
       git(repo, "switch", "feature");
-      ws.pushWorkspace(repo, { report: event => events.push(event) });
+      await ws.pushWorkspaceAsync(repo, { report: event => events.push(event) });
     });
 
     const records = fs.readFileSync(trace, "utf8").trim().split(/\r?\n/).map(line => line.split("\t"));
-    assert.deepEqual(records.map(record => record[0]), ["fetch", "fetch", "fetch", "pull", "push"]);
+    assert.deepEqual(records.map(record => record[0]), ["fetch", "fetch", "pull", "push"]);
     for (const record of records) {
       assert.equal(record[1], "0");
       assert.equal(record[2], "");
@@ -100,7 +99,6 @@ test("network Git operations use protocol credentials without changing Git seman
       assert.equal(record[6], "credential.https://github.com.helper");
     }
     assert.deepEqual(records.map(record => record[7]), [
-      "fetch --prune origin",
       "fetch --prune origin",
       "fetch --all --prune",
       "pull --ff-only",

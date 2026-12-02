@@ -3,14 +3,13 @@
 // are derived from those entries (or their known parent while an entry is
 // streaming), so a snapshot and its replay address the same records.
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { exportSyncEnvironment, loadBindings, loadConfig, prepareSessionVisibilityReplacement } from "../config.js";
 import { commandInfo, parseSlashCommand } from "../commands.js";
 import { activityFromEntry, activityFromToolResult, normalizeActivity } from "../activity.js";
 import { SubagentActivityStore } from "../subagent-activity.js";
-import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, isPiAntigravitySource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
+import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
 import { PRIME_SESSION } from "../follow-ups.js";
 import { GitHubClient } from "../github.js";
 import { findProjectByWorkspace } from "../lifecycle.js";
@@ -48,8 +47,6 @@ export function isPackageSetupFailure(error) {
 }
 
 // Subscription providers that ship as Pi extensions. Only their providers are taken, not their tools or commands.
-const PI_ANTIGRAVITY_EXTENSION = path.join(path.dirname(createRequire(import.meta.url).resolve("pi-antigravity/package.json")), "src", "index.ts");
-
 async function registerExtensionProviders(SDKModule, runtime, extensionPaths) {
   const loader = new SDKModule.DefaultResourceLoader({
     cwd: process.cwd(),
@@ -151,16 +148,14 @@ export class RealSupervisor {
     return (settingsManager.getGlobalSettings().packages || []).some(pkg => isAntigravityBridgeSource(sourceOf(pkg)));
   }
 
-  // pi-antigravity and the bridge both register the `antigravity` provider, and Pi merges a second registration
-  // into the first key by key, so only one of them may ever register: the bridge when it is configured.
+  // The bridge's `antigravity` provider registers with the model runtime when the bridge is configured.
   async _providerExtensions(SDKModule) {
     this.antigravityBridge = await this._antigravityBridgeConfigured(SDKModule);
-    if (!this.antigravityBridge) return [PI_ANTIGRAVITY_EXTENSION];
+    if (!this.antigravityBridge) return [];
     const agentDir = SDKModule.getAgentDir();
     await this.updatePackages();
     const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
     const { extensions } = await new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }).resolve();
-    this.piAntigravityPaths = new Set(extensions.filter(extension => isPiAntigravitySource(extension.metadata?.source)).map(extension => extension.path));
     return extensions.filter(extension => extension.enabled && isAntigravityBridgeSource(extension.metadata?.source)).map(extension => extension.path);
   }
 
@@ -324,7 +319,6 @@ export class RealSupervisor {
       // A prime's session web collects follow-ups from (marked when web created it) also gets the follow-up tools.
       const prime = (sessionManager.getEntries?.() || []).some(entry => entry.type === "custom" && entry.customType === PRIME_SESSION);
       const bridge = !!this.antigravityBridge;
-      const piAntigravity = bridge ? this.piAntigravityPaths || new Set() : new Set();
       const extensionPaths = [WEB_SUBAGENT_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
       const resolved = await this.piConfiguration.resolve();
       const configuredPackages = Array.isArray(resolved.settings?.packages) ? resolved.settings.packages : [];
@@ -341,18 +335,13 @@ export class RealSupervisor {
           agentDir,
           settingsManager,
           additionalExtensionPaths: extensionPaths,
-          ...(syncExtensionPath || bridge ? { extensionsOverride: result => ({
+          ...(syncExtensionPath ? { extensionsOverride: result => ({
             ...result,
             extensions: result.extensions.filter(extension => (
-              !syncExtensionPath ||
               !extension.commands?.has("sync") ||
               path.resolve(extension.path || "") === path.resolve(syncExtensionPath) ||
               !/(?:^|[/\\])pi-sync[/\\](?:.*[/\\])?extensions[/\\]sync\.[jt]s$/.test(extension.path || "")
-            ) && !piAntigravity.has(extension.path)),
-            // A dropped extension's provider was queued while it loaded; Pi registers the queue regardless.
-            runtime: Object.assign(result.runtime, {
-              pendingProviderRegistrations: result.runtime.pendingProviderRegistrations.filter(item => !piAntigravity.has(item.extensionPath)),
-            }),
+            )),
           }) } : {}),
         });
         if (resolveOnly) {
