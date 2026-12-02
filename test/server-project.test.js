@@ -254,7 +254,7 @@ test("bang mappings follow worktree and fork bindings", async () => {
     const cfg = loadConfig();
     cfg.projects.find(item => item.id === created.id).environment = { PROJECT_VALUE: "PROJECT_WORKSPACE_SOURCE" };
     saveConfig(cfg);
-    const worktree = await (await fixture.post(`/api/sessions/${created.sessionId}/worktree`, { branch: "feat/environment" })).json();
+    const worktree = await (await fixture.post(`/api/sessions/${created.sessionId}/branch-context`, { branch: "feat/environment" })).json();
     const bang = async id => {
       const response = await fixture.post(`/api/sessions/${id}/bang`, { cmd: "printf '%s' \"$PROJECT_VALUE\"" });
       assert.equal(response.status, 200, await response.clone().text());
@@ -306,9 +306,9 @@ test("project creation: first session on the checkout branch", async () => {
   assert.deepEqual(project.remoteBranches, []);
 });
 
-test("explicit worktree action re-homes the session and exposes shared workspace state", async () => {
+test("branch-context re-homes the session and exposes shared workspace state", async () => {
   const created = await fixture.createProject({ repoPath: fixture.repo });
-  const response = await fixture.post(`/api/sessions/${created.sessionId}/worktree`, { branch: "feat/json" });
+  const response = await fixture.post(`/api/sessions/${created.sessionId}/branch-context`, { branch: "feat/json" });
   assert.equal(response.status, 200);
   const { branch, workspacePath } = await response.json();
   assert.equal(branch, "feat/json");
@@ -319,7 +319,7 @@ test("explicit worktree action re-homes the session and exposes shared workspace
 
 test("file explorer rejects traversal and Git metadata paths", async () => {
   const created = await fixture.createProject({ repoPath: fixture.repo });
-  const worktree = await (await fixture.post(`/api/sessions/${created.sessionId}/worktree`, { branch: "feat/json" })).json();
+  const worktree = await (await fixture.post(`/api/sessions/${created.sessionId}/branch-context`, { branch: "feat/json" })).json();
   const traversal = await fixture.get(`/api/projects/${created.id}/file?branch=feat%2Fjson&path=..%2Fpackage.json`);
   assert.equal(traversal.status, 400);
   assert.equal((await traversal.json()).error, "invalid_file_path");

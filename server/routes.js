@@ -7,7 +7,7 @@ import {
   chatsDir, loadBindings, loadConfig, newId, normalizeHookSets, normalizeHooks, normalizePiConfig, normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath, saveBindings, saveConfig, slug, syncConfig, worktreeRoot, worktreeTarget,
 } from "./config.js";
 import { chatsListing, chatsState, folderState, projectState, sessionWorkspace, sessionsUsingWorkspaceAsync } from "./domain.js";
-import { cleanupCandidate, closeSession, restoreSession, findProjectByWorkspace, findProjectByWorkspaceAsync, returnSessionToMain } from "./lifecycle.js";
+import { cleanupCandidate, closeSession, restoreSession, findProjectByWorkspace, findProjectByWorkspaceAsync } from "./lifecycle.js";
 import { hub } from "./events.js";
 import * as ws from "./workspaces.js";
 import { AuthFlowManager } from "./auth-flows.js";
@@ -23,7 +23,7 @@ import { readLogs, logFileName } from "./logging.js";
 import { assertRepositoryIdentity } from "./repository-admission.js";
 import {
   err, safe, withRepositoryAdmission, formatDuration,
-  repositorySourceState, settingsState, suggestedWorktreeBranch,
+  repositorySourceState, settingsState,
   projectContext, projectContextAsync, requestedContext, requestedContextAsync, bindSessionToContext, bindRehomedSession,
   boundProject, branchContext, branchContextAsync, primaryBranch, ensureBranchContext, sessionBelongsToProject,
 } from "./routes/shared.js";
@@ -60,12 +60,8 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   const authFlows = new AuthFlowManager(sup);
   const github = new GitHubClient();
   const githubFlows = new GitHubDeviceFlowManager(github);
-  let remote = null;
-  const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, {
-    hub,
-    onEvent: evt => remote?.notifyDiscordEvent?.(evt),
-  });
-  remote = remoteWorkspacesFromEnv(process.env, { hub, github, sup, remoteSessions });
+  const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, { hub });
+  const remote = remoteWorkspacesFromEnv(process.env, { hub, github, sup });
   if (remote) runDoorFromEnv(process.env, remote);
   const deps = {
     remote, remoteSessions, sup, extensionUi, hub, roleRunner, github, githubFlows, authFlows, guardedWorkspaceSessions,
@@ -74,12 +70,12 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath,
     saveBindings, saveConfig, slug, syncConfig, worktreeRoot, worktreeTarget,
     chatsListing, chatsState, folderState, projectState, sessionWorkspace, sessionsUsingWorkspaceAsync,
-    cleanupCandidate, closeSession, restoreSession, findProjectByWorkspace, findProjectByWorkspaceAsync, returnSessionToMain,
+    cleanupCandidate, closeSession, restoreSession, findProjectByWorkspace, findProjectByWorkspaceAsync,
     normalizeGitHubOwner, cloneRepository, DEFAULT_DIFF_TARGET, readFileTree, readFileTreeAsync, readFileView, readFileViewAsync,
     hookResult, projectHooks, runHook, resolveProjectEnvironment, gitCredentialEnvironment,
     createOperationReporter, operationRequestId, readLogs, logFileName, assertRepositoryIdentity,
     err, safe, withRepositoryAdmission, formatDuration, repositorySourceState, settingsState,
-    suggestedWorktreeBranch, projectContext, projectContextAsync, requestedContext, requestedContextAsync,
+    projectContext, projectContextAsync, requestedContext, requestedContextAsync,
     bindSessionToContext, bindRehomedSession, boundProject, branchContext, branchContextAsync,
     primaryBranch, ensureBranchContext, sessionBelongsToProject,
   };

@@ -9,8 +9,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { chatTransfer } from "./chat-transfer.js";
-import { discordFromEnv } from "./discord.js";
 import { createPrimes, runDoorConfig } from "./run-door.js";
 import { createRoleRuns } from "./role-runs.js";
 import { remoteConversationPreview, remoteConversationsForProject, syncedProjects as syncedProjectsFromServer } from "./pi-sync.js";
@@ -38,21 +36,14 @@ export function remoteWorkspacesFromEnv(env, deps) {
   }
   const modelAuthPath = path.join(env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi", "agent"), "auth.json");
   const cachePath = env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "remote-projects.json") : null;
-  let discord = null, primes = null, roleRuns = null;
-  const remoteSessions = deps.remoteSessions || null;
-  const onEvent = (...a) => { discord?.event(...a); primes?.event(...a); roleRuns?.event(...a); };
-  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, transfer: chatTransfer(), syncedProjects: syncedProjectsFromServer, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
+  let primes = null, roleRuns = null;
+  const onEvent = (...a) => { primes?.event(...a); roleRuns?.event(...a); };
+  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, syncedProjects: syncedProjectsFromServer, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
   // role_agent calls from project sessions: the role runs hidden on its own worker and answers the caller.
   roleRuns = createRoleRuns({ remote, path: cachePath ? path.join(path.dirname(cachePath), "role-runs.json") : null });
   // The run door's agents are primes: each run reports into the agent's one conversation.
   const { entries } = runDoorConfig(env);
-  primes = entries ? createPrimes({ entries, remote, dm: (...a) => discord?.runReport(...a), wakePath: env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "wake-list.json") : null }) : null;
-  discord = discordFromEnv(env, {
-    post: (id, subpath, body) => (remoteSessions?.owns(id) || remoteSessions?.wasKnown(id) ? remoteSessions.sessionPost(id, subpath, body) : remote.sessionPost(id, subpath, body)),
-    titleOf: id => remoteSessions?.sessionTitle(id) || remote.sessionTitle(id),
-    agentOf: remote.agentOf,
-  });
-  remote.notifyDiscordEvent = evt => discord?.event(evt);
+  primes = entries ? createPrimes({ entries, remote, wakePath: env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "wake-list.json") : null }) : null;
   // Connecting to the workers' events checks for runs that ended while web was down.
   if (primes) remote.refresh().catch(() => {});
   remote.primes = () => primes?.list() || [];
@@ -64,11 +55,6 @@ export function remoteWorkspacesFromEnv(env, deps) {
     for (const timer of timers) timer.unref?.();
     const stop = remote.stop;
     remote.stop = () => { stop(); primes.stop(); for (const timer of timers) clearTimeout(timer); };
-  }
-  if (discord) {
-    const stop = remote.stop;
-    remote.stop = () => { stop(); discord.stop(); };
-    process.once("exit", () => discord.stop());
   }
   return remote;
 }
@@ -92,7 +78,6 @@ export function embeddedWorkspaced(env, { log = console.log } = {}) {
   return { url: "http://workspaced.internal", token, fetchImpl };
 }
 
-// transfer: web's own earlier chats to copy into the chats worker (chat-transfer.js), or null.
 // Workers get OAuth logins without the refresh token: web is the only refresher. A worker that refreshed
 // would spend the shared refresh token and could not save the new one (read-only), signing everyone out.
 export const WORKER_REFRESH_TOKEN = "refreshed-by-pi-web";
@@ -106,7 +91,7 @@ export function workerModelAuth(content) {
   return JSON.stringify(auth, null, 2);
 }
 
-export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, transfer = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
+export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
   const owners = { project: new Map(), session: new Map() };
 
   // pi projects with synced conversations (pi-sync), so a project not on web yet is still listed.
@@ -148,7 +133,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   // Agent sessions: sessionId → { agent, kind }. kind "agent": created with `agent: "<name>"` (older files hold
   // the bare name); "run": a run-door run, hidden, reporting into its prime's one "conversation".
   // A run also holds `started` (ISO time) and the `worker` it was created on, gets `reported: true` and its
-  // `outcome` once its report is in the conversation, and `dmed: true` once DMed. A run a follow-up started holds
+  // `outcome` once its report is in the conversation. A run a follow-up started holds
   // its note as `followUp` and its place in a row of follow-up runs as `depth` (1 for the first).
   const agentsPath = cachePath ? path.join(path.dirname(cachePath), "agent-sessions.json") : null;
   let agents = {};
@@ -165,10 +150,10 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       : kind === "conversation" ? { agent: name.trim().slice(0, 100), kind } : name.trim().slice(0, 100);
     saveAgents();
   }
-  // `reported`: the report is in the conversation (with the run's `outcome`); `dmed`: it was DMed.
-  function markReported(id, key = "reported", outcome = null) {
+  // `reported`: the report is in the conversation (with the run's `outcome`).
+  function markReported(id, outcome = null) {
     if (agents[id]?.kind !== "run") return;
-    agents[id][key] = true;
+    agents[id].reported = true;
     if (outcome) agents[id].outcome = outcome;
     saveAgents();
   }
@@ -217,7 +202,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     for (const projects of Object.values(snapshots)) for (const p of projects) { const hit = find(p.sessions); if (hit) return hit; }
     return chatSnapshot.find(s => s.id === id) || null;
   }
-  const sessionTitle = id => sessionNode(id)?.title || null;
 
   const call = (path, init = {}) => {
     const signal = init.signal ?? (callTimeoutMs > 0 ? AbortSignal.timeout(callTimeoutMs) : undefined);
@@ -301,7 +285,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   // Remote projects and chats for /api/state; also refreshes ownership and event streams.
   // Only running workers are polled or streamed: web must never wake a worker.
   async function refresh() {
-    maybeMoveChats();
     let all;
     try { all = await list(); } catch { return { projects: [], chats: [] }; }
     const known = new Set(all.map(w => w.name));
@@ -411,22 +394,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     const body = await res.json().catch(() => ({ error: "workspace_unavailable" }));
     if (res.ok && body.id) { owners.session.set(body.id, CHATS); markAgent(body.id, agentIn(text)); }
     return c.json(body, res.status);
-  }
-
-  // Web's earlier in-process chats move to the chats worker once; until then web still serves them.
-  let moving = null;
-  let lastMoveAttempt = -Infinity;
-  function maybeMoveChats() {
-    if (!transfer?.pending() || moving || Date.now() - lastMoveAttempt < 60_000) return;
-    lastMoveAttempt = Date.now();
-    moving = (async () => {
-      await ensureChats();
-      const count = await transfer.run(async item => {
-        const res = await call(workerPath(CHATS, "/chats/import"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(item) });
-        if (!res.ok) throw new Error(`import answered ${res.status}`);
-      });
-      log(`pi-ez-web: moved ${count} chat files to the chats worker`);
-    })().catch(e => log(`pi-ez-web: could not move chats to the chats worker yet: ${e.message}`)).finally(() => { moving = null; });
   }
 
   // Settings → Pi applies to the chats worker (project workers keep their own setup).
@@ -551,7 +518,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       return c.json({ error: "workspace_unavailable", workspace: name }, 502);
     }
     if (name === CHATS && res.status >= 502) chatsAwake = false;
-    // Turn-end and question notices (Discord) need this worker's events even with no browser polling /api/state.
+    // Run reports and role runs need this worker's events even with no browser polling /api/state.
     if (res.ok && (creating || (c.req.method === "POST" && /^\/sessions\/[^/]+\/message$/.test(rest)))) subscribe(name);
     const out = new Headers(res.headers);
     for (const h of DROP_HEADERS) out.delete(h);
@@ -763,7 +730,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
 
   return {
     list, waitReady, createSession,
-    wake, projectSynced, syncedPreview, sessionPost, sessionGet, sessionTitle, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
+    wake, projectSynced, syncedPreview, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
     projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushGitHubAuth, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
     stop() { stopped = true; clearInterval(modelAuthTimer); for (const c of streams.values()) c.abort(); },
   };
