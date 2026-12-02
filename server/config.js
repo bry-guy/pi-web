@@ -254,7 +254,7 @@ export function loadConfig() {
   const github = sources.github && typeof sources.github === "object" ? sources.github : {};
   const projects = (Array.isArray(raw.projects) ? raw.projects : DEFAULTS.projects).map(project => {
     if (!project || typeof project !== "object" || Array.isArray(project)) return project;
-    const { mode: _legacyMode, ...current } = project;
+    const current = { ...project };
     if (Object.hasOwn(current, "environment")) current.environment = normalizeProjectEnvironment(current.environment);
     return current;
   });
@@ -420,16 +420,6 @@ export function prepareSessionVisibilityReplacement(sourceId, targetId, fallback
       };
     },
   };
-}
-
-export function sessionSlug(firstMessage) {
-  const slug = String(firstMessage || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/g, "");
-  return `session/${slug || "chat"}`;
 }
 
 export function slug(s) {
