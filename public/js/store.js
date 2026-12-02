@@ -95,7 +95,6 @@ export const store = {
     repoPickerSource: null,
     projectMenu: null,         // { projectId } while the Project menu is open
     sessionPicker: null,       // { projectId, mode: "new"|"switch"|"fork", sourceSessionId, branch, name }
-    sessionPickerContextId: null,
     sessionPickerError: null,
     query: "",
     repoQuery: "",
@@ -146,8 +145,7 @@ export const store = {
     settingsCategory: null,  // Settings page; null = category list (mobile) or the default page (desktop)
     workers: null,           // workspaced inventory for the Settings → Workers page
     workersError: null,
-    repos: [],
-    reposRoot: null,     // configured directory scanned by /api/repos
+    reposRoot: null,     // folder new repositories are cloned into
     reposRootSource: "default", // default | config | environment
     files: [],
     queued: {},              // sessionId -> { steering: [text], followUp: [text] } (queue_update)

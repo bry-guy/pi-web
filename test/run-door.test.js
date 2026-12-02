@@ -237,8 +237,7 @@ test("a prime's runs are hidden runs reporting into one conversation, created on
   const entries = runDoorConfig({ PI_WEB_RUN_PORT: "4000", PI_WEB_RUN_TOKENS: JSON.stringify([{ ...ENTRIES[1], model: "anthropic/claude-haiku-5-5" }]) }).entries;
   const logs = [];
   const app = createRunDoor({ entries, remote: fake.remote, log: () => {} });
-  const dms = [];
-  const primes = createPrimes({ entries, remote: fake.remote, dm: (...a) => dms.push(a), log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
+  const primes = createPrimes({ entries, remote: fake.remote, log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
   const notes = () => fake.calls.filter(c => c[1].endsWith("/note"));
   const creates = () => fake.calls.filter(c => c[1] === "/projects/pp-labrat/sessions").map(c => c[2]);
   try {
@@ -257,7 +256,6 @@ test("a prime's runs are hidden runs reporting into one conversation, created on
       text: `${label(s1, "finished")}\n\nAll quiet (s1).`,
       details: { agent: "labrat", run: "s1", outcome: "done", head: `**${s1}** · ended 2026-11-22 08:00 UTC · [open the run](/?s=s1)` },
     });
-    assert.deepEqual(dms, [["s1", { reason: "done", error: undefined, text: "All quiet (s1).", target: "s2" }]], "DMed once, linked to the conversation");
     assert.equal(fake.remote.agentOf("s1").reported, true);
 
     // Run 2 (?model=) failed: same conversation, which End idle had archived, so it is restored first.
@@ -289,8 +287,8 @@ test("a run that ended while web was not listening is reported once when web con
   const cachePath = path.join(mkdtempSync(path.join(tmpdir(), "primes-")), "remote-projects.json");
   const fake = primeWorkspaced(cachePath);
   const { entries } = runDoorConfig({ PI_WEB_RUN_PORT: "4000", PI_WEB_RUN_TOKENS: JSON.stringify([ENTRIES[1]]) });
-  const dms = [], logs = [];
-  const primes = createPrimes({ entries, remote: fake.remote, dm: (...a) => dms.push(a), log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
+  const logs = [];
+  const primes = createPrimes({ entries, remote: fake.remote, log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
   const notes = () => fake.calls.filter(c => c[1].endsWith("/note"));
   const add = (id, s) => { fake.sessions.set(id, { name: `labrat: ${id}`, ...s }); fake.remote.markAgent(id, "labrat", "run"); };
   try {
@@ -305,18 +303,17 @@ test("a run that ended while web was not listening is reported once when web con
     assert.deepEqual(notes().map(c => [c[1], c[2].details.run, c[2].details.outcome]), [[`/sessions/${conv}/note`, "r1", "done"], [`/sessions/${conv}/note`, "r2", "errored"]]);
     assert.ok(notes()[0][2].text.endsWith("x\n\n…(truncated, open the run)") && notes()[0][2].text.length < 210 * 1024, "a long reply is cut, not refused");
     assert.match(notes()[1][2].text, /\n\nFailed: 529 overloaded$/);
-    assert.deepEqual(dms.map(d => [d[0], d[1].reason, d[1].target]), [["r1", "done", conv], ["r2", "errored", conv]]);
     assert.deepEqual(fake.remote.unreportedRuns(), ["r3", "r4"], "still running, or no brief yet");
     assert.equal(logs.filter(l => l.includes("not listening")).length, 2);
   } finally { fake.remote.stop(); }
 });
 
-test("reconcile: an unreadable transcript or a refused note leaves the run for the next pass, DMed once; a turn cut mid-tool is interrupted", async () => {
+test("reconcile: an unreadable transcript or a refused note leaves the run for the next pass; a turn cut mid-tool is interrupted", async () => {
   const cachePath = path.join(mkdtempSync(path.join(tmpdir(), "primes-")), "remote-projects.json");
   const fake = primeWorkspaced(cachePath);
   const { entries } = runDoorConfig({ PI_WEB_RUN_PORT: "4000", PI_WEB_RUN_TOKENS: JSON.stringify([ENTRIES[1]]) });
-  const dms = [], logs = [];
-  const primes = createPrimes({ entries, remote: fake.remote, dm: (...a) => dms.push(a), log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
+  const logs = [];
+  const primes = createPrimes({ entries, remote: fake.remote, log: l => logs.push(l), now: () => new Date("2026-11-22T08:00:00Z") });
   const notes = () => fake.calls.filter(c => c[1].endsWith("/note"));
   const add = (id, s) => { fake.sessions.set(id, { name: `labrat: ${id}`, ...s }); fake.remote.markAgent(id, "labrat", "run"); };
   const connect = (workspace = "ws-labrat") => primes.event(null, "worker_connected", { workspace });
@@ -324,23 +321,21 @@ test("reconcile: an unreadable transcript or a refused note leaves the run for t
     add("t1", { transcriptStatus: 500 });
     await primes.event("t1", "turn_end", { reason: "done" });
     await connect();
-    assert.deepEqual([notes().length, dms.length, fake.remote.agentOf("t1").reported], [0, 0, undefined], "not reported as an empty run");
+    assert.deepEqual([notes().length, fake.remote.agentOf("t1").reported], [0, undefined], "not reported as an empty run");
     assert.equal(logs.filter(l => l.includes("transcript could not be read")).length, 1, "the live turn end logs; reconcile just skips");
     fake.sessions.get("t1").transcriptStatus = 0;
     fake.sessions.get("t1").records = [{ role: "user", text: "brief" }, { role: "assistant", text: "fine", toolIds: [] }];
     await connect();
     assert.equal(fake.remote.agentOf("t1").reported, true, "retried on the next pass");
 
-    // The conversation refuses the note: DMed now, the note retried on the next pass without a second DM.
+    // The conversation refuses the note: it is retried on the next pass.
     fake.faults.note = 503;
     add("n1", { records: [{ role: "user", text: "brief" }, { role: "assistant", text: "done" }] });
     await primes.event("n1", "turn_end", { reason: "done" });
     assert.equal(fake.remote.agentOf("n1").reported, undefined);
-    assert.equal(dms.filter(d => d[0] === "n1").length, 1);
     fake.faults.note = 0;
     await connect();
     assert.equal(fake.remote.agentOf("n1").reported, true);
-    assert.equal(dms.filter(d => d[0] === "n1").length, 1, "no second DM");
     assert.equal(notes().filter(c => c[2].details.run === "n1").length, 2);
 
     // Web restarted mid tool loop: busy → left for the live turn end; not busy but the turn ends in a tool → interrupted.
@@ -504,8 +499,7 @@ test("web's public API refuses to delete a session and forwards nothing", async 
 
 test("part 1 gaps: a stopped run and a run with no reply are reported", async () => {
   const fake = primeWorkspaced(primeDir({}));
-  const dms = [];
-  const primes = createPrimes({ entries: labrat(), remote: fake.remote, dm: (...a) => dms.push(a), log: () => {}, now: () => new Date("2026-11-22T08:00:00Z") });
+  const primes = createPrimes({ entries: labrat(), remote: fake.remote, log: () => {}, now: () => new Date("2026-11-22T08:00:00Z") });
   const notes = () => fake.calls.filter(c => c[1].endsWith("/note")).map(c => [c[2].details.run, c[2].details.outcome, c[2].text.split("\n\n")[1]]);
   const add = (id, s) => { fake.sessions.set(id, { name: `labrat: ${id}`, ...s }); fake.remote.markAgent(id, "labrat", "run"); };
   try {
@@ -515,7 +509,6 @@ test("part 1 gaps: a stopped run and a run with no reply are reported", async ()
     add("silent", { records: [{ role: "user", text: "brief" }] });
     await primes.event(null, "worker_connected", { workspace: "ws-labrat" });
     assert.deepEqual(notes(), [["stopped", "errored", "Failed: stopped before it finished"], ["silent", "done", "Finished with no reply."]]);
-    assert.deepEqual(dms.map(d => [d[0], d[1].reason]), [["stopped", "errored"], ["silent", "done"]]);
     assert.deepEqual(fake.remote.unreportedRuns(), []);
     assert.equal(primes.list()[0].runs.find(r => r.id === "stopped").failed, true);
   } finally { fake.remote.stop(); }

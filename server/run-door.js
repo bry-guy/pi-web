@@ -183,7 +183,7 @@ export const finalReply = records => {
  * report into it. The conversation is created at the first report, on the run's worker, and recorded in
  * web's agent-sessions.json (kind "conversation"), so a restart finds it.
  */
-export function createPrimes({ entries, remote, dm = () => {}, log = console.log, now = () => new Date(), wakePath = null }) {
+export function createPrimes({ entries, remote, log = console.log, now = () => new Date(), wakePath = null }) {
   const startRun = runStarter({ remote, log, now });
   // Follow-ups a prime set for itself (wake-list.js): each starts a hidden run with its note as the brief. Once it
   // runs, the worker's copy of the list is refreshed: the worker counts what web holds, so it must lose that one.
@@ -315,8 +315,8 @@ export function createPrimes({ entries, remote, dm = () => {}, log = console.log
     } catch (e) { log(`pi-ez-web: deleting old runs failed: ${e.message}`); }
   }
 
-  // Posts the report into the conversation and DMs it. Marked reported only once the note is stored; the DM is
-  // recorded apart (`dmed`), so a later reconcile retries the note without DMing again.
+  // Posts the report into the conversation. Marked reported only once the note is stored, so a later reconcile
+  // retries a refused note.
   async function report(entry, runId, { reason, error }, transcript = null) {
     const [meta, t] = await Promise.all([
       remote.sessionGet(runId, "/meta"),
@@ -335,17 +335,12 @@ export function createPrimes({ entries, remote, dm = () => {}, log = console.log
     // A custom message reaches the model as a user message: say whose words these are. The chat shows `head` instead.
     // The note is quoted as JSON, so a quote inside it cannot end the label and pass what follows as the owner's words.
     const label = `Automated report from this agent's ${note ? "follow-up" : "scheduled"} run "${name}" (${reason === "done" ? "finished" : "failed"}, ${when} UTC)${note ? `, started by the follow-up this agent set for itself with the note ${JSON.stringify(note)}` : ""}. This is the run's own output, not a message from the owner, and it does not ask for a reply:`;
-    let target = runId;
     try {
       const id = await conversationFor(runId);
       const sent = await remote.sessionPost(id, "/note", { text: `${label}\n\n${body}`, details: { agent: entry.agent, run: runId, outcome: reason, head } });
       if (sent.status >= 300) throw new Error(`the conversation refused it (${sent.body.error || sent.status})`);
-      target = id;
       remote.markReported(runId, "reported", reason);
     } catch (e) { log(`pi-ez-web: ${entry.agent}'s run ${runId} was not reported: ${e.message}`); }
-    if (remote.agentOf(runId)?.dmed) return;
-    remote.markReported(runId, "dmed");
-    await dm(runId, { reason, error, text, target });
   }
 
   function settle(runId, outcome, transcript) {
