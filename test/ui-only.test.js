@@ -69,7 +69,7 @@ test("index.html modulepreload links and sw.js shell cache stay in sync with pub
   const preloaded = [...indexHtml.matchAll(/<link\s+rel="modulepreload"\s+href="\.\/js\/([^"]+)">/g)]
     .map(m => m[1])
     .sort();
-  assert.deepEqual(preloaded, jsFiles.filter(f => f !== "panels.js"));
+  assert.deepEqual(preloaded, jsFiles);
 
   const swJs = readFileSync(path.join(root, "public/sw.js"), "utf8");
   for (const file of jsFiles) {

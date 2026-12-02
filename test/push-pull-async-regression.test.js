@@ -87,7 +87,8 @@ test("push and pull keep Git async, repository admission held, and release on ev
     fs.mkdirSync(controlDir);
     fs.writeFileSync(control, "");
     fs.writeFileSync(traceFile, "");
-    assert.deepEqual(await ws.pushPreviewAsync(fixture.repo), ws.pushPreview(fixture.repo));
+    const unpublished = await ws.pushPreviewAsync(fixture.repo);
+    assert.deepEqual([unpublished.branch, unpublished.upstream, unpublished.baseRef, unpublished.head], ["main", "origin/main", undefined, git(fixture.repo, "rev-parse", "HEAD").trim()]);
     git(tmp, "init", "--bare", "--initial-branch=main", remote);
     git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
     git(fixture.repo, "remote", "add", "origin", remote);
@@ -96,11 +97,13 @@ test("push and pull keep Git async, repository admission held, and release on ev
     git(fixture.repo, "add", "push-success.txt");
     git(fixture.repo, "commit", "-m", "push success");
     fs.writeFileSync(path.join(fixture.repo, "untracked.txt"), "dirty preview\n");
-    assert.equal(await ws.currentHeadAsync(fixture.repo), ws.currentHead(fixture.repo));
-    assert.equal(await ws.branchUpstreamAsync(fixture.repo), ws.branchUpstream(fixture.repo));
-    assert.equal(await ws.remoteBranchForLocalAsync(fixture.repo, "main"), ws.remoteBranchForLocal(fixture.repo, "main"));
-    assert.equal(await ws.isDirtyAsync(fixture.repo), ws.isDirty(fixture.repo));
-    assert.deepEqual(await ws.pushPreviewAsync(fixture.repo, { limit: 1 }), ws.pushPreview(fixture.repo, { limit: 1 }));
+    const head = git(fixture.repo, "rev-parse", "HEAD").trim();
+    assert.equal(await ws.currentHeadAsync(fixture.repo), head);
+    assert.equal(await ws.branchUpstreamAsync(fixture.repo), "origin/main");
+    assert.equal(await ws.remoteBranchForLocalAsync(fixture.repo, "main"), "origin/main");
+    assert.equal(await ws.isDirtyAsync(fixture.repo), true);
+    const preview = await ws.pushPreviewAsync(fixture.repo, { limit: 1 });
+    assert.deepEqual([preview.baseRef, preview.head, preview.commitCount, preview.commits.map(commit => commit.subject), preview.dirty], ["origin/main", head, 1, ["push success"], true]);
     await assert.rejects(ws.isDirtyAsync(path.join(tmp, "missing-repository")), error => error.code === "git_status_unavailable");
     const spawnEvents = [];
     await assert.rejects(ws.pullWorkspaceAsync(path.join(tmp, "missing-repository"), { report: event => spawnEvents.push(event) }), error => error.code === "git_pull_failed");

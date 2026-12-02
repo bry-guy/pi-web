@@ -98,8 +98,4 @@ export function register(api, deps) {
     const state = await sup.modelState();
     return c.json({ models: state.models, error: state.error || null });
   });
-
-  api.get("/providers", async c => c.json({ providers: await sup.listProviders() }));
-
-  api.get("/repository-sources", c => c.json(repositorySourceState(loadConfig(), github)));
 }
