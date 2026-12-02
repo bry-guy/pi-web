@@ -16,16 +16,14 @@ after(() => {
   fixture = undefined;
 });
 
-test("repo detection and branch listing", () => {
-  assert.equal(ws.isGitRepo(fixture.repo), true);
-  assert.equal(ws.isGitRepo(fixture.tmp), false);
+test("branch listing", async () => {
   assert.equal(ws.currentBranch(fixture.repo), "main");
   assert.equal(ws.defaultBranch(fixture.repo), "main");
   assert.deepEqual(ws.listBranches(fixture.repo), ["main"]);
-  assert.deepEqual(ws.listRemoteBranches(fixture.repo), []);
+  assert.deepEqual(await ws.listRemoteBranchesAsync(fixture.repo), []);
 });
 
-test("master repositories use master as the primary checkout branch", () => {
+test("master repositories use master as the primary checkout branch", async () => {
   const masterRepo = path.join(fixture.tmp, "master-repo");
   const masterWorktrees = path.join(fixture.tmp, "master-worktrees");
   fs.mkdirSync(masterRepo);
@@ -37,37 +35,34 @@ test("master repositories use master as the primary checkout branch", () => {
   fixture.git(masterRepo, "commit", "-m", "init");
 
   assert.equal(ws.defaultBranch(masterRepo), "master");
-  assert.throws(() => ws.ensureWorkspace({ repoPath: masterRepo, worktreeRoot: masterWorktrees, projectId: "p-master", branch: "master" }), error => error?.code === "main_worktree_forbidden");
-  const feature = ws.ensureWorkspace({ repoPath: masterRepo, worktreeRoot: masterWorktrees, projectId: "p-master", branch: "feature/change" });
+  await assert.rejects(ws.ensureWorkspaceAsync({ repoPath: masterRepo, worktreeRoot: masterWorktrees, projectId: "p-master", branch: "master" }), error => error?.code === "main_worktree_forbidden");
+  const feature = await ws.ensureWorkspaceAsync({ repoPath: masterRepo, worktreeRoot: masterWorktrees, projectId: "p-master", branch: "feature/change" });
   assert.equal(ws.currentBranch(masterRepo), "master");
   assert.equal(ws.currentBranch(feature), "feature/change");
   assert.equal(ws.contextStatus({ repoPath: masterRepo, workspacePath: masterRepo }).primaryBranch, "master");
 });
 
-test("remote branch listing preserves remote names and supports local mapping", () => {
+test("remote branch listing preserves remote names and supports local mapping", async () => {
   fixture.git(fixture.repo, "update-ref", "refs/remotes/origin/feature/remote-ui", "HEAD");
-  assert.deepEqual(ws.listRemoteBranches(fixture.repo), ["origin/feature/remote-ui"]);
+  assert.deepEqual(await ws.listRemoteBranchesAsync(fixture.repo), ["origin/feature/remote-ui"]);
   assert.equal(ws.localBranchForRemote("origin/feature/remote-ui"), "feature/remote-ui");
-  assert.equal(ws.remoteBranchForLocal(fixture.repo, "feature/remote-ui"), "origin/feature/remote-ui");
+  assert.equal(await ws.remoteBranchForLocalAsync(fixture.repo, "feature/remote-ui"), "origin/feature/remote-ui");
 });
 
-test("worktree status reports checkout state and pull surfaces Git failures", () => {
-  assert.deepEqual(ws.workspaceStatus({ repoPath: fixture.repo, branch: "main", workspacePath: fixture.repo }), {
-    branch: "main", path: fixture.repo, kind: "checkout", dirty: false, upstream: null, ahead: 0, behind: 0, externalMain: false, protected: false,
+test("context status reports checkout state and pull surfaces Git failures", async () => {
+  const { branch, path: contextPath, kind, dirty, upstream, ahead, behind, externalMain } = await ws.contextStatusAsync({ repoPath: fixture.repo, workspacePath: fixture.repo });
+  assert.deepEqual({ branch, path: contextPath, kind, dirty, upstream, ahead, behind, externalMain }, {
+    branch: "main", path: fixture.repo, kind: "checkout", dirty: false, upstream: null, ahead: 0, behind: 0, externalMain: false,
   });
-  assert.throws(() => ws.pullWorkspace(fixture.repo), error => error?.code === "git_pull_failed");
+  await assert.rejects(ws.pullWorkspaceAsync(fixture.repo), error => error?.code === "git_pull_failed");
 });
 
-test("worktree map includes the checkout", () => {
-  assert.deepEqual(ws.listWorktrees(fixture.repo), { main: fixture.repo });
-});
-
-test("ensureWorkspace creates a worktree for a new branch without touching the checkout", () => {
-  const worktree = ws.ensureWorkspace({ repoPath: fixture.repo, worktreeRoot: fixture.wtRoot, projectId: "p1", branch: "feat/x" });
+test("ensureWorkspaceAsync creates a worktree for a new branch without touching the checkout", async () => {
+  const worktree = await ws.ensureWorkspaceAsync({ repoPath: fixture.repo, worktreeRoot: fixture.wtRoot, projectId: "p1", branch: "feat/x" });
   assert.ok(fs.existsSync(path.join(worktree, "a.txt")));
   assert.equal(ws.currentBranch(worktree), "feat/x");
   assert.equal(ws.currentBranch(fixture.repo), "main");
-  assert.equal(ws.ensureWorkspace({ repoPath: fixture.repo, worktreeRoot: fixture.wtRoot, projectId: "p1", branch: "feat/x" }), worktree);
+  assert.equal(await ws.ensureWorkspaceAsync({ repoPath: fixture.repo, worktreeRoot: fixture.wtRoot, projectId: "p1", branch: "feat/x" }), worktree);
 });
 
 test("Git contexts identify checkout and linked worktree by stable path IDs", () => {

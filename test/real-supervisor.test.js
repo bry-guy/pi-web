@@ -12,8 +12,8 @@ const script = `
   import { startServer } from './server/index.js';
   const { server } = startServer(0);
   const base = 'http://127.0.0.1:' + server.address().port;
-  const providersResponse = await fetch(base + '/api/providers');
-  const providers = await providersResponse.json();
+  const stateResponse = await fetch(base + '/api/state');
+  const { providers } = await stateResponse.json();
   const created = await (await fetch(base + '/api/chats', { method: 'POST' })).json();
   const commandsResponse = await fetch(base + '/api/sessions/' + created.id + '/commands');
   const commands = await commandsResponse.json();
@@ -21,7 +21,7 @@ const script = `
     method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({text:'hello'})
   });
   const transcript = await (await fetch(base + '/api/sessions/' + created.id + '/transcript')).json();
-  console.log(JSON.stringify({providersStatus: providersResponse.status, providers, created, commandsStatus: commandsResponse.status, commands, messageStatus: message.status, message: await message.json(), transcript}));
+  console.log(JSON.stringify({stateStatus: stateResponse.status, providers, created, commandsStatus: commandsResponse.status, commands, messageStatus: message.status, message: await message.json(), transcript}));
   server.closeAllConnections?.(); server.close();
 `;
 
@@ -962,8 +962,8 @@ test("real sessions can be created without provider credentials", () => {
       timeout: 60_000,
     });
     const result = JSON.parse(output.trim().split("\n").at(-1));
-    assert.equal(result.providersStatus, 200);
-    assert.ok(result.providers.providers.some(provider => provider.id === "anthropic"));
+    assert.equal(result.stateStatus, 200);
+    assert.ok(result.providers.some(provider => provider.id === "anthropic"));
     assert.ok(result.created.id);
     assert.equal(result.commandsStatus, 200);
     assert.ok(result.commands.commands.some(command => command.name === "settings"));
@@ -1043,25 +1043,3 @@ test("a prime report is a custom message with no model turn, shown in the transc
   supervisor.live.delete("conv");
 });
 
-test("Antigravity is offered as a subscription provider", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "piweb-antigravity-"));
-  try {
-    const script = `
-      import { EventHub } from './server/events.js';
-      import { RealSupervisor } from './server/supervisor/real.js';
-      const providers = await new RealSupervisor(new EventHub()).listProviders();
-      console.log(JSON.stringify(providers.find(provider => provider.id === "antigravity") || null));
-    `;
-    const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-      cwd: path.resolve("."),
-      env: { ...process.env, PI_WEB_HOME: path.join(tmp, "web"), PI_CODING_AGENT_DIR: path.join(tmp, "pi") },
-      encoding: "utf8",
-      timeout: 60_000,
-    });
-    const antigravity = JSON.parse(output.trim().split("\n").at(-1));
-    assert.equal(antigravity?.configured, false);
-    assert.deepEqual(antigravity.authMethods.map(method => [method.id, method.subscription]), [["oauth", true]]);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
