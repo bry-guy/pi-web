@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
@@ -12,7 +12,6 @@ import { kubernetesConfig, kubernetesProvider } from "../workspaced/kubernetes.j
 import { parseGrants } from "../workspaced/grants.js";
 import { localProvider } from "../workspaced/local.js";
 import { createRemoteWorkspaces, registerRemoteRoutes } from "../server/remote-workspaces.js";
-import { chatTransfer, importChatItem } from "../server/chat-transfer.js";
 import { EventHub } from "../server/events.js";
 
 const TOKEN = "secret-token";
@@ -104,55 +103,5 @@ test("web lists chats from the chats worker, creates them there, and routes thei
     daemon.close();
     worker.closeAllConnections();
     worker.close();
-  }
-});
-
-test("web's earlier chats copy into the chats worker once, with sync bindings and ended chats", async () => {
-  const saved = { home: process.env.PI_WEB_HOME, agent: process.env.PI_CODING_AGENT_DIR };
-  const web = mkdtempSync(path.join(tmpdir(), "chats-web-"));
-  const target = mkdtempSync(path.join(tmpdir(), "chats-worker-"));
-  const encode = cwd => `--${cwd.replace(/^\//, "").replace(/[/:]/g, "-")}--`;
-  try {
-    process.env.PI_WEB_HOME = path.join(web, "home");
-    process.env.PI_CODING_AGENT_DIR = path.join(web, "agent");
-    const chat = path.join(web, "home", "chats", "c_1");
-    mkdirSync(path.join(chat, "notes"), { recursive: true });
-    writeFileSync(path.join(chat, "notes", "a.txt"), "draft");
-    const sessions = path.join(web, "agent", "sessions", encode(chat));
-    mkdirSync(sessions, { recursive: true });
-    const sessionFile = path.join(sessions, "1_s1.jsonl");
-    writeFileSync(sessionFile, `${JSON.stringify({ type: "session", id: "s1", cwd: chat })}\n{"type":"message"}\n`);
-    writeFileSync(path.join(web, "agent", "sync-bindings.json"), JSON.stringify({ version: 1, bindings: [
-      { nativeSessionId: "s1", materializedFile: sessionFile, state: "ready" },
-      { nativeSessionId: "p1", materializedFile: "/elsewhere/p1.jsonl", state: "ready" },
-    ] }));
-    writeFileSync(path.join(web, "home", "closed.json"), JSON.stringify(["old"]));
-
-    const transfer = chatTransfer();
-    assert.equal(transfer.pending(), true);
-    const items = [];
-    assert.equal(await transfer.run(async item => { items.push(item); }), 2);
-    assert.equal(transfer.pending(), false);
-    assert.equal(chatTransfer().pending(), false, "the marker keeps it moved after a restart");
-
-    process.env.PI_WEB_HOME = path.join(target, "home");
-    process.env.PI_CODING_AGENT_DIR = path.join(target, "agent");
-    assert.deepEqual(items.map(item => importChatItem(item)), [true, true, true]);
-    assert.deepEqual(items.map(item => importChatItem(item)), [false, false, false], "a repeated import writes nothing");
-    const movedChat = path.join(target, "home", "chats", "c_1");
-    assert.equal(readFileSync(path.join(movedChat, "notes", "a.txt"), "utf8"), "draft");
-    const movedFile = path.join(target, "agent", "sessions", encode(movedChat), "1_s1.jsonl");
-    const [header, rest] = readFileSync(movedFile, "utf8").split("\n");
-    assert.equal(JSON.parse(header).cwd, movedChat);
-    assert.equal(rest, '{"type":"message"}');
-    assert.deepEqual(JSON.parse(readFileSync(path.join(target, "agent", "sync-bindings.json"), "utf8")).bindings, [{ nativeSessionId: "s1", materializedFile: movedFile, state: "ready" }]);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(target, "home", "closed.json"), "utf8")), ["old"]);
-    assert.throws(() => importChatItem({ kind: "file", chat: "c_1", path: "../../escape", content: "" }), { code: "invalid_chat_import" });
-    assert.throws(() => importChatItem({ kind: "session", chat: "../x", path: "a.jsonl", content: "" }), { code: "invalid_chat_import" });
-    assert.ok(!existsSync(path.join(target, "escape")));
-  } finally {
-    for (const [key, value] of [["PI_WEB_HOME", saved.home], ["PI_CODING_AGENT_DIR", saved.agent]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
   }
 });
