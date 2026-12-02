@@ -55,8 +55,6 @@ test("repository admission serializes every Git-mutating route for one repositor
         fixture.post(`/api/projects/${fixture.projectId}/fetch`, {}),
         fixture.post(`/api/projects/${fixture.projectId}/sessions`, { branch: "main" }),
         fixture.post(`/api/sessions/${sessionId}/branch-context`, { branch: "admission-context" }),
-        fixture.post(`/api/sessions/${sessionId}/worktree`, { branch: "admission-worktree" }),
-        fixture.post(`/api/sessions/${sessionId}/switch`, { branch: "main" }),
         fixture.post(`/api/sessions/${sessionId}/pull`, {}),
         fixture.post(`/api/sessions/${sessionId}/push`, {}),
         fixture.post(`/api/sessions/${sessionId}/merge-local`, {}),

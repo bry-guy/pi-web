@@ -120,7 +120,6 @@ test("projectState snapshots Git facts once and matches synchronous helpers", as
     const expectedCurrent = ws.currentBranch(fixture.repo);
     const expectedDefault = ws.defaultBranch(fixture.repo, expectedBranches, expectedCurrent);
     const expectedContexts = ws.listContexts(fixture.repo, expectedDefault);
-    const expectedRemoteBranches = ws.listRemoteBranches(fixture.repo);
     const sup = { listSessions: async () => [], meta: async () => null, isStreaming: () => false };
 
     await withProjectEnvironment(fixture.repo, async ({ project }) => {
@@ -133,7 +132,6 @@ test("projectState snapshots Git facts once and matches synchronous helpers", as
         assert.deepEqual(state.branches, expectedBranches);
         assert.deepEqual(state.contexts, expectedContextSnapshot);
         assert.deepEqual(state.remoteBranches, ["origin/alpha", "origin/default", "origin/zeta"]);
-        assert.deepEqual(state.remoteBranches, expectedRemoteBranches);
         assert.deepEqual(state.worktrees, Object.fromEntries(expectedContexts.filter(context => context.branch).map(context => [context.branch, context.path])));
         assert.deepEqual(state.workspaceStatus, Object.fromEntries(expectedContextSnapshot.map(context => [context.branch || context.id, context])));
         assert.deepEqual(state.sessions, []);
@@ -167,11 +165,9 @@ test("projectState deduplicates unavailable bindings and preserves unknown v2 st
         "gone-b": { projectId: project.id, workspacePath: missingPath },
       });
       await withGitTrace(async tracePath => {
-        const legacy = ws.workspaceStatus({ repoPath: fixture.repo, branch: "main", workspacePath: fixture.repo, primaryBranch: "main" });
         const state = await projectState(project, sup);
         const live = state.contexts.find(context => context.path === fixture.repo);
         const unavailable = state.contexts.filter(context => context.path === missingPath);
-        assert.equal(legacy.dirty, false);
         assert.equal(live.status, "unknown");
         assert.equal(live.dirty, null);
         assert.equal(live.statusDetails, null);
@@ -184,7 +180,6 @@ test("projectState deduplicates unavailable bindings and preserves unknown v2 st
         assert.equal(unavailable[0].status, "unavailable");
         assert.equal(unavailable[0].id, ws.contextId(fixture.repo, missingPath));
         const trace = gitTrace(tracePath);
-        assert.ok(trace.some(item => item.args === "status --porcelain"));
         assert.ok(trace.some(item => item.args === "status --porcelain=v2 --branch"));
       }, `if [ "$*" = "status --porcelain=v2 --branch" ]; then printf '%s\\n' 'intentional v2 failure' >&2; exit 42; fi`);
     });

@@ -79,7 +79,6 @@ A grant with `"provider": "openshell"` creates its workers as [OpenShell](https:
 | `OPENSHELL_NAMESPACE` | `openshell` | Namespace the gateway puts sandboxes in; workers' PVCs go there |
 | `OPENSHELL_SERVICE_DOMAIN` | `openshell.localhost` | Host the gateway routes exposed services by: `<workspace>--ws-<name>.<domain>[:port]` |
 | `OPENSHELL_BIN` | `openshell` | CLI path |
-| `WORKSPACED_KUBE_URL` | unset | Kubernetes API through `kubectl proxy` instead of in-cluster credentials (running workspaced off-cluster) |
 
 `WORKSPACE_IMAGE`, `WORKSPACE_STORAGE` and `WORKSPACE_STORAGE_CLASS` apply as for Deployment workers. Other `OPENSHELL_*` variables the CLI reads (such as `OPENSHELL_GATEWAY_INSECURE`) pass through.
 
