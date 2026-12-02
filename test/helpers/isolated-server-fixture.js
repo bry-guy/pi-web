@@ -140,7 +140,7 @@ export async function createIsolatedServerFixture({ createProject: createInitial
     };
     const createWorktreeSession = async branch => {
       const sessionId = await createBoundSession();
-      const workspacePath = ws.ensureWorkspace({
+      const workspacePath = await ws.ensureWorkspaceAsync({
         repoPath: repo,
         worktreeRoot: path.join(home, "worktrees"),
         projectId,
