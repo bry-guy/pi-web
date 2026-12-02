@@ -1,8 +1,8 @@
 // A conversation has no lifecycle: closing one only takes it off the sidebar, and
 // opening it puts it back. Worktrees and branches are never touched by either.
 import path from "node:path";
-import { loadBindings, loadClosed, loadConfig, saveBindings, saveClosed } from "./config.js";
-import { sessionWorkspace, sessionsUsingWorkspaceAsync } from "./domain.js";
+import { loadBindings, loadClosed, loadConfig, saveClosed } from "./config.js";
+import { sessionsUsingWorkspaceAsync } from "./domain.js";
 import * as ws from "./workspaces.js";
 
 
@@ -128,64 +128,4 @@ export async function restoreSession(sup, hub, sessionId) {
 
 function failure(code, extra = {}) {
   return Object.assign(new Error(code), { code, ...extra });
-}
-
-// Compatibility helpers retained for older API clients; branch workflows now
-// use the explicit branch-context and merge-local routes.
-export async function switchCheckoutToMain(sup, hub, project, { beforeSwitch = null } = {}) {
-  const primaryBranch = await ws.defaultBranchAsync(project.repoPath);
-  const worktrees = await ws.listWorktreesAsync(project.repoPath);
-  const mainPath = worktrees[primaryBranch];
-  if (mainPath && path.resolve(mainPath) !== path.resolve(project.repoPath)) {
-    throw failure("main_worktree_external", { workspacePath: mainPath });
-  }
-  let sessions = await sessionsUsingWorkspaceAsync(project, project.repoPath, sup);
-  if (await ws.currentBranchAsync(project.repoPath) === primaryBranch) return { switched: false, sessions };
-  if (await ws.isDirtyAsync(project.repoPath)) throw failure("checkout_dirty");
-  sessions = await sessionsUsingWorkspaceAsync(project, project.repoPath, sup);
-  await beforeSwitch?.(sessions);
-  if (sessions.some(session => sup.isStreaming(session.id))) throw failure("sessions_active");
-  await ws.switchWorkspaceAsync({ repoPath: project.repoPath, workspacePath: project.repoPath, branch: primaryBranch, primaryBranch });
-  sessions = await sessionsUsingWorkspaceAsync(project, project.repoPath, sup);
-  const bindings = loadBindings();
-  sessions = sessions.filter(session => !bindings[session.id]?.workspacePath || path.resolve(bindings[session.id].workspacePath) === path.resolve(project.repoPath));
-  for (const session of sessions) bindings[session.id] = { branch: primaryBranch, workspacePath: project.repoPath };
-  saveBindings(bindings);
-  for (const session of sessions) {
-    hub.emit(session.id, "session_meta", { branch: primaryBranch });
-    hub.emit(session.id, "workspace_switched", { branch: primaryBranch, workspacePath: project.repoPath });
-  }
-  return { switched: true, sessions };
-}
-
-export async function returnSessionToMain(sup, hub, sessionId, { beforeSwitch = null, expectedCwd = null } = {}) {
-  if (sup.isStreaming(sessionId)) throw failure("session_streaming");
-  const cwd = await sessionWorkspace(sessionId, sup);
-  if (expectedCwd && (!cwd || path.resolve(cwd) !== path.resolve(expectedCwd))) throw failure("repository_changed");
-  const validateSession = async () => {
-    const latestCwd = await sessionWorkspace(sessionId, sup);
-    if (!latestCwd || path.resolve(latestCwd) !== path.resolve(cwd)) throw failure("repository_changed");
-    if (sup.isStreaming(sessionId)) throw failure("session_streaming");
-  };
-  const found = cwd && await findProjectByWorkspaceAsync(cwd);
-  if (!found) throw failure("no_project_for_session");
-  const { project } = found;
-  const primaryBranch = await ws.defaultBranchAsync(project.repoPath);
-  const checkout = path.resolve(cwd) === path.resolve(project.repoPath);
-  const result = await switchCheckoutToMain(sup, hub, project, {
-    beforeSwitch: async sessions => {
-      await beforeSwitch?.(sessions);
-      await validateSession();
-    },
-  });
-  await validateSession();
-  if (checkout) return { ok: true, branch: primaryBranch, workspacePath: project.repoPath, switched: result.switched, returned: false };
-  try { await sup.rehome(sessionId, project.repoPath); }
-  catch (e) { throw failure("return_rehome_failed", { detail: String(e.message || e).slice(0, 400) }); }
-  const bindings = loadBindings();
-  bindings[sessionId] = { branch: primaryBranch, workspacePath: project.repoPath };
-  saveBindings(bindings);
-  hub.emit(sessionId, "session_meta", { branch: primaryBranch });
-  hub.emit(sessionId, "session_returned", { branch: primaryBranch, workspacePath: project.repoPath });
-  return { ok: true, branch: primaryBranch, workspacePath: project.repoPath, switched: result.switched, returned: true };
 }
