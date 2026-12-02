@@ -687,9 +687,9 @@ class PiSettings extends HTMLElement {
           </select>
         </div>
         ${store.state.reposRootSource === "environment" ? "" : `<div class="settings-row settings-path-row">
-          <div class="sr-main"><div class="sr-title">Local repositories</div><div class="sr-sub">Folder scanned by the project picker. Empty uses <span class="settings-mono">~/src</span>${store.state.reposRootSource === "environment" ? ". <span class=\"settings-mono\">PI_WEB_REPOS_ROOT</span> currently overrides this value" : ""}.</div></div>
+          <div class="sr-main"><div class="sr-title">Clone folder</div><div class="sr-sub">Where new repositories are cloned. Empty uses <span class="settings-mono">~/src</span>${store.state.reposRootSource === "environment" ? ". <span class=\"settings-mono\">PI_WEB_REPOS_ROOT</span> currently overrides this value" : ""}.</div></div>
           <div class="settings-path-control">
-            <input class="repos-root-input" aria-label="Local repositories path" value="${esc(store.state.reposRoot || "")}" placeholder="~/src">
+            <input class="repos-root-input" aria-label="Clone folder path" value="${esc(store.state.reposRoot || "")}" placeholder="~/src">
             <button class="settings-save" data-act="save-repos-root" ${this.isBusy("save-repos-root") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-repos-root") ? "Saving…" : "Save"}</button>
           </div>
         </div>`}

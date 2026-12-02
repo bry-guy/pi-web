@@ -3,12 +3,12 @@
 node = "22"
 
 [tasks.bootstrap]
-description = "Install app dependencies and pinned pi-sync (PI_SYNC_SOURCE=<checkout> links a local one)"
+description = "Install app dependencies and the pinned pi-sync and pi-canonical-memory (PI_SYNC_SOURCE=<checkout> links a local pi-sync)"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 npm ci
-scripts/install-pi-sync.sh
+npm run pretest
 '''
 
 [tasks.dev]
@@ -24,10 +24,6 @@ exec npm run dev
 [tasks.start]
 description = "Start the real server against Pi"
 run = "npm start"
-
-[tasks.gateway]
-description = "Start the Kubernetes workspace gateway (in-cluster only)"
-run = "npm run gateway"
 
 [tasks.kill]
 description = "Stop processes listening on the app port"
@@ -92,34 +88,10 @@ description = "Run tests and check for whitespace errors"
 depends = ["test"]
 run = "git diff --check"
 
-[tasks."dev-project"]
-description = "Register this checkout as a project in a running local server"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-
-port="${PORT:-3141}"
-base="${PI_WEB_URL:-http://127.0.0.1:$port}"
-payload="$(node -e 'process.stdout.write(JSON.stringify({ repoPath: process.cwd() }))')"
-
-curl -fsS -X POST "$base/api/projects" \
-  -H 'content-type: application/json' \
-  --data "$payload"
-printf '\\n'
-'''
-
 [tasks."verify-real"]
 description = "Run the credentialed real-Pi smoke test"
-run = "npm run verify:real"
-
-[tasks.verify]
-description = "Run the credentialed real-Pi acceptance gate"
 run = "npm run verify:real"
 
 [tasks.reset]
 description = "Reset the isolated state used by the dev task"
 run = "rm -rf -- .mise/state/mock"
-
-[tasks."preview-design"]
-description = "Open the latest standalone design prototype (macOS)"
-run = "open design/revision-2/design/pi-app-standalone.html"
