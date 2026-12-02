@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ensurePrimeAgentsFile } from "../server/pi-projects.js";
+import { ensurePrimeAgentsFile, importPrimeNotes, PRIME_AGENTS } from "../server/pi-projects.js";
 import { requestFollowUp } from "../server/follow-ups.js";
 import { get, post, setupServerFixture, supervisor } from "./helpers/server-fixture.js";
 
@@ -30,6 +30,49 @@ test("a prime's AGENTS.md is written once and never overwritten", () => {
   fs.writeFileSync(file, "the owner's own instructions\n");
   assert.equal(ensurePrimeAgentsFile(dir), false);
   assert.equal(fs.readFileSync(file, "utf8"), "the owner's own instructions\n");
+});
+
+test("with canonical memory, a prime's AGENTS.md points at memory_note and the old notes.md default moves over", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prime-agents-mem-"));
+  const file = path.join(dir, "AGENTS.md");
+  assert.equal(ensurePrimeAgentsFile(dir, { memory: true }), true);
+  const text = fs.readFileSync(file, "utf8");
+  assert.match(text, /memory_note/);
+  assert.doesNotMatch(text, /only memory between runs/);
+  // The old default (written before memory was on) is replaced; an edited file never is.
+  fs.writeFileSync(file, PRIME_AGENTS);
+  assert.equal(ensurePrimeAgentsFile(dir, { memory: true }), true);
+  assert.match(fs.readFileSync(file, "utf8"), /memory_note/);
+  assert.equal(ensurePrimeAgentsFile(dir, { memory: true }), false, "already the memory text");
+  fs.writeFileSync(file, PRIME_AGENTS + "my own line\n");
+  assert.equal(ensurePrimeAgentsFile(dir, { memory: true }), false);
+  assert.equal(fs.readFileSync(file, "utf8"), PRIME_AGENTS + "my own line\n");
+  // Without memory the old default stays.
+  fs.writeFileSync(file, PRIME_AGENTS);
+  assert.equal(ensurePrimeAgentsFile(dir, { memory: false }), false);
+  assert.equal(fs.readFileSync(file, "utf8"), PRIME_AGENTS);
+});
+
+test("a prime's notes.md is imported into the memory inbox once, then renamed", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prime-notes-"));
+  const memory = path.join(dir, "memory");
+  assert.equal(await importPrimeNotes(dir, memory), false, "no notes.md");
+  assert.equal(await importPrimeNotes(dir, null), false, "no memory");
+  fs.writeFileSync(path.join(dir, "notes.md"), "qbittorrent VPN went unready after a DNS blip on 2026-11-25\n");
+  assert.equal(await importPrimeNotes(dir, null), false, "memory off: notes.md stays");
+  assert.ok(fs.existsSync(path.join(dir, "notes.md")));
+  assert.equal(await importPrimeNotes(dir, memory), true);
+  const inbox = fs.readdirSync(path.join(memory, "inbox"));
+  assert.equal(inbox.length, 1);
+  const note = fs.readFileSync(path.join(memory, "inbox", inbox[0]), "utf8");
+  assert.match(note, /Imported from this prime's notes\.md/);
+  assert.match(note, /qbittorrent VPN went unready/);
+  assert.ok(!fs.existsSync(path.join(dir, "notes.md")));
+  assert.ok(fs.existsSync(path.join(dir, "notes.md.imported")));
+  // A notes.md written again later is not imported twice.
+  fs.writeFileSync(path.join(dir, "notes.md"), "again\n");
+  assert.equal(await importPrimeNotes(dir, memory), false);
+  assert.equal(fs.readdirSync(path.join(memory, "inbox")).length, 1);
 });
 
 test("a session gets the follow-up mark only when web says it collects its requests", async () => {

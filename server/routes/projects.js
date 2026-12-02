@@ -2,7 +2,7 @@ import { loadClosed, syncConfig } from "../config.js";
 import { restoreSession } from "../lifecycle.js";
 import { remoteConversationPreview, remoteConversationsForProject, remoteConversationsForRepository } from "../pi-sync.js";
 import { withRepositoryAdmission as runRepositoryAdmission } from "../repository-admission.js";
-import { createPiProject, ensurePrimeAgentsFile, forgetRepo, listPiProjects, piProject, pushState, recordRepo, repoEntry } from "../pi-projects.js";
+import { createPiProject, ensurePrimeAgentsFile, importPrimeNotes, forgetRepo, listPiProjects, piProject, pushState, recordRepo, repoEntry } from "../pi-projects.js";
 import { folderId } from "../domain.js";
 
 const IDLE_MS = 24 * 60 * 60 * 1000;
@@ -228,9 +228,13 @@ export function register(api, deps) {
       const name = typeof body.name === "string" ? body.name.trim() || null : null;
       const reporter = createOperationReporter({ id: operationRequestId(c, body), kind: "create-session", title: "Create session" });
       reporter.log({ type: "request", phase: "request", message: `POST /api/projects/${folder.name}/sessions` });
-      // A prime's run or conversation (run-door.js): the folder tells every session to keep notes.md.
+      // A prime's run or conversation (run-door.js, prime-runner): the folder tells every session how it
+      // remembers (canonical memory when the worker has it, else notes.md).
       const prime = !!body.agent && ["run", "conversation"].includes(body.kind);
-      if (prime) ensurePrimeAgentsFile(folder.path);
+      if (prime) {
+        ensurePrimeAgentsFile(folder.path);
+        await importPrimeNotes(folder.path).catch(e => console.warn(`pi-ez-web: could not import ${folder.name}/notes.md into memory: ${e.message}`));
+      }
       const base = { projectId: folderId(folder.name), contextId: "folder", branch: null, workspacePath: folder.path, setup: null, setupNeeded: false };
       if (body.mode === "synced") {
         const opened = await openSynced(c, body.syncSessionId, folder.path, reporter);
