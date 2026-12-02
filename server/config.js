@@ -422,16 +422,6 @@ export function prepareSessionVisibilityReplacement(sourceId, targetId, fallback
   };
 }
 
-export function sessionSlug(firstMessage) {
-  const slug = String(firstMessage || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/g, "");
-  return `session/${slug || "chat"}`;
-}
-
 export function slug(s) {
   return String(s).trim().replace(/\s+/g, "-").replace(/[^\w./-]/g, "-");
 }

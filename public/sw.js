@@ -6,7 +6,6 @@ const SHELL = [
   "./js/main.js",
   "./js/api.js",
   "./js/markdown.js",
-  "./js/panels.js",
   "./js/panel-utils.js",
   "./js/dialogs.js",
   "./js/prime-panel.js",
