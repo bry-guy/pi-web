@@ -29,7 +29,12 @@ globalThis.setInterval = (fn, ms, ...args) => {
 };
 const { store } = await import("../public/js/store.js");
 const { api } = await import("../public/js/api.js");
-await import("../public/js/panels.js");
+await import("../public/js/dialogs.js");
+await import("../public/js/session-picker.js");
+await import("../public/js/settings.js");
+await import("../public/js/files.js");
+await import("../public/js/repo-picker.js");
+await import("../public/js/app.js");
 globalThis.setInterval = realSetInterval;
 
 function makeState() {
