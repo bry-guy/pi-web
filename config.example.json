@@ -2,7 +2,7 @@
   "projects": [],
   "projectHooks": {},
   "projectHookSets": {},
-  "worktreeRoot": "/data/pi-ez-worktrees",
+  "worktreeRoot": "/data/worktrees",
   "reposRoot": "/data/repos",
   "port": 3141,
   "defaultModel": null,
@@ -17,7 +17,7 @@
     "extensions": []
   },
   "repositorySources": {
-    "default": "local",
+    "default": "github",
     "github": {
       "clientId": null,
       "owner": null
