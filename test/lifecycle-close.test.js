@@ -17,7 +17,7 @@ afterEach(async () => {
 
 test("close a worktree session: leaves Git context intact", async () => {
   const { mainSessionId } = fixture;
-  const worktreeResponse = await fixture.post(`/api/sessions/${mainSessionId}/worktree`, { branch: "feat/throwaway" });
+  const worktreeResponse = await fixture.post(`/api/sessions/${mainSessionId}/branch-context`, { branch: "feat/throwaway" });
   const { workspacePath: worktree } = await worktreeResponse.json();
   fs.writeFileSync(path.join(worktree, "junk.txt"), "uncommitted junk\n");
 
@@ -47,8 +47,8 @@ test("closing a parent also closes its child sessions", async () => {
   await fixture.post(`/api/sessions/${parent}/message`, { text: "parent transcript" });
   await new Promise(resolve => setTimeout(resolve, 180));
   await fixture.post(`/api/sessions/${parent}/stop`);
-  const fork = await (await fixture.post(`/api/sessions/${parent}/worktree`, {
-    fork: true,
+  const fork = await (await fixture.post(`/api/sessions/${parent}/branch-context`, {
+    mode: "fork",
     branch: "branch/parent-child",
   })).json();
   await fixture.post(`/api/sessions/${parent}/close`);
@@ -119,7 +119,7 @@ test("a detached copy that cannot be attached stays closed, and says why", async
   await fixture.post(`/api/sessions/${parent}/message`, { text: "parent transcript" });
   await new Promise(resolve => setTimeout(resolve, 180));
   await fixture.post(`/api/sessions/${parent}/stop`);
-  const fork = await (await fixture.post(`/api/sessions/${parent}/worktree`, { fork: true, branch: "branch/detached-fork" })).json();
+  const fork = await (await fixture.post(`/api/sessions/${parent}/branch-context`, { mode: "fork", branch: "branch/detached-fork" })).json();
   await withSync([parent, fork.id], async (_commands, loaded) => {
     await fixture.post(`/api/sessions/${parent}/close`);
     const unloaded = [];

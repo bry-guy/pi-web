@@ -28,7 +28,7 @@ async function captureMergeState({ branch, sessionId, workspacePath, featurePath
     sourceHead: fixture.git(fixture.repo, "rev-parse", `refs/heads/${branch}`).trim(),
     checkoutStatus: fixture.git(fixture.repo, "status", "--short"),
     sourceStatus: fixture.git(workspacePath, "status", "--short"),
-    worktrees: ws.listWorktrees(fixture.repo),
+    worktrees: await ws.listWorktreeRecordsAsync(fixture.repo),
     binding: loadBindings()[sessionId],
     cwd: meta.cwd,
     feature: fs.readFileSync(featurePath, "utf8"),
@@ -45,7 +45,7 @@ async function assertMergeRefusedWithoutMutation(source, before, error, { status
   assert.equal(fs.existsSync(source.workspacePath), true);
   assert.equal(fs.readFileSync(source.featurePath, "utf8"), before.feature);
   assert.equal(fixture.git(source.workspacePath, "status", "--short"), before.sourceStatus);
-  assert.deepEqual(ws.listWorktrees(fixture.repo), before.worktrees);
+  assert.deepEqual(await ws.listWorktreeRecordsAsync(fixture.repo), before.worktrees);
   assert.deepEqual(loadBindings()[source.sessionId], before.binding);
   assert.equal((await (await fixture.get(`/api/sessions/${source.sessionId}/meta`)).json()).cwd, before.cwd);
   if (statusAvailable) assert.equal(fixture.git(fixture.repo, "status", "--short"), before.checkoutStatus);
