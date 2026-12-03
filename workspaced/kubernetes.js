@@ -1,5 +1,5 @@
 import { DEFAULT_GRANT } from "./grants.js";
-import { deploymentManifest, GITHUB_SECRET, GRANT_ANNOTATION, MODEL_SECRET, pvcManifest, quantity, serviceManifest, MANAGED_BY, NAME_LABEL, PIN_ANNOTATION, REPO_ANNOTATION, SCORE_ANNOTATION, WORKSPACE_PORT } from "./manifests.js";
+import { DEFAULT_NAMING, deploymentManifest, pvcManifest, quantity, serviceManifest, WORKSPACE_PORT, workspaceNaming } from "./manifests.js";
 import { scoreFromRecord } from "./score.js";
 
 const MERGE_PATCH = "application/merge-patch+json";
@@ -9,8 +9,8 @@ const USAGE_TIMEOUT_MS = 2_000;
 const STRATEGIC_PATCH = "application/strategic-merge-patch+json";
 
 // The score declaration a Deployment was built from (its record annotation), re-planned; null if none.
-export function declaredOf(d) {
-  const record = d?.metadata?.annotations?.[SCORE_ANNOTATION];
+export function declaredOf(d, naming = DEFAULT_NAMING) {
+  const record = d?.metadata?.annotations?.[naming.scoreAnnotation];
   return record ? scoreFromRecord(record) : null;
 }
 
@@ -67,6 +67,7 @@ export function kubernetesConfig(env = process.env) {
     storageClassName: env.WORKSPACE_STORAGE_CLASS || null,
     envConfigMap: env.WORKSPACE_ENV_CONFIGMAP || null,
     imagePullSecret: env.WORKSPACE_IMAGE_PULL_SECRET || null,
+    naming: workspaceNaming(env),
     resources: {
       requests: set({ cpu: env.WORKSPACE_CPU_REQUEST ?? "250m", memory: env.WORKSPACE_MEMORY_REQUEST ?? "512Mi" }),
       limits: set({ cpu: env.WORKSPACE_CPU_LIMIT ?? null, memory: env.WORKSPACE_MEMORY_LIMIT ?? "4Gi" }),
@@ -82,12 +83,13 @@ function httpError(message, status, code) {
 // so a powerful grant's ServiceAccount and Secrets never share a namespace with
 // ordinary workers.
 export function kubernetesProvider({ kube, config = kubernetesConfig(), grants = {}, removeTimeoutMs = 90_000, removePollMs = 2_000 }) {
+  const naming = config.naming || DEFAULT_NAMING;
   const home = config.namespace;
   const namespaces = [...new Set([home, ...Object.values(grants).map(g => g.namespace).filter(Boolean)])];
   const nsOf = grant => grant?.namespace || home;
   const apps = ns => `/apis/apps/v1/namespaces/${ns}/deployments`;
   const core = (kind, ns = home) => `/api/v1/namespaces/${ns}/${kind}`;
-  const selector = encodeURIComponent(`app.kubernetes.io/managed-by=${MANAGED_BY}`);
+  const selector = encodeURIComponent(`app.kubernetes.io/managed-by=${naming.managedBy}`);
   const located = new Map(); // workspace name → namespace, refreshed by list/locate
   let usageCache = { at: -Infinity, value: null };
 

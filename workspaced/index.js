@@ -241,8 +241,8 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
 async function providerFromEnv(grants, env = process.env, localOptions = {}) {
   if ((env.WORKSPACED_PROVIDER || "local") === "kubernetes") {
     const { inClusterKube } = await import("./kube.js");
-    const { kubernetesProvider } = await import("./kubernetes.js");
-    return kubernetesProvider({ kube: inClusterKube(), grants });
+    const { kubernetesConfig, kubernetesProvider } = await import("./kubernetes.js");
+    return kubernetesProvider({ kube: inClusterKube(), config: kubernetesConfig(env), grants });
   }
   const { localProvider } = await import("./local.js");
   const provider = localProvider({ root: env.WORKSPACED_ROOT || `${env.HOME}/.pi-workspaced`, ...localOptions });
