@@ -57,7 +57,7 @@ async function registerExtensionProviders(SDKModule, runtime, extensionPaths) {
   });
   await loader.reload();
   const { errors, runtime: extensionRuntime } = loader.getExtensions();
-  for (const error of errors || []) console.error(`pi-ez-web: provider extension ${error.path} failed to load: ${error.error}`);
+  for (const error of errors || []) console.error(`pi-web: provider extension ${error.path} failed to load: ${error.error}`);
   for (const { name, config } of extensionRuntime.pendingProviderRegistrations) runtime.registerProvider(name, config);
 }
 
@@ -138,7 +138,7 @@ export class RealSupervisor {
       // The agent dir as cwd: no project-scope settings there, so only the profile's packages are touched.
       const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
       await updatePackages(new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }), settingsManager.getGlobalSettings().packages);
-    })().catch(error => console.warn(`pi-ez-web: Pi packages were not updated: ${publicError(error)}`));
+    })().catch(error => console.warn(`pi-web: Pi packages were not updated: ${publicError(error)}`));
   }
 
   /** Whether the worker's packages (profile and PI_WEB_PACKAGES) include @estebanforge/pi-antigravity-bridge. */
@@ -165,7 +165,7 @@ export class RealSupervisor {
         const SDKModule = await SDK();
         const runtime = await SDKModule.ModelRuntime.create();
         await this._providerExtensions(SDKModule)
-          .then(extensionPaths => registerExtensionProviders(SDKModule, runtime, extensionPaths)).catch(error => console.error("pi-ez-web: extension providers unavailable", publicError(error?.message || String(error))));
+          .then(extensionPaths => registerExtensionProviders(SDKModule, runtime, extensionPaths)).catch(error => console.error("pi-web: extension providers unavailable", publicError(error?.message || String(error))));
         this.runtime = runtime;
         return runtime;
       })();
@@ -397,7 +397,7 @@ export class RealSupervisor {
             loaded: workingPackages.length,
             failed: failedPackages.length || (configuredPackages.length && !workingPackages.length ? 1 : 0),
           };
-          console.error("pi-ez-web Pi package setup failed; skipping affected packages", this.packageSetupError);
+          console.error("pi-web Pi package setup failed; skipping affected packages", this.packageSetupError);
           try {
             resources = await loadResources(true, workingPackages);
           } catch (finalError) {
@@ -442,7 +442,7 @@ export class RealSupervisor {
       return result;
     } catch (error) {
       const detail = errorDetails(error);
-      console.error("pi-ez-web Pi resource setup failed", detail);
+      console.error("pi-web Pi resource setup failed", detail);
       this.piConfiguration.recordRuntimeError(new Error(detail));
       throw error;
     }
@@ -787,7 +787,7 @@ export class RealSupervisor {
     const st = await this._attachById(id);
     const normalized = format === "jsonl" ? "jsonl" : "html";
     // Pi defaults to the process cwd, which is read-only /app in the image.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ez-export-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-export-"));
     let file, body;
     try {
       file = normalized === "jsonl"
@@ -1304,9 +1304,9 @@ export class RealSupervisor {
       exportSyncEnvironment();
       const syncExtensionPath = await activePiSyncExtensionPath();
       await new SDKModule.DefaultResourceLoader({ cwd, agentDir, settingsManager, additionalExtensionPaths: [WEB_SUBAGENT_EXTENSION, ...(syncExtensionPath ? [syncExtensionPath] : [])] }).reload();
-      console.log(`pi-ez-web: prewarmed in ${Math.round(performance.now() - started)}ms`);
+      console.log(`pi-web: prewarmed in ${Math.round(performance.now() - started)}ms`);
     } catch (error) {
-      console.error("pi-ez-web: prewarm failed (first message will load instead)", publicError(error?.message || String(error)));
+      console.error("pi-web: prewarm failed (first message will load instead)", publicError(error?.message || String(error)));
     }
   }
 
@@ -1424,7 +1424,7 @@ export class RealSupervisor {
         .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]")
         .replace(/sk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
         .replace(/([?&](?:code|state|access_token|refresh_token)=)[^&\s]+/gi, "$1[redacted]");
-      console.error("pi-ez-web model discovery failed", detail);
+      console.error("pi-web model discovery failed", detail);
       this.modelError = { code: "model_runtime_error", message: "Could not load models. Check Pi provider configuration." };
       this.models = [];
     }

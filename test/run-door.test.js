@@ -62,7 +62,7 @@ test("the door is off without both settings and with bad ones", () => {
     { PI_WEB_RUN_PORT: "4000", PI_WEB_RUN_TOKENS: JSON.stringify([{ ...ENTRIES[0], grant: "" }]) },
   ]) assert.equal(runDoorFromEnv(env, {}, { log }), null, JSON.stringify(env));
   assert.equal(logs.length, 7);
-  assert.ok(logs.every(l => l.startsWith("pi-ez-web: run door off:") && !l.includes("tok-")));
+  assert.ok(logs.every(l => l.startsWith("pi-web: run door off:") && !l.includes("tok-")));
 });
 
 test("missing, malformed and unknown tokens get the same 401", async () => {

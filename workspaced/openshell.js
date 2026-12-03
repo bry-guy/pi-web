@@ -116,7 +116,7 @@ export function openshellConfig(env = process.env) {
     bin: env.OPENSHELL_BIN || "openshell",
     namespace: env.OPENSHELL_NAMESPACE || "openshell",
     serviceDomain: env.OPENSHELL_SERVICE_DOMAIN || "openshell.localhost",
-    image: env.WORKSPACE_IMAGE || "ghcr.io/bry-guy/pi-ez-web:latest",
+    image: env.WORKSPACE_IMAGE || "ghcr.io/bry-guy/pi-web:latest",
     storage: env.WORKSPACE_STORAGE || "20Gi",
     storageClassName: env.WORKSPACE_STORAGE_CLASS || null,
   };

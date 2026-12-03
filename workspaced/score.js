@@ -141,7 +141,7 @@ export function createScoreSource({ fetchImpl = globalThis.fetch } = {}) {
       const key = repoKey(repository);
       if (!GITHUB_REPO.test(key)) return null;
       const [owner, name] = key.split("/");
-      const headers = { accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "pi-ez-workspaced" };
+      const headers = { accept: "application/vnd.github.raw", "x-github-api-version": "2022-11-28", "user-agent": "pi-workspaced" };
       if (token) headers.authorization = `Bearer ${token}`;
       const res = await fetchImpl(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/${SCORE_FILE}`,
         { headers, signal: AbortSignal.timeout(10_000) });
