@@ -71,7 +71,7 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
     const child = spawnImpl(process.execPath, [server], {
       stdio: "inherit",
       env: { ...process.env, PORT: String(port), PI_WEB_MODE: process.env.PI_WEB_MODE || "real",
-        PI_WEB_HOME: path.join(dir, "pi-ez-web"), PI_CODING_AGENT_DIR: path.join(dir, "pi-ez-agent"),
+        PI_WEB_HOME: path.join(dir, "pi-web"), PI_CODING_AGENT_DIR: path.join(dir, "pi-agent"),
         PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_GITHUB_AUTH_FILE: authFile, PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
         WORKSPACED_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
         PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off", PI_SYNC_ALL_SESSIONS: "on",
