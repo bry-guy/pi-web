@@ -16,7 +16,7 @@ const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 const LIVE_AGENT_STATUSES = new Set(["running", "queued"]);
 const HISTORY_PAGE_SIZE = 500;
 // Per-tab reading position: the first visible record and its offset, or "at bottom".
-const scrollKey = id => `pi-ez-web:scroll:${id}`;
+const scrollKey = id => `pi-web:scroll:${id}`;
 function savedScroll(id) {
   try { return JSON.parse(globalThis.sessionStorage?.getItem(scrollKey(id)) || "null"); } catch { return null; }
 }

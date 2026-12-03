@@ -11,10 +11,12 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
   const pkg = readJson("package.json");
   const lock = readJson("package-lock.json");
   const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
+  const personalDockerfile = fs.readFileSync(path.join(root, "Dockerfile.personal"), "utf8");
   const piSyncCommit = fs.readFileSync(path.join(root, "PI_SYNC_COMMIT"), "utf8").trim();
   const piMemoryCommit = fs.readFileSync(path.join(root, "PI_CANONICAL_MEMORY_COMMIT"), "utf8").trim();
   const runtimeDependencies = ["@earendil-works/pi-coding-agent", "dompurify", "highlight.js", "marked"];
 
+  assert.equal(pkg.name, "pi-web");
   for (const dependency of runtimeDependencies) {
     assert.ok(pkg.dependencies[dependency], `${dependency} must be a production dependency`);
     assert.equal(pkg.devDependencies?.[dependency], undefined);
@@ -22,6 +24,7 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
     assert.equal(lock.packages[""].dependencies[dependency], pkg.dependencies[dependency]);
     assert.notEqual(lock.packages[`node_modules/${dependency}`].dev, true);
   }
+  assert.match(dockerfile, /ARG TARGETARCH/);
   assert.match(dockerfile, /npm ci --omit=dev --ignore-scripts/);
   assert.match(dockerfile, /ARG PI_WEB_BUILD_ID/);
   assert.match(piSyncCommit, /^[0-9a-f]{40}$/, "pi-sync is pinned to one full commit");
@@ -34,19 +37,27 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
   assert.equal(pkg.scripts.pretest, "scripts/install-pi-sync.sh && scripts/install-pi-canonical-memory.sh");
   assert.equal(fs.existsSync(path.join(root, "vendor")), false, "pi-sync is installed from its own repository, not copied");
   assert.doesNotMatch(dockerfile, /git clone/);
-  // mise and yadm are credential-free prestart tools; secret tools stay out. kubectl is in for OpenShell agent
-  // workers, whose cluster credential stays on the gateway (docs/workspaced.md).
-  assert.match(dockerfile, /install -m 0755 "\$tmp\/mise" \/usr\/local\/bin\/mise/);
-  assert.match(dockerfile, /install -m 0755 "\$tmp\/yadm-3\.5\.0\/yadm" \/usr\/local\/bin\/yadm/);
+  assert.match(dockerfile, /install -m 0755 "\$tmp\/openshell" \/usr\/local\/bin\/openshell/);
   assert.match(dockerfile, /install -m 0755 "\$tmp\/kubernetes\/client\/bin\/kubectl" \/usr\/local\/bin\/kubectl/);
-  assert.doesNotMatch(dockerfile, /\b(fnox|tofu)\b/i);
+  assert.match(dockerfile, /install -m 0755 "\$tmp\/gh_2\.105\.0_linux_\$\{arch\}\/bin\/gh" \/usr\/local\/bin\/gh/);
+  assert.doesNotMatch(dockerfile, /\b(fnox|tofu|mise|yadm|agy|build-essential)\b/i);
   assert.doesNotMatch(dockerfile, /\bop\b/);
   assert.doesNotMatch(dockerfile, /MISE_|FNOX_|OP_VERSION|OPENTOFU_|KUBECTL_/);
-  assert.match(dockerfile, /build-essential/);
   assert.match(dockerfile, /openssh-client/);
-  assert.match(dockerfile, /pi-ez-web-git-credential-helper/);
+  assert.match(dockerfile, /pi-web-git-credential-helper/);
+  assert.doesNotMatch(dockerfile, /pi-ez/);
   assert.match(dockerfile, /server\/git-credential-helper\.js "\$@"/);
-  assert.match(dockerfile, /git config --system credential\.https:\/\/github\.com\.helper \/usr\/local\/bin\/pi-ez-web-git-credential-helper/);
+  assert.match(dockerfile, /git config --system credential\.https:\/\/github\.com\.helper \/usr\/local\/bin\/pi-web-git-credential-helper/);
+  assert.match(personalDockerfile, /^ARG BASE_IMAGE=ghcr\.io\/bry-guy\/pi-web:latest\nFROM \$\{BASE_IMAGE\}/m);
+  assert.match(personalDockerfile, /^USER root$/m);
+  assert.match(personalDockerfile, /^USER node$/m);
+  assert.match(personalDockerfile, /build-essential/);
+  assert.match(personalDockerfile, /install -m 0755 "\$tmp\/mise" \/usr\/local\/bin\/mise/);
+  assert.match(personalDockerfile, /install -m 0755 "\$tmp\/yadm-3\.5\.0\/yadm" \/usr\/local\/bin\/yadm/);
+  assert.match(personalDockerfile, /install -m 0755 "\$tmp\/antigravity" \/usr\/local\/bin\/agy/);
+  assert.match(personalDockerfile, /pi-ez-web-git-credential-helper/);
+  assert.doesNotMatch(personalDockerfile, /\b(fnox|tofu)\b/i);
+  assert.doesNotMatch(personalDockerfile, /\bop\b/);
   assert.equal(pkg.dependencies["@1password/sdk"], undefined);
   assert.equal(lock.packages[""].dependencies["@1password/sdk"], undefined);
   assert.equal(lock.packages["node_modules/@1password/sdk"], undefined);
@@ -92,10 +103,10 @@ test("self-hosting examples keep state persistent and secrets out of defaults", 
 
   assert.match(compose, /context: \./);
   assert.ok(compose.includes("${PI_WEB_BIND_ADDRESS:-127.0.0.1}:${PI_WEB_PORT:-3141}:3141"));
-  assert.match(compose, /pi-ez-web-data:\/data/);
-  assert.doesNotMatch(compose, /^\s+name: pi-ez-web-data$/m);
-  assert.match(compose, /PI_WEB_HOME: \/data\/pi-ez-web/);
-  assert.match(compose, /PI_CODING_AGENT_DIR: \/data\/pi-ez-agent/);
+  assert.match(compose, /pi-web-data:\/data/);
+  assert.doesNotMatch(compose, /^\s+name: pi-web-data$/m);
+  assert.match(compose, /PI_WEB_HOME: \/data\/pi-web/);
+  assert.match(compose, /PI_CODING_AGENT_DIR: \/data\/pi-agent/);
   assert.match(compose, /PI_WEB_REPOS_ROOT: \/data\/repos/);
   assert.match(compose, /http:\/\/127\.0\.0\.1:3141\/ui-health/);
   assert.match(envExample, /PI_WEB_BIND_ADDRESS=127\.0\.0\.1/);
@@ -135,18 +146,29 @@ test("image publication workflow publishes immutable GHCR images", () => {
   assert.match(testsJob, /run: npm ci[\s\S]*?run: npm test/);
   assert.doesNotMatch(workflow, /^  publish:\n    needs:/m, "publish runs alongside tests, not after them");
   assert.match(workflow, /permissions:\n  contents: read\n  packages: write\n/);
-  const publishJob = workflow.match(/^  publish:\n([\s\S]*?)(?=^  deploy:)/m)?.[1];
+  const publishJob = workflow.match(/^  publish:\n([\s\S]*?)(?=^  latest:)/m)?.[1];
   assert.ok(publishJob);
   assert.doesNotMatch(publishJob, /contents: write|id-token: write|git push/);
-  assert.match(workflow, /group: pi-ez-web-image-\$\{\{ github\.ref \}\}/);
+  assert.match(workflow, /group: pi-web-image-\$\{\{ github\.ref \}\}/);
   assert.match(workflow, /cancel-in-progress: true/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /docker\/login-action/);
   assert.match(workflow, /tag="sha-\$\{source_sha\}"/);
   assert.match(workflow, /org\.opencontainers\.image\.revision=\$\{\{ steps\.source\.outputs\.sha \}\}/);
   assert.match(workflow, /PI_WEB_BUILD_ID=\$\{\{ steps\.source\.outputs\.sha \}\}/);
+  assert.match(publishJob, /platforms: linux\/amd64,linux\/arm64/);
+  assert.match(publishJob, /images: ghcr\.io\/\$\{\{ github\.repository_owner \}\}\/pi-web/);
+  assert.match(publishJob, /file: Dockerfile\.personal/);
+  assert.match(publishJob, /base_digest: \$\{\{ steps\.build-base\.outputs\.digest \}\}/);
   assert.match(publishJob, /digest: \$\{\{ steps\.build\.outputs\.digest \}\}/);
-  assert.match(publishJob, /cache-from: type=gha,scope=pi-ez-web/);
+  assert.match(publishJob, /cache-from: type=gha,scope=pi-web/);
+  const latestJob = workflow.match(/^  latest:\n([\s\S]*?)(?=^  deploy:)/m)?.[1];
+  assert.ok(latestJob);
+  assert.match(latestJob, /needs: \[tests, publish\]/);
+  assert.match(latestJob, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(latestJob, /docker buildx imagetools create -t "ghcr\.io\/\$\{owner_lc\}\/pi-web:latest"/);
+  const bumpWorkflow = fs.readFileSync(path.join(root, ".github/workflows/bump-pi-sync.yml"), "utf8");
+  assert.match(bumpWorkflow, /if: github\.repository == 'bry-guy\/pi-web'/);
 });
 
 test("deploy job pins the built digest and gates production on main", () => {
@@ -154,9 +176,9 @@ test("deploy job pins the built digest and gates production on main", () => {
   const deployJob = workflow.match(/^  deploy:\n([\s\S]*)/m)?.[1];
   assert.ok(deployJob);
   assert.match(deployJob, /needs: \[tests, publish\]/);
+  assert.match(deployJob, /if: github\.repository == 'bry-guy\/pi-web'/);
   assert.match(deployJob, /DIGEST: \$\{\{ needs\.publish\.outputs\.digest \}\}/);
   assert.match(deployJob, /cancel-in-progress: false/);
-  // deploy.sh runs from main, never from the pushed (possibly agent) branch.
   assert.doesNotMatch(deployJob, /path: src/);
   assert.match(deployJob, /ssh-key: \$\{\{ secrets\.MAIN_DEPLOY_KEY \}\}/);
   assert.match(deployJob, /run: scripts\/deploy\.sh preview/);

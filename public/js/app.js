@@ -242,7 +242,7 @@ class PiApp extends HTMLElement {
     this.scrim.classList.toggle("hidden", !(mobile() && store.state.drawerOpen));
     const connection = this.querySelector("[data-connection-status]");
     const offline = store.state.offline;
-    connection.textContent = offline ? "Offline — reconnecting when network returns…" : "Reconnecting to pi-ez-web…";
+    connection.textContent = offline ? "Offline — reconnecting when network returns…" : "Reconnecting to pi-web…";
     connection.classList.toggle("hidden", (!offline && !store.state.reconnecting) || !!store.state.fatalError);
     const update = this.querySelector("[data-update-prompt]");
     update.classList.toggle("hidden", !store.state.updateAvailable || !!store.state.fatalError);

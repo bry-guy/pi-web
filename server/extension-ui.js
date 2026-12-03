@@ -88,7 +88,7 @@ export class ExtensionUiHost {
       theme: {},
       getAllThemes: () => [],
       getTheme: () => undefined,
-      setTheme: () => ({ success: false, error: "Browser themes are managed by pi-ez-web." }),
+      setTheme: () => ({ success: false, error: "Browser themes are managed by pi-web." }),
       getToolsExpanded: () => false,
       setToolsExpanded: () => {},
     };
