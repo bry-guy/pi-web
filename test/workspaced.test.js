@@ -356,7 +356,7 @@ test("kubernetes scale and pin are merge patches on the Deployment", async () =>
   await provider.upgrade("app");
   const up = seen.at(-1);
   assert.equal(up[3], "application/strategic-merge-patch+json", "merge by container name, keep env and probes");
-  assert.deepEqual(up[2].spec.template.spec.containers, [{ name: d.spec.template.spec.containers[0].name, image: "ghcr.io/bry-guy/pi-ez-web:latest", resources: kubernetesConfig({}).resources }]);
+  assert.deepEqual(up[2].spec.template.spec.containers, [{ name: d.spec.template.spec.containers[0].name, image: "ghcr.io/bry-guy/pi-web:latest", resources: kubernetesConfig({}).resources }]);
 });
 
 test("workers get CPU/memory requests and a memory limit by default; empty env unsets", async () => {

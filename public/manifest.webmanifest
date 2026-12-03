@@ -1,6 +1,6 @@
 {
   "id": "./",
-  "name": "pi-ez-web",
+  "name": "pi-web",
   "short_name": "pi",
   "description": "A self-hosted web UI for Pi coding-agent sessions.",
   "start_url": "./",

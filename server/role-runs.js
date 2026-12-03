@@ -25,7 +25,7 @@ export function createRoleRuns({ remote, path = null, log = console.log, now = D
     try {
       writeFileSync(`${path}.tmp`, JSON.stringify(open), { mode: 0o600 });
       renameSync(`${path}.tmp`, path);
-    } catch (e) { log(`pi-ez-web: could not save open role runs: ${e.message}`); }
+    } catch (e) { log(`pi-web: could not save open role runs: ${e.message}`); }
   }
   const delivering = new Set();
   const stopped = new Set(); // requests aborted before their run existed
@@ -107,12 +107,12 @@ export function createRoleRuns({ remote, path = null, log = console.log, now = D
       run = id;
     } catch (e) {
       stopped.delete(request);
-      log(`pi-ez-web: role run ${role} for session ${session} was not ${again ? "sent a follow-up" : "started"}: ${e.message}`);
+      log(`pi-web: role run ${role} for session ${session} was not ${again ? "sent a follow-up" : "started"}: ${e.message}`);
       await answer(session, { request, state: "failed", message: `${again ? `Can't follow up on ${earlier}` : `Can't start ${role}`}: ${e.message}` });
       return;
     }
     // Outside the try: the run is live, so a lost "started" must not read as "Can't start" (a retry would run it twice).
-    await answer(session, { request, state: "started", run }).catch(e => log(`pi-ez-web: role run ${run} (${role}) started, but its caller was not told: ${e.message}`));
+    await answer(session, { request, state: "started", run }).catch(e => log(`pi-web: role run ${run} (${role}) started, but its caller was not told: ${e.message}`));
     // Its turn may have ended before it was recorded here.
     await check(run);
   }
@@ -150,7 +150,7 @@ export function createRoleRuns({ remote, path = null, log = console.log, now = D
       forget(run);
     } catch (e) {
       const old = now() - o.at > GIVE_UP_MS;
-      log(`pi-ez-web: role run ${run} (${o.role}) was not delivered: ${e.message}${old ? "; given up after a day" : ""}`);
+      log(`pi-web: role run ${run} (${o.role}) was not delivered: ${e.message}${old ? "; given up after a day" : ""}`);
       if (old) forget(run);
     } finally { delivering.delete(run); }
   }
@@ -188,7 +188,7 @@ export function createRoleRuns({ remote, path = null, log = console.log, now = D
       // Only a turn's final end: a failed attempt pi retries ends again.
       : type === "turn_end" && open[sessionId] && !data.willRetry && ENDS.has(data.reason) ? deliver(sessionId, data)
       : null;
-    return work?.catch(e => log(`pi-ez-web: role run handling failed (${type}): ${e.message}`));
+    return work?.catch(e => log(`pi-web: role run handling failed (${type}): ${e.message}`));
   }
 
   // Connecting to the workers' events is what finds runs that ended while web was down.

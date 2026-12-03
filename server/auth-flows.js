@@ -176,7 +176,7 @@ export class AuthFlow {
       } else {
         this.state = "error";
         this.error = safeLoginError(error);
-        console.error("pi-ez-web provider login failed", {
+        console.error("pi-web provider login failed", {
           flowId: this.id,
           providerId: this.providerId,
           error: redactedError(error),

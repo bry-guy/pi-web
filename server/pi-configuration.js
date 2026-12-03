@@ -420,7 +420,7 @@ function gitPackageSource(entry) {
 export async function updatePackages(packageManager, packages, warn = console.warn) {
   const sources = (Array.isArray(packages) ? packages : []).map(sourceOf).filter(source => typeof source === "string");
   const update = source => packageManager.update(source)
-    .catch(error => warn(`pi-ez-web: could not update Pi package ${source}: ${publicError(error)}`));
+    .catch(error => warn(`pi-web: could not update Pi package ${source}: ${publicError(error)}`));
   const git = sources.filter(source => source.startsWith("git:"));
   await Promise.all(git.map(update)); // each git package has its own folder
   for (const source of sources.filter(source => !git.includes(source))) await update(source); // npm packages share one
@@ -445,7 +445,7 @@ export function recoverIncompleteGitPackages(agentDir, settings) {
       throw new Error(`Could not recover incomplete Pi package ${target}: ${publicError(error)}`, { cause: error });
     }
   }
-  if (recovered.length) console.warn("pi-ez-web: recovered incomplete Pi package checkout(s)", recovered);
+  if (recovered.length) console.warn("pi-web: recovered incomplete Pi package checkout(s)", recovered);
   return recovered;
 }
 function readProfileCacheForSource(source) {

@@ -68,12 +68,12 @@ export function embeddedWorkspaced(env, { log = console.log } = {}) {
   const ready = import("../workspaced/index.js")
     .then(m => m.workspacedFromEnv(workspacedEnv, { token, auth: "token", local: { env: { PI_WEB_PRESTART_COMMAND: "" } } }));
   ready.then(({ provider }) => {
-    log(`pi-ez-web: workers run as local processes under ${workspacedEnv.WORKSPACED_ROOT}`);
+    log(`pi-web: workers run as local processes under ${workspacedEnv.WORKSPACED_ROOT}`);
     const stop = signal => { provider.stop(); process.exit(signal === "SIGINT" ? 130 : 143); };
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
     process.once("exit", () => provider.stop());
-  }, e => log(`pi-ez-web: could not start the built-in workspaced: ${e.message}`));
+  }, e => log(`pi-web: could not start the built-in workspaced: ${e.message}`));
   const fetchImpl = async (input, init) => (await ready).app.fetch(new Request(input, init));
   return { url: "http://workspaced.internal", token, fetchImpl };
 }
@@ -167,7 +167,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       renameSync(`${agentsPath}.tmp`, agentsPath);
     } catch (e) {
       const retry = attempt < 3;
-      log(`pi-ez-web: could not save agent-sessions.json (${e.message}); ${retry ? "retrying" : "giving up until the next change"}`);
+      log(`pi-web: could not save agent-sessions.json (${e.message}); ${retry ? "retrying" : "giving up until the next change"}`);
       if (!retry) return;
       saveRetry ??= setTimeout(() => { saveRetry = null; saveAgents(attempt + 1); }, retryMs * 2 ** attempt);
       saveRetry.unref?.();

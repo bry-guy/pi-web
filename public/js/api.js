@@ -146,7 +146,7 @@ export const api = {
   close: (id, operationId = null, kind = "session") => fetch(`/api/sessions/${id}/close`, { method: "POST", headers: { ...JH, ...(operationId ? { "x-pi-operation-id": operationId } : {}) }, body: JSON.stringify({ ...(operationId ? { operationId } : {}), kind }) }).then(j),
 };
 
-const STATE_CACHE = "pi-ez-web:state";
+const STATE_CACHE = "pi-web:state";
 // Draws the last known sidebar before the network answers; refreshState replaces it.
 export function paintCachedState() {
   try {

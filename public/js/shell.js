@@ -8,7 +8,7 @@ export const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;"
 export const mobile = () => matchMedia("(max-width: 760px)").matches;
 // workspaced reports running | sleeping | starting; the UI says awake | asleep | starting.
 export const workerStateLabel = state => ({ running: "awake", sleeping: "asleep", starting: "starting" })[state] || state || "awake";
-const ACTIVE_SESSION_STORAGE_KEY = "pi-ez-web:active-session";
+const ACTIVE_SESSION_STORAGE_KEY = "pi-web:active-session";
 function saveActiveSession(value) {
   try { globalThis.localStorage?.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(value)); } catch { /* storage is optional */ }
 }

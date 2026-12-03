@@ -268,7 +268,7 @@ class PiRepoPicker extends HTMLElement {
                 <div class="source-menu" hidden></div>
               </div>
               <input class="modal-filter" placeholder="Find a repository" aria-label="Find a repository">
-              <select class="grant-select" aria-label="Grant" title="What this project's worker may hold, defined by whoever deploys pi-ez-web" hidden></select>
+              <select class="grant-select" aria-label="Grant" title="What this project's worker may hold, defined by whoever deploys pi-web" hidden></select>
             </div>
           </div>
           <div class="modal-list"></div>

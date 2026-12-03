@@ -30,7 +30,7 @@ function showHiddenFilesFromStorage() {
   try { return globalThis.localStorage?.getItem(SHOW_HIDDEN_FILES_KEY) !== "false"; } catch { return true; }
 }
 
-const UNREAD_STORAGE_KEY = "pi-ez-web:unread";
+const UNREAD_STORAGE_KEY = "pi-web:unread";
 function unreadFromStorage() {
   try {
     const value = JSON.parse(globalThis.localStorage?.getItem(UNREAD_STORAGE_KEY) || "{}");
@@ -86,7 +86,7 @@ export const store = {
     operations: [],           // recent client-visible operations for Logs
     logsOpen: false,
     logs: [],
-    logsFile: "logs/pi-ez-web.log",
+    logsFile: "logs/pi-web.log",
     logsLoading: false,
     logsError: null,
     filesOpen: false,

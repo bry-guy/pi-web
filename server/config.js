@@ -209,7 +209,7 @@ export function syncSettingsState(cfg = loadConfig()) {
 function readJson(p, fallback) {
   try { return JSON.parse(fs.readFileSync(p, "utf8")); }
   catch (error) {
-    if (fs.existsSync(p)) console.warn(`pi-ez-web: could not read JSON state ${p}: ${error.message}`);
+    if (fs.existsSync(p)) console.warn(`pi-web: could not read JSON state ${p}: ${error.message}`);
     return fallback;
   }
 }
