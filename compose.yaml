@@ -1,28 +1,27 @@
 services:
-  pi-ez-web:
+  pi-web:
     build:
       context: .
       args:
         PI_WEB_BUILD_ID: local
-    image: ${PI_WEB_IMAGE:-pi-ez-web:local}
+    image: ${PI_WEB_IMAGE:-pi-web:local}
     ports:
       - "${PI_WEB_BIND_ADDRESS:-127.0.0.1}:${PI_WEB_PORT:-3141}:3141"
     environment:
       NODE_ENV: production
       PORT: "3141"
       PI_WEB_MODE: real
-      HOME: /data/pi-ez-operator-home
-      XDG_CONFIG_HOME: /data/pi-ez-operator-home/.config
-      XDG_DATA_HOME: /data/pi-ez-operator-home/.local/share
-      XDG_CACHE_HOME: /data/pi-ez-operator-home/.cache
-      PI_WEB_HOME: /data/pi-ez-web
-      PI_CODING_AGENT_DIR: /data/pi-ez-agent
+      HOME: /data/home
+      XDG_CONFIG_HOME: /data/home/.config
+      XDG_DATA_HOME: /data/home/.local/share
+      XDG_CACHE_HOME: /data/home/.cache
+      PI_WEB_HOME: /data/pi-web
+      PI_CODING_AGENT_DIR: /data/pi-agent
       PI_WEB_REPOS_ROOT: /data/repos
-      # Chats and projects run as worker processes inside this container. Each awake worker needs ~150-250 MB.
       PI_WEB_WORKSPACED_URL: ${PI_WEB_WORKSPACED_URL:-local}
       WORKSPACED_MAX_AWAKE: ${WORKSPACED_MAX_AWAKE:-2}
     volumes:
-      - pi-ez-web-data:/data
+      - pi-web-data:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3141/ui-health"]
@@ -32,4 +31,4 @@ services:
       start_period: 10s
 
 volumes:
-  pi-ez-web-data:
+  pi-web-data:

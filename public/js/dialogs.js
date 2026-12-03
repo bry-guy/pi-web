@@ -42,7 +42,7 @@ class PiLogs extends HTMLElement {
     store.set({ logsLoading: true, logsError: null });
     try {
       const result = await api.logs(800);
-      store.set({ logs: Array.isArray(result.logs) ? result.logs : [], logsFile: result.file || "logs/pi-ez-web.log", logsLoading: false, logsError: null });
+      store.set({ logs: Array.isArray(result.logs) ? result.logs : [], logsFile: result.file || "logs/pi-web.log", logsLoading: false, logsError: null });
     } catch (error) {
       store.set({ logsLoading: false, logsError: error.error || error.message || String(error) });
     } finally {
@@ -90,7 +90,7 @@ class PiLogs extends HTMLElement {
     const loading = store.state.logsLoading ? `<div class="logs-empty">Loading server logs…</div>` : "";
     const error = store.state.logsError ? `<div class="logs-error">Could not load the server log: ${esc(store.state.logsError)}</div>` : "";
     const head = `<button class="ghost-btn session-picker-back" data-act="close-logs" aria-label="Back" title="Back">${icon("chevronLeft")}</button><div class="panel-head-title"><div class="logs-title">Logs</div><div class="logs-subtitle">Live actions and server log</div></div><div class="panel-head-actions"><button class="ghost-btn" data-act="refresh-logs" title="Refresh" aria-label="Refresh" ${store.state.logsLoading ? "disabled" : ""}>${icon("refresh")}</button></div>`;
-    const body = `${error}${loading}<section class="logs-section"><div class="logs-section-title">Recent actions</div>${operations || `<div class="logs-empty">No actions have run in this tab.</div>`}</section><section class="logs-section"><div class="logs-section-title">Server log · ${esc(store.state.logsFile || "logs/pi-ez-web.log")}</div><div class="logs-server-list">${serverLogs || `<div class="logs-empty">No server log entries yet.</div>`}</div></section>`;
+    const body = `${error}${loading}<section class="logs-section"><div class="logs-section-title">Recent actions</div>${operations || `<div class="logs-empty">No actions have run in this tab.</div>`}</section><section class="logs-section"><div class="logs-section-title">Server log · ${esc(store.state.logsFile || "logs/pi-web.log")}</div><div class="logs-server-list">${serverLogs || `<div class="logs-empty">No server log entries yet.</div>`}</div></section>`;
     if (!this.querySelector(".logs-modal")) {
       this.innerHTML = `<div class="logs-scrim"><section class="logs-modal" role="dialog" aria-modal="true" aria-label="Logs"><div class="logs-head"></div><div class="logs-body"></div></section></div>`;
       this.__html = null;

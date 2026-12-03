@@ -233,7 +233,7 @@ export function register(api, deps) {
       const prime = !!body.agent && ["run", "conversation"].includes(body.kind);
       if (prime) {
         ensurePrimeAgentsFile(folder.path);
-        await importPrimeNotes(folder.path).catch(e => console.warn(`pi-ez-web: could not import ${folder.name}/notes.md into memory: ${e.message}`));
+        await importPrimeNotes(folder.path).catch(e => console.warn(`pi-web: could not import ${folder.name}/notes.md into memory: ${e.message}`));
       }
       const base = { projectId: folderId(folder.name), contextId: "folder", branch: null, workspacePath: folder.path, setup: null, setupNeeded: false };
       if (body.mode === "synced") {

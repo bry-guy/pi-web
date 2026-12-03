@@ -23,7 +23,7 @@ export function createWakeList({ path = null, start, started = () => {}, log = c
       // Kept aside, never overwritten: its follow-ups are lost to this start, and the file says which.
       const aside = `${path}.corrupt-${now()}`;
       try { renameSync(path, aside); } catch { /* the log line below still says it was unreadable */ }
-      log(`pi-ez-web: wake-list.json could not be read (${e.message}); its follow-ups are dropped and the file is kept as ${aside}`);
+      log(`pi-web: wake-list.json could not be read (${e.message}); its follow-ups are dropped and the file is kept as ${aside}`);
     }
   }
   const starting = new Set();
@@ -39,7 +39,7 @@ export function createWakeList({ path = null, start, started = () => {}, log = c
       writeFileSync(`${path}.tmp`, JSON.stringify(records), { mode: 0o600 });
       renameSync(`${path}.tmp`, path);
       return true;
-    } catch (e) { log(`pi-ez-web: could not save wake-list.json: ${e.message}`); return false; }
+    } catch (e) { log(`pi-web: could not save wake-list.json: ${e.message}`); return false; }
   }
 
   /** A prime's pending wake-ups, soonest first. */
@@ -85,13 +85,13 @@ export function createWakeList({ path = null, start, started = () => {}, log = c
     const since = failing.get(record.id)?.since ?? now();
     if (error && !error.gone && now() - since < GIVE_UP_MS) {
       failing.set(record.id, { since, next: now() + RETRY_MS });
-      return log(`pi-ez-web: ${record.agent}'s follow-up ${record.id} did not start (${error.message}); trying again in ${RETRY_MS / 60_000} minutes`);
+      return log(`pi-web: ${record.agent}'s follow-up ${record.id} did not start (${error.message}); trying again in ${RETRY_MS / 60_000} minutes`);
     }
-    if (error) log(`pi-ez-web: ${record.agent}'s follow-up ${record.id} is dropped: ${error.message}`);
+    if (error) log(`pi-web: ${record.agent}'s follow-up ${record.id} is dropped: ${error.message}`);
     records = records.filter(r => r.id !== record.id);
     failing.delete(record.id);
     save();
-    if (!error) await Promise.resolve().then(() => started(record)).catch(e => log(`pi-ez-web: after ${record.agent}'s follow-up ${record.id} started: ${e.message}`));
+    if (!error) await Promise.resolve().then(() => started(record)).catch(e => log(`pi-web: after ${record.agent}'s follow-up ${record.id} started: ${e.message}`));
   }
 
   /** Starts every due wake-up that is not already starting or waiting to be retried. */

@@ -210,9 +210,9 @@ test("operation diagnostics are persisted and exposed through the logs endpoint"
   const close = await post(`/api/sessions/${id}/close`, { operationId: "log-test" });
   assert.equal(close.status, 200, await close.clone().text());
   const result = await (await get("/api/logs?limit=100")).json();
-  assert.equal(result.file, "logs/pi-ez-web.log");
+  assert.equal(result.file, "logs/pi-web.log");
   assert.ok(result.logs.some(entry => entry.operationId === "log-test" && /close/i.test(entry.message)));
-  assert.ok(fs.existsSync(path.join(home, "logs", "pi-ez-web.log")));
+  assert.ok(fs.existsSync(path.join(home, "logs", "pi-web.log")));
 });
 
 test("plain chat: full turn lifecycle over SSE (thinking -> deltas -> done)", async () => {
@@ -363,7 +363,7 @@ test("the extension compile cache survives restarts via a link into the cache di
   fs.mkdirSync(path.join(dir, "tmp", "jiti"), { recursive: true });
   linkJitiCache({ XDG_CACHE_HOME: path.join(dir, "cache") }, path.join(dir, "tmp"));
   linkJitiCache({ XDG_CACHE_HOME: path.join(dir, "cache") }, path.join(dir, "tmp"));
-  assert.equal(fs.readlinkSync(path.join(dir, "tmp", "jiti")), path.join(dir, "cache", "pi-ez-web", "jiti"));
+  assert.equal(fs.readlinkSync(path.join(dir, "tmp", "jiti")), path.join(dir, "cache", "pi-web", "jiti"));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

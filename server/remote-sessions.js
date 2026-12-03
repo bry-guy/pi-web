@@ -512,7 +512,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   function start() {
     if (loopPromise || stopped) return;
     loopPromise = sseLoop();
-    log(`pi-ez-web: remote sessions enabled (${root})`);
+    log(`pi-web: remote sessions enabled (${root})`);
   }
 
   function stop() {

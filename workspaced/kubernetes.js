@@ -62,7 +62,7 @@ export function kubernetesConfig(env = process.env) {
   const set = values => Object.fromEntries(Object.entries(values).filter(([, v]) => v));
   return {
     namespace,
-    image: env.WORKSPACE_IMAGE || "ghcr.io/bry-guy/pi-ez-web:latest",
+    image: env.WORKSPACE_IMAGE || "ghcr.io/bry-guy/pi-web:latest",
     storage: env.WORKSPACE_STORAGE || "20Gi",
     storageClassName: env.WORKSPACE_STORAGE_CLASS || null,
     envConfigMap: env.WORKSPACE_ENV_CONFIGMAP || null,

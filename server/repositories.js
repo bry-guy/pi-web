@@ -107,7 +107,7 @@ export async function cloneRepository({ source, url, fullName, github, root = re
   let temporary = null;
   try {
     fs.mkdirSync(base, { recursive: true });
-    temporary = fs.mkdtempSync(path.join(base, `.pi-ez-clone-${randomUUID()}-`));
+    temporary = fs.mkdtempSync(path.join(base, `.pi-web-clone-${randomUUID()}-`));
     const options = gitOptions({ token, signal });
     await runGit("git", [...options.args, cloneUrl, temporary], {
       cwd: base,
