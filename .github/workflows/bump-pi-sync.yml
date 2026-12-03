@@ -9,6 +9,7 @@ on:
 
 jobs:
   bump:
+    if: github.repository == 'bry-guy/pi-web'
     runs-on: ubuntu-latest
     permissions:
       contents: write

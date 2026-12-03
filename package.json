@@ -1,5 +1,5 @@
 {
-  "name": "pi-ez-web",
+  "name": "pi-web",
   "version": "0.1.0",
   "description": "Self-hostable web UI for Pi coding-agent sessions",
   "scripts": {

@@ -29,13 +29,13 @@ export function runDoorConfig(env) {
 
 export function runDoorFromEnv(env, remote, { log = console.log } = {}) {
   const { port, entries, error } = runDoorConfig(env);
-  if (error) log(`pi-ez-web: run door off: ${error}`);
+  if (error) log(`pi-web: run door off: ${error}`);
   if (!entries) return null;
   // followUps: these entries are the primes (remote-workspaces.js reads the same variable), whose requests web collects.
   const server = serve({ fetch: createRunDoor({ entries, remote, publicUrl: env.PI_WEB_PUBLIC_URL, log, followUps: true }).fetch, port });
   server.unref();
-  server.on("error", e => log(`pi-ez-web: run door could not listen on ${port}: ${e.message}`));
-  server.once("listening", () => log(`pi-ez-web: run door on port ${port}`));
+  server.on("error", e => log(`pi-web: run door could not listen on ${port}: ${e.message}`));
+  server.once("listening", () => log(`pi-web: run door on port ${port}`));
   return server;
 }
 
@@ -117,10 +117,10 @@ export function runStarter({ remote, log = console.log, readyTimeoutMs = 180_000
       }
       const sent = await remote.sessionPost(id, "/message", { text: brief });
       if (sent.status >= 300) throw fail(502, "run_failed", `could not send the brief (${sent.body.error || sent.status})`);
-      log(`pi-ez-web: run door started ${entry.agent} in ${entry.project} (session ${id})`);
+      log(`pi-web: run door started ${entry.agent} in ${entry.project} (session ${id})`);
       return id;
     } catch (e) {
-      log(`pi-ez-web: run door could not start ${entry.agent}: ${e.message}${id ? ` (run ${id} is marked reported, so it is not checked again)` : ""}`);
+      log(`pi-web: run door could not start ${entry.agent}: ${e.message}${id ? ` (run ${id} is marked reported, so it is not checked again)` : ""}`);
       // The run never got its brief: nothing to report, and reconcile must not re-check it forever.
       if (id) remote.markReported(id);
       throw e;
@@ -221,9 +221,9 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
     if (known) remote.markAgent(known, null);
     if (model) {
       const set = await remote.sessionPost(created.body.id, "/model", { model });
-      if (set.status >= 300) log(`pi-ez-web: ${entry.agent}'s conversation has no model (${set.body.error || set.status})`);
+      if (set.status >= 300) log(`pi-web: ${entry.agent}'s conversation has no model (${set.body.error || set.status})`);
     }
-    log(`pi-ez-web: ${entry.agent}'s conversation is ${created.body.id}`);
+    log(`pi-web: ${entry.agent}'s conversation is ${created.body.id}`);
     return created.body.id;
   }
 
@@ -270,14 +270,14 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
       if (result === "unsaved") continue;
       ids.push(r.id);
       if (["added", "duplicate", "cancelled"].includes(result)) continue;
-      log(`pi-ez-web: a follow-up request on ${workspace} was refused (${result})`);
+      log(`pi-web: a follow-up request on ${workspace} was refused (${result})`);
       // The tool has already answered "requested": the prime reads the refusal in its own list.
       if (asks) refused.push({ id: r.id, reason: REFUSALS[result] || result });
     }
     const sent = await remote.workerPost(workspace, "/follow-ups/ack", { ids, pending: mine.flatMap(e => followUps(e.agent)), refused });
-    if (sent.status >= 300) log(`pi-ez-web: ${workspace} did not take the follow-up acknowledgement (${sent.body.error || sent.status})`);
+    if (sent.status >= 300) log(`pi-web: ${workspace} did not take the follow-up acknowledgement (${sent.body.error || sent.status})`);
   }
-  const pullLogged = workspace => pull(workspace).catch(e => log(`pi-ez-web: collecting follow-ups from ${workspace} failed: ${e.message}`));
+  const pullLogged = workspace => pull(workspace).catch(e => log(`pi-web: collecting follow-ups from ${workspace} failed: ${e.message}`));
 
   /** The prime's own copy of its list, on its worker, is refreshed now if the worker is awake, else when it next connects. */
   async function refresh(agent) {
@@ -304,7 +304,7 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
     const res = await remote.sessionPost(id, "/delete", {});
     // Any other 404 (a worker without the route) keeps the run's flag, or it would list as a visible session.
     if (res.status < 300 || res.body?.error === "no_such_session") remote.markAgent(id, null);
-    else log(`pi-ez-web: old run ${id} was not deleted (${res.body?.error || res.status})`);
+    else log(`pi-web: old run ${id} was not deleted (${res.body?.error || res.status})`);
   }
   async function sweep() {
     try {
@@ -312,7 +312,7 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
       if (!old.length) return;
       const awake = new Set((await remote.list()).filter(w => (w.state ? w.state === "running" : w.ready)).map(w => w.name));
       for (const id of old) if (awake.has(await remote.owner("session", id))) await deleteRun(id);
-    } catch (e) { log(`pi-ez-web: deleting old runs failed: ${e.message}`); }
+    } catch (e) { log(`pi-web: deleting old runs failed: ${e.message}`); }
   }
 
   // Posts the report into the conversation. Marked reported only once the note is stored, so a later reconcile
@@ -340,14 +340,14 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
       const sent = await remote.sessionPost(id, "/note", { text: `${label}\n\n${body}`, details: { agent: entry.agent, run: runId, outcome: reason, head } });
       if (sent.status >= 300) throw new Error(`the conversation refused it (${sent.body.error || sent.status})`);
       remote.markReported(runId, reason);
-    } catch (e) { log(`pi-ez-web: ${entry.agent}'s run ${runId} was not reported: ${e.message}`); }
+    } catch (e) { log(`pi-web: ${entry.agent}'s run ${runId} was not reported: ${e.message}`); }
   }
 
   function settle(runId, outcome, transcript) {
     const entry = entryOf(runId);
     if (!entry || remote.agentOf(runId).reported || reporting.has(runId)) return reporting.get(runId);
     const done = report(entry, runId, outcome, transcript)
-      .catch(e => log(`pi-ez-web: ${entry.agent}'s run ${runId} was not reported: ${e.message}`))
+      .catch(e => log(`pi-web: ${entry.agent}'s run ${runId} was not reported: ${e.message}`))
       .finally(() => reporting.delete(runId));
     reporting.set(runId, done);
     return done;
@@ -366,7 +366,7 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
       const last = brief < 0 ? null : records.slice(brief + 1).findLast(r => ["assistant", "error", "tool"].includes(r.role));
       // A brief with nothing after it, and the turn over: the run ended (or was stopped) with no reply.
       if (brief < 0) continue;
-      log(`pi-ez-web: run ${id} ended while web was not listening; reporting it now`);
+      log(`pi-web: run ${id} ended while web was not listening; reporting it now`);
       // A turn that ends in a tool call never got its final reply: the worker stopped mid-turn.
       const outcome = !last ? { reason: "done" }
         : last.role === "error" ? { reason: "errored", error: last.text }
@@ -380,13 +380,13 @@ export function createPrimes({ entries, remote, log = console.log, now = () => n
   function event(sessionId, type, data = {}) {
     // Returns the work it started (for tests); callers need not wait.
     if (type === "worker_connected") return Promise.all([
-      reconcile(data.workspace).catch(e => log(`pi-ez-web: checking for unreported runs failed: ${e.message}`)),
+      reconcile(data.workspace).catch(e => log(`pi-web: checking for unreported runs failed: ${e.message}`)),
       pullLogged(data.workspace),
     ]);
     // Only a turn's final end: a failed attempt pi retries reports through the retry's own end.
     if (type !== "turn_end" || data.willRetry || !PRIME_TURN_ENDS.has(data.reason)) return;
     // A prime's turn (run or conversation) may have asked for follow-ups.
-    const asked = ["run", "conversation"].includes(remote.agentOf(sessionId)?.kind) ? remote.owner("session", sessionId).then(pullLogged, e => log(`pi-ez-web: collecting follow-ups failed: ${e.message}`)) : null;
+    const asked = ["run", "conversation"].includes(remote.agentOf(sessionId)?.kind) ? remote.owner("session", sessionId).then(pullLogged, e => log(`pi-web: collecting follow-ups failed: ${e.message}`)) : null;
     return Promise.all([settle(sessionId, data.reason === "stopped" ? STOPPED : data), asked]);
   }
 

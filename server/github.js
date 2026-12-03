@@ -129,7 +129,7 @@ export class GitHubClient {
       headers: {
         accept: "application/vnd.github+json",
         "x-github-api-version": API_VERSION,
-        "user-agent": "pi-ez-web",
+        "user-agent": "pi-web",
         authorization: `Bearer ${auth.accessToken}`,
         ...(init.headers || {}),
       },
@@ -145,7 +145,7 @@ export class GitHubClient {
       headers: {
         accept: "application/vnd.github+json",
         "x-github-api-version": API_VERSION,
-        "user-agent": "pi-ez-web",
+        "user-agent": "pi-web",
         ...(init.headers || {}),
       },
     });
@@ -365,7 +365,7 @@ export class GitHubDeviceFlowManager {
         return;
       }
       this.finish(flow, "error", { code: error.code || "github_login_failed", message: error.code === "github_auth_required" ? "GitHub authorization was rejected." : "GitHub login did not complete." });
-      console.error("pi-ez-web GitHub device flow failed", { flowId: flow.id, code: error.code || "unknown", detail: redactedUpstreamMessage(error) });
+      console.error("pi-web GitHub device flow failed", { flowId: flow.id, code: error.code || "unknown", detail: redactedUpstreamMessage(error) });
     }
   }
 

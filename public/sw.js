@@ -1,4 +1,4 @@
-const CACHE_NAME = "pi-ez-web-shell-v3";
+const CACHE_NAME = "pi-web-shell-v4";
 const SHELL = [
   "./",
   "./manifest.webmanifest",
@@ -37,7 +37,7 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key.startsWith("pi-ez-web-shell-") && key !== CACHE_NAME).map(key => caches.delete(key)));
+    await Promise.all(keys.filter(key => (key.startsWith("pi-web-shell-") || key.startsWith("pi-ez-web-shell-")) && key !== CACHE_NAME).map(key => caches.delete(key)));
     await self.clients.claim();
   })());
 });

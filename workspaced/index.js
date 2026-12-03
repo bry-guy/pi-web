@@ -245,7 +245,7 @@ async function providerFromEnv(grants, env = process.env, localOptions = {}) {
     return kubernetesProvider({ kube: inClusterKube(), grants });
   }
   const { localProvider } = await import("./local.js");
-  const provider = localProvider({ root: env.WORKSPACED_ROOT || `${env.HOME}/.pi-ez-workspaces`, ...localOptions });
+  const provider = localProvider({ root: env.WORKSPACED_ROOT || `${env.HOME}/.pi-workspaced`, ...localOptions });
   await provider.init();
   return provider;
 }

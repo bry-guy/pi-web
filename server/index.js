@@ -41,7 +41,7 @@ export function copyModelAuth(env = process.env, { watch = true } = {}) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(`${file}.tmp`, readFileSync(target), { mode: 0o600 });
       renameSync(`${file}.tmp`, file); // replaces an older link without writing through it
-    } catch (error) { console.error(`pi-ez-web: could not copy the shared model login: ${error.message}`); }
+    } catch (error) { console.error(`pi-web: could not copy the shared model login: ${error.message}`); }
   };
   copy();
   if (watch) watchFile(target, { interval: 5_000 }, copy).unref();
@@ -51,14 +51,14 @@ export function copyModelAuth(env = process.env, { watch = true } = {}) {
 // container loses (~9s of recompiling). Point it at the persistent cache dir.
 // TMPDIR itself stays put: the agent's scratch files belong in /tmp.
 export function linkJitiCache(env = process.env, tmp = os.tmpdir()) {
-  const target = path.join(env.XDG_CACHE_HOME || path.join(env.HOME || os.homedir(), ".cache"), "pi-ez-web", "jiti");
+  const target = path.join(env.XDG_CACHE_HOME || path.join(env.HOME || os.homedir(), ".cache"), "pi-web", "jiti");
   const link = path.join(tmp, "jiti");
   try {
     try { if (readlinkSync(link) === target) return; } catch (e) { if (e.code === "EINVAL" && lstatSync(link).isDirectory()) rmSync(link, { recursive: true, force: true }); }
     mkdirSync(target, { recursive: true });
     rmSync(link, { force: true });
     symlinkSync(target, link);
-  } catch (error) { console.error(`pi-ez-web: could not persist the extension cache: ${error.message}`); }
+  } catch (error) { console.error(`pi-web: could not persist the extension cache: ${error.message}`); }
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,7 +88,7 @@ export function runPrestartCommand() {
   const command = process.env.PI_WEB_PRESTART_COMMAND;
   if (typeof command !== "string" || !command.trim()) return;
   const timeout = prestartTimeout();
-  console.log(`pi-ez-web: running prestart command (+${Math.round(performance.now())}ms)`);
+  console.log(`pi-web: running prestart command (+${Math.round(performance.now())}ms)`);
   try {
     execFileSync("/bin/sh", ["-c", command], {
       stdio: ["ignore", "inherit", "inherit"],
@@ -105,7 +105,7 @@ export function runPrestartCommand() {
           : "failed";
     throw prestartFailure(`Prestart command ${detail}.`);
   }
-  console.log(`pi-ez-web: prestart command completed (+${Math.round(performance.now())}ms)`);
+  console.log(`pi-web: prestart command completed (+${Math.round(performance.now())}ms)`);
 }
 
 function uiOnlyEnabled() {
@@ -148,7 +148,7 @@ export function createApp({ uiOnly = uiOnlyEnabled() } = {}) {
     const stack = publicError(error instanceof Error ? error.stack : String(error));
     const details = { requestId, method: c.req.method, path: c.req.path, stack };
     writeLog("error", "Request failed", { source: "request", ...details });
-    console.error("pi-ez-web request failed", details);
+    console.error("pi-web request failed", details);
     c.header("x-request-id", requestId);
     const code = typeof error?.code === "string" ? error.code : "";
     const status = Number(error?.status);

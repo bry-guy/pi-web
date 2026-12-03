@@ -8,7 +8,7 @@ const MAX_READ_ENTRIES = 1000;
 const MAX_VALUE_LENGTH = 6000;
 
 function filePath() {
-  return path.join(appHome(), "logs", "pi-ez-web.log");
+  return path.join(appHome(), "logs", "pi-web.log");
 }
 
 function safeValue(value) {
@@ -56,5 +56,5 @@ export function readLogs(limit = MAX_READ_ENTRIES) {
 }
 
 export function logFileName() {
-  return "logs/pi-ez-web.log";
+  return "logs/pi-web.log";
 }

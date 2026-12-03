@@ -388,6 +388,6 @@ test("updating packages waits for every package, even after one fails, and never
   await updatePackages(packageManager, ["git:github.com/a/broken", { source: "git:github.com/a/slow" }, "npm:one", "npm:two", 7], w => warnings.push(w));
   assert.deepEqual(log.filter(line => line.startsWith("done")), ["done git:github.com/a/slow", "done npm:one", "done npm:two"]);
   assert.deepEqual(log.slice(0, 2), ["start git:github.com/a/broken", "start git:github.com/a/slow"], "git packages update side by side");
-  assert.deepEqual(warnings, ["pi-ez-web: could not update Pi package git:github.com/a/broken: fetch failed with Bearer [redacted]"]);
+  assert.deepEqual(warnings, ["pi-web: could not update Pi package git:github.com/a/broken: fetch failed with Bearer [redacted]"]);
   await updatePackages(packageManager, undefined);
 });

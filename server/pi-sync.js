@@ -53,7 +53,7 @@ export async function activePiSyncExtensionPath(cfg = loadConfig()) {
   if (!extensionPromises.has(key)) {
     extensionPromises.set(key, resolveExtensionPath().catch(error => {
       extensionPromises.delete(key);
-      console.error("pi-ez-web: pi-sync extension unavailable", error?.message || error);
+      console.error("pi-web: pi-sync extension unavailable", error?.message || error);
       return null;
     }));
   }
