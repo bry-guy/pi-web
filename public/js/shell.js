@@ -948,9 +948,10 @@ export function syncSummary(extensionText = "", standing = "") {
   const detail = full.replace(/^sync:\s*/, "");
   const message = !detail ? String(standing || "")
     : /^up to date(?= · |$)/.test(detail) ? `synced${detail.slice(10)}`
-    : /^in use on /.test(detail) ? detail.slice(7) : full;
+    : /^in use on /.test(detail) ? detail.slice(7)
+    : /^stopped on /.test(detail) ? detail : full;
   if (!message) return null;
-  const tone = /^on /.test(message) ? "busy"
+  const tone = /^(stopped )?on /.test(message) ? "busy"
     : /offline|missing|taken over|failed|error|unavailable|rejected/i.test(detail) ? "error"
     : /syncing|catching up|connecting|reconnecting|upload pending|attaching|starting/i.test(detail) ? "loading"
     : "";

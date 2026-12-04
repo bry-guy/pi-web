@@ -12,6 +12,7 @@ import path from "node:path";
 import { createPrimes, runDoorConfig } from "./run-door.js";
 import { createRoleRuns } from "./role-runs.js";
 import { remoteConversationPreview, remoteConversationsForProject, syncedProjects as syncedProjectsFromServer } from "./pi-sync.js";
+import { createAutoContinue } from "./auto-continue.js";
 
 // workspaced's CHATS_WORKSPACE: the worker without a repository.
 const CHATS = "chats";
@@ -49,6 +50,13 @@ export function remoteWorkspacesFromEnv(env, deps) {
   remote.primes = () => primes?.list() || [];
   remote.primeConversation = agent => primes ? primes.openConversation(agent) : Promise.resolve(null);
   remote.cancelFollowUp = (agent, id) => primes ? primes.cancelFollowUp(agent, id) : Promise.resolve(false);
+  // Project conversations whose turn stopped on a device that went away (a closed laptop) carry on here.
+  if (env.PI_WEB_AUTO_CONTINUE !== "off") {
+    const autoContinue = createAutoContinue({ remote, path: cachePath ? path.join(path.dirname(cachePath), "auto-continued.json") : null });
+    autoContinue.start();
+    const stop = remote.stop;
+    remote.stop = () => { stop(); autoContinue.stop(); };
+  }
   // Old runs are deleted once a day, and once shortly after start.
   if (primes) {
     const timers = [setTimeout(primes.sweep, 60_000), setInterval(primes.sweep, 24 * 3600_000)];
