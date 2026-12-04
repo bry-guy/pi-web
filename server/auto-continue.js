@@ -7,6 +7,10 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { syncedConversations } from "./pi-sync.js";
 
 const TICK_MS = 30_000;
+// pi-syncd reports a stop two minutes after the device's last renewal. A device that only lost the sync server (its
+// model still answering) keeps working meanwhile; waiting a little longer keeps a short network outage from running
+// the same turn in two places.
+const SETTLE_MS = 3 * 60_000;
 // An interruption older than this is left to the owner (/sync continue): web was not around when it happened.
 const FRESH_MS = 30 * 60_000;
 // pi-syncd forgets an interruption nobody picked up after 7 days; so does this file.
@@ -40,7 +44,8 @@ export function createAutoContinue({ remote, list = syncedConversations, path = 
     await remote.workspaceAction(worker.name, "wake");
     await remote.waitReady(worker.name);
     const id = await open(worker.name, item);
-    const sent = await remote.sessionPost(id, "/command", { text: "/sync continue" });
+    // `interrupted`: only if the turn is still stopped and nobody holds it; never asks a device to hand over.
+    const sent = await remote.sessionPost(id, "/command", { text: "/sync continue interrupted" });
     if (sent.status >= 300) throw new Error(`/sync continue failed (${sent.body.message || sent.body.error || sent.status})`);
   }
 
@@ -54,6 +59,7 @@ export function createAutoContinue({ remote, list = syncedConversations, path = 
       const stopped = [...items.values()].filter(item => item.interrupted && item.project
         // A web worker's own turns are not restarted: a turn that kills its worker would loop.
         && !/^web(-|$)/.test(item.interrupted.device)
+        && now() - Date.parse(item.interrupted.at) >= SETTLE_MS
         && now() - Date.parse(item.interrupted.at) < FRESH_MS
         && !done[`${item.sessionId}@${item.interrupted.at}`]);
       if (!stopped.length) return;

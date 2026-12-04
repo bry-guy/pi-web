@@ -7,7 +7,7 @@ import { createAutoContinue } from "../server/auto-continue.js";
 
 const NOW = Date.parse("2026-12-04T10:00:00Z");
 const ago = minutes => new Date(NOW - minutes * 60_000).toISOString();
-const stopped = (sessionId, project, device, minutes = 3) => [sessionId, { sessionId, title: sessionId, project, interrupted: { device, at: ago(minutes) } }];
+const stopped = (sessionId, project, device, minutes = 4) => [sessionId, { sessionId, title: sessionId, project, interrupted: { device, at: ago(minutes) } }];
 
 function fakeRemote(workers, { openStatus = [] } = {}) {
   const calls = [];
@@ -31,6 +31,7 @@ test("a project turn that stopped on another device is continued once on the pro
     stopped("laptop-turn", "alpha", "brainbook"),
     stopped("worker-turn", "alpha", "web-ws-alpha"),
     stopped("old-turn", "alpha", "brainbook", 45),
+    stopped("just-stopped", "alpha", "brainbook", 1),
     stopped("no-worker", "gamma", "brainbook"),
     stopped("sandboxed", "labrat", "brainbook"),
     ["running", { sessionId: "running", project: "alpha", interrupted: null }],
@@ -48,8 +49,8 @@ test("a project turn that stopped on another device is continued once on the pro
     "ready ws-alpha",
     "open laptop-turn in pp-alpha on ws-alpha (synced)",
     "open laptop-turn in pp-alpha on ws-alpha (synced)",
-    "/command /sync continue → laptop-turn",
-  ], "a worker still fetching its project folder is asked again; web workers' own turns, old ones, and projects without a default-grant worker are left alone");
+    "/command /sync continue interrupted → laptop-turn",
+  ], "a worker still fetching its project folder is asked again; web workers' own turns, very new or old ones, and projects without a default-grant worker are left alone");
   assert.match(logs.join("\n"), /continued laptop-turn in alpha on ws-alpha; its turn stopped on brainbook/);
 
   await auto.tick();
@@ -57,12 +58,12 @@ test("a project turn that stopped on another device is continued once on the pro
   const again = createAutoContinue({ remote, list: async () => items, path: file, log: () => {}, now: () => NOW });
   await again.tick();
   assert.equal(remote.calls.length, 5, "not after a restart either");
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), [`laptop-turn@${ago(3)}`]);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), [`laptop-turn@${ago(4)}`]);
 
   // The same conversation interrupted again later is a new interruption.
-  items.set(...stopped("laptop-turn", "alpha", "brainbook", 1));
+  items.set(...stopped("laptop-turn", "alpha", "brainbook", 3));
   await auto.tick();
-  assert.equal(remote.calls.at(-1), "/command /sync continue → laptop-turn");
+  assert.equal(remote.calls.at(-1), "/command /sync continue interrupted → laptop-turn");
 });
 
 test("a failed continuation is logged and not retried; no sync server means nothing to do", async () => {
