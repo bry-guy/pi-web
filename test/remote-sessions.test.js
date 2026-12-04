@@ -10,6 +10,8 @@ function startFakeRelay(token = "ctrl-tok") {
   const sseClients = new Set();
   let sessions = [];
   const posted = [];
+  const resumedFrom = []; // Last-Event-ID of each events connection
+  let afterTranscript = () => {};
   let transcriptBody = {
     sessionId: "r-1",
     device: "macbook",
@@ -30,6 +32,7 @@ function startFakeRelay(token = "ctrl-tok") {
     }
     const url = new URL(req.url, "http://127.0.0.1");
     if (req.method === "GET" && url.pathname === "/v1/remote/events") {
+      resumedFrom.push(req.headers["last-event-id"] || "");
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       res.write(`event: sessions\ndata: ${JSON.stringify({ sessions })}\n\n`);
       sseClients.add(res);
@@ -42,6 +45,7 @@ function startFakeRelay(token = "ctrl-tok") {
     }
     if (req.method === "GET" && url.pathname.endsWith("/transcript")) {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(transcriptBody));
+      afterTranscript();
       return;
     }
     const chunks = [];
@@ -57,14 +61,23 @@ function startFakeRelay(token = "ctrl-tok") {
       resolve({
         url: `http://127.0.0.1:${port}`,
         posted,
+        resumedFrom,
         connected: () => sseClients.size > 0,
+        setTranscript(body, after = () => {}) {
+          transcriptBody = body;
+          afterTranscript = after;
+        },
+        dropStreams() {
+          for (const c of sseClients) c.end();
+          sseClients.clear();
+        },
         setSessions(next) {
           sessions = next;
           const frame = `event: sessions\ndata: ${JSON.stringify({ sessions })}\n\n`;
           for (const c of sseClients) c.write(frame);
         },
-        emitEvent(sessionId, event, extra = {}) {
-          const frame = `event: session_event\ndata: ${JSON.stringify({ sessionId, event, ...extra })}\n\n`;
+        emitEvent(sessionId, event, extra = {}, id = "") {
+          const frame = `${id ? `id: ${id}\n` : ""}event: session_event\ndata: ${JSON.stringify({ sessionId, event, ...extra })}\n\n`;
           for (const c of sseClients) c.write(frame);
         },
         close() {
@@ -282,6 +295,70 @@ test("a watch-only stream reaches the hub under its session id, marked with its 
     await settle(() => frames.some(f => f.sessionId === "s-1" && f.delta === "marker"));
     assert.equal(frames.find(f => f.delta === "marker").messageId, "a:u2");
     assert.deepEqual(of("s-2"), ["turn_start"]);
+  } finally {
+    rs.stop();
+    await relay.close();
+  }
+});
+
+test("numbered relay events line up with a transcript, resume after a reconnect, and a lost one reloads", async () => {
+  const relay = await startFakeRelay("ctrl-tok");
+  const hub = new EventHub();
+  const frames = [];
+  hub.addClient(frame => { if (frame.startsWith("id:")) frames.push(JSON.parse(frame.split("\ndata: ")[1])); });
+  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, log: () => {} });
+  const app = new Hono();
+  registerRemoteSessionRoutes(app, rs);
+  const settle = async check => { for (let i = 0; i < 150 && !check(); i++) await new Promise(r => setTimeout(r, 15)); };
+  let pos = 0;
+  const send = (seq, event, epoch = "e1") => relay.emitEvent("r-1", event, { epoch, seq }, `relay-${++pos}`);
+  const deltas = () => frames.filter(f => f.type === "text_delta").map(f => f.delta);
+
+  // The relay already passed events 1-2 of this host before web connected.
+  relay.setSessions([{ sessionId: "r-1", hostId: "h-1", device: "mac", cwd: "/w", streaming: true, epoch: "e1", seq: 2 }]);
+  rs.start();
+  try {
+    await settle(() => rs.owns("r-1") && relay.connected());
+    send(3, { type: "turn_start" });
+    send(4, { type: "message_start", role: "assistant", parentId: "e2" });
+    send(5, { type: "text_delta", delta: "Hel" });
+    await settle(() => deltas().includes("Hel"));
+    assert.equal(frames.find(f => f.type === "message_start").messageId, "a:e2");
+
+    // The transcript holds events up to 6; event 6 reaches web's stream only after the transcript does.
+    relay.setTranscript({
+      device: "mac", cwd: "/w", streaming: true, epoch: "e1", seq: 6,
+      entries: [{ type: "message", id: "e2", parentId: null, timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "hi" } }],
+      streamingMessage: { seq: 4, parentId: "e2", text: "Hello", thinking: "" },
+    }, () => setTimeout(() => { send(6, { type: "text_delta", delta: "lo" }); send(7, { type: "text_delta", delta: "!" }); }, 60));
+    const snap = await (await app.request("/sessions/r-1/transcript")).json();
+    await settle(() => deltas().includes("!"));
+    const at = delta => frames.find(f => f.type === "text_delta" && f.delta === delta).seq;
+    // The browser drops hub events numbered up to the snapshot's: "lo" is in the transcript's text, "!" is not.
+    assert.equal(snap.seq, at("lo"));
+    assert.ok(at("!") > snap.seq);
+    assert.deepEqual(snap.records.map(r => [r.id, r.text ?? null, !!r.streaming]), [["e2", "hi", false], ["a:e2", "Hello", true]]);
+
+    // A replayed event is applied once.
+    send(7, { type: "text_delta", delta: "!" });
+    // A missing number reloads the transcript, and the event still applies.
+    send(9, { type: "text_delta", delta: "?" });
+    await settle(() => deltas().includes("?"));
+    assert.deepEqual(deltas(), ["Hel", "lo", "!", "?"]);
+    const resync = frames.findIndex(f => f.type === "events_resync" && f.sessionId === "r-1");
+    assert.ok(resync >= 0 && resync < frames.findIndex(f => f.delta === "?"));
+
+    // A reconnect resumes after the last event read.
+    relay.dropStreams();
+    await settle(() => relay.resumedFrom.length === 2);
+    assert.deepEqual(relay.resumedFrom, ["", `relay-${pos}`]);
+
+    // A new host instance (another epoch) reloads too.
+    await settle(() => relay.connected());
+    const before = frames.filter(f => f.type === "events_resync").length;
+    send(1, { type: "turn_start" }, "e2");
+    await settle(() => frames.filter(f => f.type === "events_resync").length > before);
+    assert.equal(frames.filter(f => f.type === "events_resync").length, before + 1);
   } finally {
     rs.stop();
     await relay.close();
