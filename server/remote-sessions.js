@@ -3,6 +3,9 @@
 // Never runs on workers; exposes live laptop sessions alongside projects and chats on the same SSE hub.
 // A synced conversation's turn running on another device arrives here too, marked watch-only: its events go to the
 // hub under the conversation's id (so its open transcript shows the text), and it is never listed or controllable.
+// A host numbers its events (epoch + seq) and a transcript names the last one it holds: web maps that number to its
+// hub seq, so the browser's snapshot barrier drops exactly the events the transcript already has. A lost event (a
+// missing number, a new epoch, or `resync` from the relay) reloads the open transcript instead.
 
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
@@ -30,6 +33,8 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   const runtime = new Map(); // sessionId -> { msgId, toolStarts: Map, turnId }
   const steppers = new Map(); // sessionId -> { toolCallId, questions, index, answers, awaitingCustom, requestId, currentEvent }
   const watched = new Map(); // sessionId -> { device, own, streaming, msgId }: watch-only streams, never in `live` or `known`
+  const numbered = new Map(); // sessionId -> { epoch, seq, pairs: [[seq, hubSeqBefore, hubSeqAfter]] }: the host's numbering
+  let lastEventId = ""; // the relay stream position to resume from
   let stopped = false;
   let sseAbort = null;
   let loopPromise = null;
@@ -188,6 +193,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     for (const id of [...watched.keys()]) if (!watching.has(id)) endWatch(id);
     for (const raw of rawSessions || []) {
       if (!raw?.sessionId || raw.watchOnly) continue;
+      noteRelayed(raw.sessionId, raw.epoch, raw.seq);
       const meta = normalizeMeta(raw);
       nextIds.add(meta.id);
       live.set(meta.id, meta);
@@ -204,6 +210,55 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       }
     }
     emitSessions();
+  }
+
+  /**
+   * The relay's session list names the last event it relayed for each session. It never runs ahead of the events
+   * before it on the stream, so a number past what was applied here (or another epoch) means events were lost.
+   */
+  function noteRelayed(sessionId, epoch, seq) {
+    if (typeof epoch !== "string" || !epoch || !Number.isSafeInteger(seq)) return;
+    const cur = numbered.get(sessionId);
+    if (cur && cur.epoch === epoch && seq <= cur.seq) return;
+    if (cur) emitEvent(sessionId, "events_resync", {});
+    numbered.set(sessionId, { epoch, seq, pairs: [] });
+  }
+
+  /** Applies a numbered event once and in order; a gap asks the browser to reload the transcript. */
+  function handleNumberedEvent(sessionId, evt, epoch, seq) {
+    if (typeof epoch !== "string" || !epoch || !Number.isSafeInteger(seq) || seq <= 0) return handleSessionEvent(sessionId, evt);
+    let cur = numbered.get(sessionId);
+    if (cur && cur.epoch === epoch && seq <= cur.seq) return;
+    if (cur && (cur.epoch !== epoch || seq !== cur.seq + 1)) emitEvent(sessionId, "events_resync", {});
+    if (!cur || cur.epoch !== epoch) numbered.set(sessionId, cur = { epoch, seq: 0, pairs: [] });
+    const before = hub ? hub.currentSeq() : 0;
+    handleSessionEvent(sessionId, evt);
+    cur.seq = seq;
+    cur.pairs.push([seq, before, hub ? hub.currentSeq() : 0]);
+    if (cur.pairs.length > 2000) cur.pairs.splice(0, 500);
+  }
+
+  /**
+   * The hub seq that matches a transcript holding the host's events up to `seq`: hub events after it are exactly the
+   * ones the transcript lacks. The host sends those events before its reply, so waiting for them is brief.
+   */
+  async function snapshotSeq(sessionId, epoch, seq) {
+    const caughtUp = () => {
+      const cur = numbered.get(sessionId);
+      // No number seen for it at all: a relay that passes none, or nothing relayed yet; nothing to wait for.
+      return !seq || !cur || (cur.epoch === epoch && cur.seq >= seq);
+    };
+    for (let waited = 0; !caughtUp() && waited < 2_000 && !stopped; waited += 20) await sleep(20);
+    if (!hub) return 0;
+    const cur = numbered.get(sessionId);
+    // Not caught up: the events it holds were lost on the way here; the gap reloads the transcript when it shows.
+    if (cur?.epoch !== epoch) return hub.currentSeq();
+    let out = hub.currentSeq();
+    for (const [n, before, after] of cur.pairs) {
+      if (n > seq) { out = before; break; }
+      out = after;
+    }
+    return out;
   }
 
   function stateFor(sessionId) {
@@ -280,15 +335,19 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         break;
       case "message_start":
         if (evt.role === "assistant") {
-          st.msgId = `ra:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+          // The id the saved message gets in a transcript, so a transcript's unsaved text and these deltas meet.
+          st.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
           emitEvent(sessionId, "message_start", { messageId: st.msgId, role: "assistant" });
         }
         break;
       case "text_delta":
-        if (evt.delta && st.msgId) emitEvent(sessionId, "text_delta", { messageId: st.msgId, delta: evt.delta });
-        break;
       case "thinking_delta":
-        if (evt.delta && st.msgId) emitEvent(sessionId, "thinking_delta", { messageId: st.msgId, delta: evt.delta });
+        // A reader that joined mid-message never saw message_start.
+        if (evt.delta && !st.msgId && evt.parentId) {
+          st.msgId = assistantRecordId(evt.parentId);
+          emitEvent(sessionId, "message_start", { messageId: st.msgId, role: "assistant" });
+        }
+        if (evt.delta && st.msgId) emitEvent(sessionId, evt.type, { messageId: st.msgId, delta: evt.delta });
         break;
       case "message_end":
         if (evt.role === "assistant" && st.msgId) {
@@ -369,19 +428,22 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     const decoder = new TextDecoder();
     let buffer = "";
     let eventName = "";
+    let eventId = "";
     let dataLines = [];
     const dispatch = () => {
       if (!dataLines.length && !eventName) return;
       const raw = dataLines.join("\n");
       const name = eventName || "message";
+      if (eventId) lastEventId = eventId;
       eventName = "";
+      eventId = "";
       dataLines = [];
       if (!raw) return;
       let parsed;
       try { parsed = JSON.parse(raw); } catch { return; }
       if (name === "sessions") handleSessionsSnapshot(parsed.sessions);
       else if (name === "session_event" && parsed.watchOnly) handleWatchEvent(parsed.sessionId, parsed.device, parsed.event);
-      else if (name === "session_event") handleSessionEvent(parsed.sessionId, parsed.event);
+      else if (name === "session_event") handleNumberedEvent(parsed.sessionId, parsed.event, parsed.epoch, parsed.seq);
       else if (name === "resync") {
         void refresh().catch(() => {});
         hub?.emit(null, "events_resync", {});
@@ -400,6 +462,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
           if (line === "") dispatch();
           else if (line.startsWith("event:")) eventName = line.slice(6).trim();
           else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+          else if (line.startsWith("id:")) eventId = line.slice(3).trim();
         }
       }
     } finally {
@@ -412,9 +475,10 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     while (!stopped) {
       sseAbort = new AbortController();
       try {
+        // The relay replays what it still holds after this position, or says `resync`.
         const res = await fetchImpl(`${root}/v1/remote/events`, {
           method: "GET",
-          headers: headers(),
+          headers: { ...headers(), ...(lastEventId ? { "last-event-id": lastEventId } : {}) },
           signal: sseAbort.signal,
         });
         if (!res.ok || !res.body) {
@@ -454,7 +518,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   }
 
   async function transcript(sessionId) {
-    const seq = hub ? hub.currentSeq() : 0;
+    let seq = hub ? hub.currentSeq() : 0;
     const res = await fetchImpl(`${root}/v1/remote/sessions/${encodeURIComponent(sessionId)}/transcript`, {
       method: "GET",
       headers: headers(),
@@ -462,7 +526,21 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { status: res.status, body };
+    // A host that numbers its events says which one the transcript holds; an older one leaves the seq from before.
+    if (typeof body.epoch === "string" && Number.isSafeInteger(body.seq)) seq = await snapshotSeq(sessionId, body.epoch, body.seq);
     const records = entriesToRecords(Array.isArray(body.entries) ? body.entries : []);
+    // The text of the message being written, which the events up to the transcript's number carried.
+    const unsaved = body.streamingMessage;
+    if (unsaved?.parentId && !records.some(record => record.id === assistantRecordId(unsaved.parentId))) {
+      records.push({
+        id: assistantRecordId(unsaved.parentId),
+        role: "assistant",
+        text: String(unsaved.text || ""),
+        ...(unsaved.thinking ? { thinking: String(unsaved.thinking) } : {}),
+        streaming: true,
+        at: Date.now(),
+      });
+    }
     if (body.pendingQuestion?.toolCallId && Array.isArray(body.pendingQuestion?.questions)) {
       startQuestion(sessionId, body.pendingQuestion.toolCallId, body.pendingQuestion.questions);
     }
