@@ -62,6 +62,9 @@ test("a copy reads synced only when it ends in the entry the sync server's copy 
   assert.equal(standing(copyFacts(entries("e1", "e2", "e3", link("d1", true), link("d2", false)))), "not synced", "a cleared marker with no binding is an attach that never finished");
   assert.deepEqual([copyFacts(entries("e1")).detached, bound("e1", link("d1", true)).detached, copyFacts(entries("e1", link("d1", false))).detached], [false, false, true]);
   assert.equal(syncStanding(items, "other", copyFacts(entries("e1"))), "not synced", "not on the server");
+  const stopped = { interrupted: { device: "laptop", at: new Date(Date.now() - 3 * 60_000).toISOString() } };
+  assert.equal(syncStanding(new Map([served("c", "e3", stopped)]), "c", copyFacts(entries("e1", "e2")), "web"), "stopped on laptop · 3m", "a turn that stopped mid-way says so, wherever this copy is");
+  assert.equal(syncStanding(new Map([served("c", "e3", { ...stopped, leaseHolder: "phone" })]), "c", copyFacts(entries("e1", "e2", "e3")), "web"), "on phone · 2h", "picked up since");
   assert.equal(standing(null), null, "a copy that was not read gets no words");
   assert.equal(standing(copyFacts([])), null);
 });

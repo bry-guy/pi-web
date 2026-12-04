@@ -201,6 +201,8 @@ export function syncStanding(items, id, copy, self = null) {
   if (!copy?.head) return null;
   const item = items.get(id);
   if (!item) return "not synced";
+  // A turn whose device slept or went offline mid-turn: pi-sync's /sync continue picks it up.
+  if (item.interrupted && !item.leaseHolder) return `stopped on ${item.interrupted.device} · ${rel(item.interrupted.at)}`;
   const away = elsewhere(item, copy, self);
   if (away) return `${away.where} · ${away.when}`;
   if (copy.detached) return "not synced";
@@ -241,6 +243,9 @@ function listItems(sessions, module) {
       devices: (item.devices || []).map(device => device.label),
       headEntryId: item.headEntryId || null,
       leaseHolder: item.leaseHolder || null,
+      // The pi project it belongs to, and a turn that stopped before it finished ({device, at}) that nobody picked up.
+      project: item.project || null,
+      interrupted: item.interrupted || null,
     }));
 }
 
