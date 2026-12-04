@@ -68,3 +68,22 @@ test("text streamed from a turn on another device survives reloads until the syn
     api.transcript = realTranscript;
   }
 });
+
+test("a remote transcript loaded mid-message holds its text so far, and the hub events after its seq finish it once", async () => {
+  const { api, openTranscript } = await import("../public/js/api.js");
+  const realTranscript = api.transcript;
+  // As server/remote-sessions.js serves it: the unsaved message under its saved id, and the hub seq of the last event it holds.
+  api.transcript = async () => ({ records: [{ id: "e2", role: "user", text: "hi" }, { id: "a:e2", role: "assistant", text: "Hello", streaming: true }], streaming: true, seq: 41 });
+  const remote = (seq, type, data = {}) => applyEvent({ v: 1, seq, sessionId: "rs1", type, ...data });
+  try {
+    await openTranscript("rs1");
+    remote(41, "text_delta", { messageId: "a:e2", delta: "lo" }); // already in the snapshot's text
+    remote(42, "text_delta", { messageId: "a:e2", delta: "!" });
+    remote(43, "message_end", { messageId: "a:e2" });
+    const message = store.state.transcripts.rs1.records.find(r => r.id === "a:e2");
+    assert.equal(message.text, "Hello!");
+    assert.equal(message.streaming, undefined);
+  } finally {
+    api.transcript = realTranscript;
+  }
+});
