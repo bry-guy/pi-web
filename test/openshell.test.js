@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
+import { createArgs, openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -34,8 +34,8 @@ function fakeKube(routes = {}) {
 
 const sandbox = (name, phase = "Ready", extra = {}) => ({
   id: `id-${name}`, name: `ws-${name}`, workspace: "default", phase,
-  labels: { "pi-ez-managed-by": "pi-ez-workspaced", "pi-ez-workspace": name },
-  annotations: { "pi-ez-grant": "sandboxed", "pi-ez-repository": `project:${name}`, "pi-ez-image": "img@sha256:abc", ...extra },
+  labels: { "pi-web-managed-by": "pi-web-workspaced", "pi-web-workspace": name },
+  annotations: { "pi-web-grant": "sandboxed", "pi-web-repository": `project:${name}`, "pi-web-image": "img@sha256:abc", ...extra },
 });
 
 // A fake `openshell` CLI: records argv, serves `sandbox list -o json`, and acts on stop/start/delete.
@@ -127,9 +127,23 @@ test("grants: a role grant is an OpenShell sandbox locked to its projects", () =
   for (const bad of ["dev", "app/dev/x", "App/Dev", 7]) assert.throws(() => role({ role: bad }), /role must be <repo>\/<role>/, String(bad));
 });
 
+test("the deployed workspaced env keeps the legacy OpenShell labels, annotations and placeholder path", () => {
+  const yaml = readFileSync(new URL("../deploy/k8s/workspaced/workspaced.yaml", import.meta.url), "utf8");
+  const env = Object.fromEntries([...yaml.matchAll(/- name: (WORKSPACED_[A-Z_]+)\s+value: (\S+)/g)].map(m => [m[1], m[2]]));
+  const config = openshellConfig({ ...env, OPENSHELL_GATEWAY_ENDPOINT: "http://gw:8080", WORKSPACE_IMAGE: "img" });
+  const args = createArgs({ name: "agent", repository: "project:agent", grant: { name: "sandboxed" }, config, policyFile: "/p.yaml", model: true });
+  for (const a of ["pi-ez-managed-by=pi-ez-workspaced", "pi-ez-workspace=agent", "pi-ez-grant=sandboxed", "pi-ez-image=img", "pi-ez-repository=project:agent",
+    "HOME=/data/pi-ez-operator-home", "PI_WEB_HOME=/data/pi-ez-web", "PI_CODING_AGENT_DIR=/data/pi-ez-agent",
+    "PI_WEB_GITHUB_AUTH_FILE=/run/secrets/pi-ez-github/github-auth.json", "PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-ez-agent/openshell-placeholder"]) {
+    assert.ok(args.includes(a), a);
+  }
+  assert.ok(args.some(a => a.startsWith("pi-ez-spec=")));
+});
+
 test("openshell is configured only by its gateway endpoint", () => {
   assert.equal(openshellConfig({}), null);
-  assert.deepEqual({ ...CONFIG, image: undefined }, { endpoint: "http://127.0.0.1:8080", gateway: null, configHome: null, tlsDir: null, workspace: "default", bin: "/opt/openshell", namespace: "openshell", serviceDomain: "openshell.localhost", image: undefined, storage: "20Gi", storageClassName: null });
+  assert.equal(CONFIG.naming.managedBy, "pi-web-workspaced");
+  assert.deepEqual({ ...CONFIG, image: undefined, naming: undefined }, { naming: undefined, endpoint: "http://127.0.0.1:8080", gateway: null, configHome: null, tlsDir: null, workspace: "default", bin: "/opt/openshell", namespace: "openshell", serviceDomain: "openshell.localhost", image: undefined, storage: "20Gi", storageClassName: null });
 });
 
 test("the policy is the worker base plus the grant's egress, default deny", () => {
@@ -208,7 +222,7 @@ test("openshell create makes a labelled PVC, then a sandbox with the worker's en
   assert.ok(args.includes("--detach") && args.includes("--no-tty"));
   assert.deepEqual(args.slice(args.indexOf("--")), ["--", "node", "/app/server/index.js"]);
   const env = args.flatMap((a, i) => a === "--env" ? [args[i + 1]] : []);
-  for (const e of ["PORT=3141", "HOST=127.0.0.1", "HOME=/data/pi-ez-operator-home", "PI_WEB_PROJECT=agent", "PI_PROJECTS_DIR=/data/projects", "PI_SYNC_DEVICE_LABEL=web-agent"]) assert.ok(env.includes(e), e);
+  for (const e of ["PORT=3141", "HOST=127.0.0.1", "HOME=/data/home", "PI_WEB_PROJECT=agent", "PI_PROJECTS_DIR=/data/projects", "PI_SYNC_DEVICE_LABEL=web-agent"]) assert.ok(env.includes(e), e);
   assert.deepEqual(JSON.parse(flag("--driver-config-json")), { kubernetes: {
     volumes: [{ name: "data", persistent_volume_claim: { claim_name: "ws-agent", read_only: false } }],
     containers: { agent: { volume_mounts: [{ name: "data", mount_path: "/data", read_only: false }] } },
@@ -572,7 +586,7 @@ test("model feed: profile and provider are created once, then updated; the token
   assert.deepEqual(cli.envs.map(e => e.OPENSHELL_ANTHROPIC_PLACEHOLDER === TOKEN_A), [false, false, false, true, false, false]);
   const execArgs = cli.calls[5];
   assert.deepEqual(execArgs.slice(0, 9), ["sandbox", "exec", "-n", "ws-agent", "--no-login-shell", "--timeout", "60", "--", "sh"]);
-  assert.match(execArgs[10], /printenv OPENSHELL_ANTHROPIC_PLACEHOLDER > \/data\/pi-ez-agent\/openshell-placeholder\.tmp && mv /);
+  assert.match(execArgs[10], /printenv OPENSHELL_ANTHROPIC_PLACEHOLDER > \/data\/pi-agent\/openshell-placeholder\.tmp && mv /);
 
   // The same token again: no CLI call. A new one: update in place, then reconcile.
   const before = cli.calls.length;
@@ -632,7 +646,7 @@ test("a sandbox gets the fed model login, the grant's providers, environment and
   assert.deepEqual(args.flatMap((a, i) => a === "--provider" ? [args[i + 1]] : []), ["pi-web-anthropic", "labrat-kube"]);
   assert.ok(args.includes("--no-auto-providers"));
   const env = args.flatMap((a, i) => a === "--env" ? [args[i + 1]] : []);
-  for (const e of ["PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-ez-agent/openshell-placeholder", 'PI_WEB_PACKAGES=["npm:@gotgenes/pi-anthropic-auth@3.4.4"]', "TZ=UTC"]) assert.ok(env.includes(e), e);
+  for (const e of ["PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-agent/openshell-placeholder", 'PI_WEB_PACKAGES=["npm:@gotgenes/pi-anthropic-auth@3.4.4"]', "TZ=UTC"]) assert.ok(env.includes(e), e);
   assert.ok(!env.some(e => e.startsWith("OPENSHELL_")));
   const rules = cli.policies[0].network_policies;
   assert.deepEqual(rules.anthropic.endpoints, [{ protocol: "rest", enforcement: "enforce", host: "api.anthropic.com", port: 443, access: "read-write" }]);
@@ -821,7 +835,7 @@ test("long workspace names shorten their OpenShell sandbox name to 19 chars whil
   assert.equal(created.name, longName);
   const createCall = cli.calls.find(a => a[0] === "sandbox" && a[1] === "create");
   assert.equal(createCall[3], sb);
-  assert.ok(createCall.includes(`pi-ez-workspace=${longName}`));
+  assert.ok(createCall.includes(`pi-web-workspace=${longName}`));
   assert.equal(JSON.parse(createCall[createCall.indexOf("--driver-config-json") + 1]).kubernetes.volumes[0].persistent_volume_claim.claim_name, `ws-${longName}`);
   assert.equal(provider.upstream(longName).headers.host, `default--${sb}.openshell.localhost:8080`);
 
@@ -833,13 +847,13 @@ test("long workspace names shorten their OpenShell sandbox name to 19 chars whil
 });
 
 test("openshell recreates a sandbox made from an older grant or image: idle awake now, sleeping at next wake, never the disk", async () => {
-  const current = { "pi-ez-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) };
+  const current = { "pi-web-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) };
   const cli = fakeCli([
     sandbox("fresh", "Ready", current),
     sandbox("nospec"),                                   // created before specs existed
-    sandbox("oldimage", "Ready", { ...current, "pi-ez-image": "img@sha256:old" }),
+    sandbox("oldimage", "Ready", { ...current, "pi-web-image": "img@sha256:old" }),
     sandbox("asleep", "Stopped"),
-    sandbox("orphan", "Ready", { "pi-ez-grant": "gone" }), // grant no longer exists: only the image counts
+    sandbox("orphan", "Ready", { "pi-web-grant": "gone" }), // grant no longer exists: only the image counts
   ]);
   const kube = fakeKube({ "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-nospec": { status: 200, body: {} },
     "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-oldimage": { status: 200, body: {} },

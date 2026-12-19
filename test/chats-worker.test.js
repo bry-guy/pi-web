@@ -28,8 +28,8 @@ test("workspaced creates the chats worker without a repository, on a grant any p
   assert.deepEqual(await res.json(), { name: "chats" });
   const created = kube.calls.filter(([m]) => m === "POST").map(([, , body]) => body);
   assert.deepEqual(created.map(b => [b.kind, b.metadata.name]), [["PersistentVolumeClaim", "ws-chats"], ["Service", "ws-chats"], ["Deployment", "ws-chats"]]);
-  assert.ok(created.every(b => !("pi-ez.dev/repository" in b.metadata.annotations)));
-  assert.equal(created[2].metadata.annotations["pi-ez.dev/grant"], "default");
+  assert.ok(created.every(b => !("pi-web.dev/repository" in b.metadata.annotations)));
+  assert.equal(created[2].metadata.annotations["pi-web.dev/grant"], "default");
 
   const local = localProvider({ root: mkdtempSync(path.join(tmpdir(), "workspaced-")), spawnImpl: () => Object.assign(new EventEmitter(), { exitCode: null, kill() {} }) });
   await local.create({ name: "chats", repository: null });

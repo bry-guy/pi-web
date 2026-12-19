@@ -89,7 +89,7 @@ test("consolidator sandbox attaches only MODEL_PROVIDER, anthropic egress, and /
     { name: "data", mount_path: "/data/memory", sub_path: "memory", read_only: false },
   ]);
   const labels = args.flatMap((a, i) => (a === "--label" ? [args[i + 1]] : []));
-  assert.ok(labels.includes("pi-ez-managed-by=pi-ez-workspaced-consolidator"));
+  assert.ok(labels.includes("pi-web-managed-by=pi-web-workspaced-consolidator"));
 });
 
 test("openshellProvider.consolidate runs one-shot sandbox and always cleans up on error", async () => {

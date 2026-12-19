@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,10 +68,11 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
     if (procs.get(name)?.exitCode === null) return;
     const dir = path.join(root, name);
     const port = await freePort();
+    const legacy = existsSync(path.join(dir, "pi-ez-web"));
     const child = spawnImpl(process.execPath, [server], {
       stdio: "inherit",
       env: { ...process.env, PORT: String(port), PI_WEB_MODE: process.env.PI_WEB_MODE || "real",
-        PI_WEB_HOME: path.join(dir, "pi-ez-web"), PI_CODING_AGENT_DIR: path.join(dir, "pi-ez-agent"),
+        PI_WEB_HOME: path.join(dir, legacy ? "pi-ez-web" : "pi-web"), PI_CODING_AGENT_DIR: path.join(dir, legacy ? "pi-ez-agent" : "pi-agent"),
         PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_GITHUB_AUTH_FILE: authFile, PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
         WORKSPACED_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
         PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off", PI_SYNC_ALL_SESSIONS: "on",

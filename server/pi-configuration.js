@@ -1,7 +1,7 @@
 // Pi configuration overlay for the web runtime.
 //
 // Pi "profiles" are normally just alternate PI_CODING_AGENT_DIR directories.
-// pi-ez-web keeps credentials and sessions in its configured agent directory,
+// pi-web keeps credentials and sessions in its configured agent directory,
 // but can layer the declarative settings.json from another directory or HTTPS
 // URL over each SDK session. Packages from that profile are installed by Pi's
 // normal DefaultResourceLoader into the persistent agent directory.
