@@ -1,5 +1,5 @@
 import { DEFAULT_GRANT } from "./grants.js";
-import { deploymentManifest, GITHUB_SECRET, GRANT_ANNOTATION, MODEL_SECRET, pvcManifest, quantity, serviceManifest, MANAGED_BY, NAME_LABEL, PIN_ANNOTATION, REPO_ANNOTATION, SCORE_ANNOTATION, WORKSPACE_PORT } from "./manifests.js";
+import { DEFAULT_NAMING, deploymentManifest, pvcManifest, quantity, serviceManifest, WORKSPACE_PORT, workspaceNaming } from "./manifests.js";
 import { scoreFromRecord } from "./score.js";
 
 const MERGE_PATCH = "application/merge-patch+json";
@@ -9,8 +9,8 @@ const USAGE_TIMEOUT_MS = 2_000;
 const STRATEGIC_PATCH = "application/strategic-merge-patch+json";
 
 // The score declaration a Deployment was built from (its record annotation), re-planned; null if none.
-export function declaredOf(d) {
-  const record = d?.metadata?.annotations?.[SCORE_ANNOTATION];
+export function declaredOf(d, naming = DEFAULT_NAMING) {
+  const record = d?.metadata?.annotations?.[naming.scoreAnnotation];
   return record ? scoreFromRecord(record) : null;
 }
 
@@ -67,6 +67,7 @@ export function kubernetesConfig(env = process.env) {
     storageClassName: env.WORKSPACE_STORAGE_CLASS || null,
     envConfigMap: env.WORKSPACE_ENV_CONFIGMAP || null,
     imagePullSecret: env.WORKSPACE_IMAGE_PULL_SECRET || null,
+    naming: workspaceNaming(env),
     resources: {
       requests: set({ cpu: env.WORKSPACE_CPU_REQUEST ?? "250m", memory: env.WORKSPACE_MEMORY_REQUEST ?? "512Mi" }),
       limits: set({ cpu: env.WORKSPACE_CPU_LIMIT ?? null, memory: env.WORKSPACE_MEMORY_LIMIT ?? "4Gi" }),
@@ -82,12 +83,13 @@ function httpError(message, status, code) {
 // so a powerful grant's ServiceAccount and Secrets never share a namespace with
 // ordinary workers.
 export function kubernetesProvider({ kube, config = kubernetesConfig(), grants = {}, removeTimeoutMs = 90_000, removePollMs = 2_000 }) {
+  const naming = config.naming || DEFAULT_NAMING;
   const home = config.namespace;
   const namespaces = [...new Set([home, ...Object.values(grants).map(g => g.namespace).filter(Boolean)])];
   const nsOf = grant => grant?.namespace || home;
   const apps = ns => `/apis/apps/v1/namespaces/${ns}/deployments`;
   const core = (kind, ns = home) => `/api/v1/namespaces/${ns}/${kind}`;
-  const selector = encodeURIComponent(`app.kubernetes.io/managed-by=${MANAGED_BY}`);
+  const selector = encodeURIComponent(`app.kubernetes.io/managed-by=${naming.managedBy}`);
   const located = new Map(); // workspace name → namespace, refreshed by list/locate
   let usageCache = { at: -Infinity, value: null };
 
@@ -140,13 +142,13 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
   // Rebuilds the pod template for a grant and score declaration. A merge patch keeps keys it doesn't
   // name, so initContainers is nulled out explicitly when there are no sidecars.
   async function retemplate(name, deployment, grant, score) {
-    const repository = deployment.metadata.annotations?.[REPO_ANNOTATION];
+    const repository = deployment.metadata.annotations?.[naming.repoAnnotation];
     const fresh = deploymentManifest({ name, repository, image: deployment.spec.template.spec.containers[0].image, grant,
-      envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, score });
+      envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, score, naming });
     const template = fresh.spec.template;
     template.spec.initContainers ??= null;
     // Merge patch replaces arrays (containers, envFrom) wholesale and keeps replicas.
-    await patch(name, { metadata: { annotations: { [GRANT_ANNOTATION]: grant.name, [SCORE_ANNOTATION]: score?.record ?? null } }, spec: { template } });
+    await patch(name, { metadata: { annotations: { [naming.grantAnnotation]: grant.name, [naming.scoreAnnotation]: score?.record ?? null } }, spec: { template } });
   }
 
   // metrics-server's pod metrics for the workers; null when the API is missing or forbidden.
@@ -157,7 +159,7 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
       const res = await Promise.race([kube.request("GET", `/apis/metrics.k8s.io/v1beta1/namespaces/${ns}/pods?labelSelector=${selector}`), timeout]);
       if (res.status !== 200) return null;
       for (const pod of res.body?.items || []) {
-        const name = pod.metadata?.labels?.[NAME_LABEL];
+        const name = pod.metadata?.labels?.[naming.nameLabel];
         if (!name) continue;
         const sum = out[name] ??= { cpuMillicores: 0, memoryBytes: 0 };
         for (const c of pod.containers || []) {
@@ -171,7 +173,7 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
 
   // Pods (and, with pvc, the PVC) are gone; the PVC holds unpushed work, so it's only waited on when asked.
   async function waitGone(ns, name, { pvc = false, timeoutMs = removeTimeoutMs } = {}) {
-    const pods = `${core("pods", ns)}?labelSelector=${encodeURIComponent(`${NAME_LABEL}=${name}`)}`;
+    const pods = `${core("pods", ns)}?labelSelector=${encodeURIComponent(`${naming.nameLabel}=${name}`)}`;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const podRes = await kube.request("GET", pods);
@@ -188,7 +190,7 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     const byName = new Map();
     if (res.status !== 200) return byName;
     for (const pod of res.body.items || []) {
-      const name = pod.metadata?.labels?.[NAME_LABEL];
+      const name = pod.metadata?.labels?.[naming.nameLabel];
       const prev = byName.get(name);
       if (!prev || (pod.metadata.creationTimestamp || "") > (prev.metadata.creationTimestamp || "")) byName.set(name, pod);
     }
@@ -209,20 +211,20 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
         if (res.status !== 200) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
         const pods = await podsByName(ns);
         for (const d of res.body.items || []) {
-          const name = d.metadata.labels?.[NAME_LABEL];
+          const name = d.metadata.labels?.[naming.nameLabel];
           located.set(name, ns);
           const problem = deploymentState(d) === "sleeping" ? null : podProblem(pods.get(name));
-          const declared = declaredOf(d);
+          const declared = declaredOf(d, naming);
           const sidecars = pods.get(name)?.status?.initContainerStatuses || [];
           const awake = deploymentState(d) !== "sleeping";
           out.push({
             problem,
             name,
-            repository: d.metadata.annotations?.[REPO_ANNOTATION] || null,
-            grant: d.metadata.annotations?.[GRANT_ANNOTATION] || DEFAULT_GRANT,
+            repository: d.metadata.annotations?.[naming.repoAnnotation] || null,
+            grant: d.metadata.annotations?.[naming.grantAnnotation] || DEFAULT_GRANT,
             ready: (d.status?.readyReplicas || 0) > 0,
             state: deploymentState(d),
-            pinned: d.metadata.annotations?.[PIN_ANNOTATION] === "true",
+            pinned: d.metadata.annotations?.[naming.pinAnnotation] === "true",
             resources: d.spec?.template?.spec?.containers?.[0]?.resources ?? null,
             outdated: d.spec?.template?.spec?.containers?.[0]?.image !== config.image,
             score: declared && {
@@ -238,18 +240,18 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     // Restarts an awake worker; a sleeping one just starts on it next wake.
     upgrade: name => patch(name, { spec: { template: { spec: { containers: [{ name: "workspace", image: config.image, resources: config.resources }] } } } }, STRATEGIC_PATCH),
     // The annotation is the record; workspaced keeps no database.
-    setPinned: (name, pinned) => patch(name, { metadata: { annotations: { [PIN_ANNOTATION]: pinned ? "true" : null } } }),
+    setPinned: (name, pinned) => patch(name, { metadata: { annotations: { [naming.pinAnnotation]: pinned ? "true" : null } } }),
     async create({ name, repository, grant, score = null }) {
       const existing = await locate(name);
-      if (existing && (existing.deployment.metadata?.annotations?.[REPO_ANNOTATION] ?? null) !== (repository ?? null)) {
+      if (existing && (existing.deployment.metadata?.annotations?.[naming.repoAnnotation] ?? null) !== (repository ?? null)) {
         throw httpError("workspace name taken", 409, "workspace_name_taken");
       }
       const ns = existing?.ns || nsOf(grant);
       if (ns !== nsOf(grant)) throw httpError("this workspace was created with a grant in another namespace; remove it first", 409, "grant_namespace_mismatch");
-      await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName }));
-      await create(core("services", ns), serviceManifest({ name, repository }));
+      await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming }));
+      await create(core("services", ns), serviceManifest({ name, repository, naming }));
       await create(apps(ns), deploymentManifest({ name, repository, image: config.image, grant,
-        envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, score }));
+        envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, score, naming }));
       located.set(name, ns);
     },
     // Re-grant in place. The PVC can't move namespaces, so a grant with another
@@ -257,7 +259,7 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     async setGrant(name, grant) {
       const { ns, deployment } = await mustLocate(name);
       if (ns !== nsOf(grant)) throw httpError("that grant runs in another namespace; remove the project and add it again with it", 409, "grant_namespace_mismatch");
-      await retemplate(name, deployment, grant, declaredOf(deployment));
+      await retemplate(name, deployment, grant, declaredOf(deployment, naming));
     },
     // Score resources (sidecars and their env) take effect when the pod next starts.
     async setScore(name, grant, declared) {
@@ -281,17 +283,17 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     // Scale to zero, drop the PVC, and bring up a fresh clone. Stays awake.
     async reset(name) {
       const { ns, deployment } = await mustLocate(name);
-      const repository = deployment.metadata.annotations?.[REPO_ANNOTATION];
+      const repository = deployment.metadata.annotations?.[naming.repoAnnotation];
       await patch(name, { spec: { replicas: 0 } });
       await waitGone(ns, name);
       const res = await kube.request("DELETE", `${core("persistentvolumeclaims", ns)}/ws-${name}`);
       if (res.status >= 300 && res.status !== 404) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
       await waitGone(ns, name, { pvc: true });
-      await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName }));
+      await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming }));
       await patch(name, { spec: { replicas: 1 } });
     },
     upstream: name => `http://ws-${name}.${located.get(name) || home}.svc.cluster.local:${WORKSPACE_PORT}`,
-    setGitHubAuth: auth => putSecretFile(GITHUB_SECRET, "github-auth.json", auth ? JSON.stringify(auth) : null),
-    setModelAuth: content => putSecretFile(MODEL_SECRET, "auth.json", content),
+    setGitHubAuth: auth => putSecretFile(naming.githubSecret, "github-auth.json", auth ? JSON.stringify(auth) : null),
+    setModelAuth: content => putSecretFile(naming.modelSecret, "auth.json", content),
   };
 }

@@ -39,7 +39,7 @@ test("workers run one unprivileged container and never ask for a runtime class",
 test("workers mount the shared GitHub login read-only and optionally", () => {
   const spec = deploymentManifest({ name: "x", repository: "a/x", image: "img" }).spec.template.spec;
   const vol = spec.volumes.find(v => v.name === "github");
-  assert.equal(vol.secret.secretName, "pi-ez-github-auth");
+  assert.equal(vol.secret.secretName, "pi-web-github-auth");
   assert.equal(vol.secret.optional, true);
   assert.ok(spec.containers[0].volumeMounts.find(m => m.name === "github").readOnly);
 });
@@ -70,17 +70,27 @@ test("kubernetes create is idempotent, applies the SA convention, and refuses na
   assert.equal((await app.request("/v1/workspaces", json({ repository: "bry-guy/srvivor" }))).status, 201);
   assert.deepEqual(kube.calls.filter(c => c[0] === "POST").map(c => c[2]), ["PersistentVolumeClaim", "Service", "Deployment"]);
 
-  const taken = fakeKube({ "GET /apis/apps/v1/namespaces/pi-workspaced/deployments/ws-srvivor": { status: 200, body: { metadata: { annotations: { "pi-ez.dev/repository": "other/srvivor" } } } } });
+  const taken = fakeKube({ "GET /apis/apps/v1/namespaces/pi-workspaced/deployments/ws-srvivor": { status: 200, body: { metadata: { annotations: { "pi-web.dev/repository": "other/srvivor" } } } } });
   const app2 = createWorkspaced({ provider: kubernetesProvider({ kube: taken, config: kubernetesConfig({}) }), token: TOKEN });
   assert.equal((await app2.request("/v1/workspaces", json({ repository: "bry-guy/srvivor" }))).status, 409);
   assert.equal((await app.request("/v1/workspaces", json({ repository: "a/b", name: "../etc" }))).status, 400);
 });
 
 test("kubernetes GitHub auth goes to the shared Secret", async () => {
-  const kube = fakeKube({ "PUT /api/v1/namespaces/pi-workspaced/secrets/pi-ez-github-auth": { status: 200, body: {} } });
+  const kube = fakeKube({ "PUT /api/v1/namespaces/pi-workspaced/secrets/pi-web-github-auth": { status: 200, body: {} } });
   const app = createWorkspaced({ provider: kubernetesProvider({ kube, config: kubernetesConfig({}) }), token: TOKEN });
   assert.equal((await app.request("/v1/github-auth", { ...json({ accessToken: "t" }), method: "PUT" })).status, 200);
-  assert.ok(kube.calls.some(([m, p]) => m === "PUT" && p.endsWith("/pi-ez-github-auth")));
+  assert.ok(kube.calls.some(([m, p]) => m === "PUT" && p.endsWith("/pi-web-github-auth")));
+});
+
+test("local provider keeps a worker's existing pi-ez-web and pi-ez-agent dirs", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "workspaced-"));
+  mkdirSync(path.join(root, "old", "pi-ez-web"), { recursive: true });
+  const spawned = [];
+  const spawnImpl = (_bin, _args, opts) => { const child = new EventEmitter(); child.exitCode = null; child.kill = () => { child.exitCode = 0; }; spawned.push(opts.env); return child; };
+  await localProvider({ root, spawnImpl }).create({ name: "old", repository: "o/old" });
+  assert.equal(spawned[0].PI_WEB_HOME, path.join(root, "old", "pi-ez-web"));
+  assert.equal(spawned[0].PI_CODING_AGENT_DIR, path.join(root, "old", "pi-ez-agent"));
 });
 
 test("local provider persists workspaces, spawns workers, and writes auth 0600", async () => {
@@ -93,6 +103,8 @@ test("local provider persists workspaces, spawns workers, and writes auth 0600",
   try { await provider.create({ name: "srvivor", repository: "bry-guy/srvivor" }); }
   finally { if (saved === undefined) delete process.env.PI_WEB_WORKSPACED_URL; else process.env.PI_WEB_WORKSPACED_URL = saved; }
   assert.equal(spawned[0].PI_WEB_REPOS_ROOT, path.join(root, "srvivor", "repos"));
+  assert.equal(spawned[0].PI_WEB_HOME, path.join(root, "srvivor", "pi-web"));
+  assert.equal(spawned[0].PI_CODING_AGENT_DIR, path.join(root, "srvivor", "pi-agent"));
   assert.equal(spawned[0].PI_WEB_WORKSPACED_URL, "", "a worker never runs a gateway of its own");
   assert.equal(spawned[0].PI_WEB_PRESTART_COMMAND, "", "extra worker env applies");
   assert.match(provider.upstream("srvivor"), /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -177,18 +189,18 @@ test("web routes owned ids to workers, merges state, and re-sequences events", a
 test("model logins go to a read-only Secret that workers link auth.json to", async () => {
   const spec = deploymentManifest({ name: "x", repository: "a/x", image: "img" }).spec.template.spec;
   const vol = spec.volumes.find(v => v.name === "model");
-  assert.deepEqual([vol.secret.secretName, vol.secret.optional], ["pi-ez-model-auth", true]);
+  assert.deepEqual([vol.secret.secretName, vol.secret.optional], ["pi-web-model-auth", true]);
   assert.ok(spec.containers[0].volumeMounts.find(m => m.name === "model").readOnly);
   const env = Object.fromEntries(spec.containers[0].env.map(e => [e.name, e.value]));
-  assert.equal(env.PI_WEB_MODEL_AUTH_FILE, "/run/secrets/pi-ez-model/auth.json");
+  assert.equal(env.PI_WEB_MODEL_AUTH_FILE, "/run/secrets/pi-web-model/auth.json");
 
-  const kube = fakeKube({ "PUT /api/v1/namespaces/pi-workspaced/secrets/pi-ez-model-auth": { status: 200, body: {} } });
+  const kube = fakeKube({ "PUT /api/v1/namespaces/pi-workspaced/secrets/pi-web-model-auth": { status: 200, body: {} } });
   const app = createWorkspaced({ provider: kubernetesProvider({ kube, config: kubernetesConfig({}) }), token: TOKEN });
   const put = body => app.request("/v1/model-auth", { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body });
   assert.equal((await put("[]")).status, 400);
   assert.equal((await put("nope")).status, 400);
   assert.equal((await put('{"anthropic":{"type":"oauth"}}')).status, 200);
-  assert.ok(kube.calls.some(([m, p]) => m === "PUT" && p.endsWith("/pi-ez-model-auth")));
+  assert.ok(kube.calls.some(([m, p]) => m === "PUT" && p.endsWith("/pi-web-model-auth")));
 });
 
 test("workers replace auth.json with a writable copy of the shared model login", async () => {
@@ -346,7 +358,7 @@ test("kubernetes scale and pin are merge patches on the Deployment", async () =>
   const patches = seen.filter(s => s[0] === "PATCH");
   assert.deepEqual(patches.map(s => [s[1].split("/").pop(), s[3]]), [["ws-app", "application/merge-patch+json"], ["ws-app", "application/merge-patch+json"]]);
   assert.deepEqual(patches[0][2], { spec: { replicas: 0 } });
-  assert.deepEqual(patches[1][2], { metadata: { annotations: { "pi-ez.dev/keep-awake": "true" } } });
+  assert.deepEqual(patches[1][2], { metadata: { annotations: { "pi-web.dev/keep-awake": "true" } } });
   assert.equal(deploymentState({ spec: { replicas: 0 } }), "sleeping");
   assert.equal(deploymentState({ spec: { replicas: 1 }, status: {} }), "starting");
   assert.equal(deploymentState({ spec: { replicas: 1 }, status: { readyReplicas: 1 } }), "running");
@@ -369,7 +381,7 @@ test("workers get CPU/memory requests and a memory limit by default; empty env u
   await kubernetesProvider({ kube, config: defaults }).create({ name: "app", repository: "o/app" });
   const deployment = posts.find(b => b.kind === "Deployment");
   assert.deepEqual(deployment.spec.template.spec.containers[0].resources, defaults.resources);
-  const kubeWithItems = { request: async () => ({ status: 200, body: { items: [{ metadata: { labels: { "pi-ez.dev/workspace": "app" }, annotations: {} }, spec: { replicas: 1, template: { spec: { containers: [{ image: "x", resources: defaults.resources }] } } }, status: {} }] } }) };
+  const kubeWithItems = { request: async () => ({ status: 200, body: { items: [{ metadata: { labels: { "pi-web.dev/workspace": "app" }, annotations: {} }, spec: { replicas: 1, template: { spec: { containers: [{ image: "x", resources: defaults.resources }] } } }, status: {} }] } }) };
   assert.deepEqual((await kubernetesProvider({ kube: kubeWithItems, config: defaults }).list())[0].resources, defaults.resources);
 });
 
@@ -438,7 +450,7 @@ test("web renumbers worker transcript snapshots so live events still apply", asy
 test("grants: repo-locked grants refuse other repositories, also on wake", async () => {
   const grants = parseGrants(JSON.stringify({
     default: { anyProject: true },
-    operator: { repos: ["bry-guy/infra"], namespace: "pi-ez-operator", serviceAccount: "infra-operator", env: ["operator-env"], egress: "open" },
+    operator: { repos: ["bry-guy/infra"], namespace: "pi-web-operator", serviceAccount: "infra-operator", env: ["operator-env"], egress: "open" },
   }));
   assert.throws(() => parseGrants(JSON.stringify({ x: { anyProject: true } })), /default/);
   assert.throws(() => parseGrants(JSON.stringify({ default: { anyProject: true }, y: {} })), /anyProject or repos/);
@@ -472,17 +484,17 @@ test("grants: manifests and the kubernetes provider honour namespace, SA, env an
   const grant = parseGrants(JSON.stringify({ default: { anyProject: true }, operator: { repos: ["o/infra"], namespace: "ops", serviceAccount: "op", env: ["op-env"], egress: "open" } })).operator;
   const d = deploymentManifest({ name: "infra", repository: "o/infra", image: "img", grant });
   const pod = d.spec.template;
-  assert.equal(d.metadata.annotations["pi-ez.dev/grant"], "operator");
-  assert.equal(pod.metadata.labels["pi-ez.dev/egress"], "open");
+  assert.equal(d.metadata.annotations["pi-web.dev/grant"], "operator");
+  assert.equal(pod.metadata.labels["pi-web.dev/egress"], "open");
   assert.equal(pod.spec.serviceAccountName, "op");
   assert.deepEqual(pod.spec.containers[0].envFrom, [{ secretRef: { name: "op-env", optional: true } }]);
   const plain = deploymentManifest({ name: "r", repository: "r/r", image: "img" }).spec.template;
   assert.equal(plain.spec.automountServiceAccountToken, false);
-  assert.equal(plain.metadata.labels["pi-ez.dev/egress"], undefined);
+  assert.equal(plain.metadata.labels["pi-web.dev/egress"], undefined);
   const posts = [];
   const kube = { request: async (method, p, body) => {
     if (method === "POST") { posts.push(p); return { status: 201, body: {} }; }
-    if (method === "GET" && p.includes("?")) return { status: 200, body: { items: p.includes("/namespaces/ops/") ? [{ metadata: { labels: { "pi-ez.dev/workspace": "infra" }, annotations: { "pi-ez.dev/repository": "o/infra", "pi-ez.dev/grant": "operator" } }, spec: { replicas: 1 }, status: {} }] : [] } };
+    if (method === "GET" && p.includes("?")) return { status: 200, body: { items: p.includes("/namespaces/ops/") ? [{ metadata: { labels: { "pi-web.dev/workspace": "infra" }, annotations: { "pi-web.dev/repository": "o/infra", "pi-web.dev/grant": "operator" } }, spec: { replicas: 1 }, status: {} }] : [] } };
     return { status: 404, body: {} };
   } };
   const provider = kubernetesProvider({ kube, config: kubernetesConfig({}), grants: { operator: grant } });
@@ -535,7 +547,7 @@ test("usage: quantities parse, metrics-server pods sum per worker, and missing m
   assert.ok(Math.abs(quantity("123456789n") - 0.123456789) < 1e-12);
   let calls = 0;
   const metrics = { status: 200, body: { items: [
-    { metadata: { labels: { "pi-ez.dev/workspace": "app" } }, containers: [{ usage: { cpu: "120m", memory: "100Mi" } }, { usage: { cpu: "30m", memory: "1Mi" } }] },
+    { metadata: { labels: { "pi-web.dev/workspace": "app" } }, containers: [{ usage: { cpu: "120m", memory: "100Mi" } }, { usage: { cpu: "30m", memory: "1Mi" } }] },
     { metadata: { labels: {} }, containers: [{ usage: { cpu: "9m", memory: "9Mi" } }] },
   ] } };
   const kube = { request: async (method, p) => { calls++; assert.match(p, /^\/apis\/metrics\.k8s\.io\/v1beta1\/namespaces\/pi-workspaced\/pods\?labelSelector=/); return metrics; } };
@@ -651,7 +663,7 @@ test("reload proxies to the worker, passes its 409 through, and never wakes a sl
 test("kubernetes restart patches the pod template; reset scales down, drops the PVC, recreates it, scales up", async () => {
   const seen = [];
   let pvcExists = true;
-  const deployment = { metadata: { annotations: { "pi-ez.dev/repository": "o/app" } }, spec: { replicas: 1, template: { spec: { containers: [{ image: "img" }] } } } };
+  const deployment = { metadata: { annotations: { "pi-web.dev/repository": "o/app" } }, spec: { replicas: 1, template: { spec: { containers: [{ image: "img" }] } } } };
   const kube = { request: async (method, p, body, type) => {
     seen.push([method, p, body, type]);
     if (method === "GET" && p.endsWith("/deployments/ws-app")) return { status: 200, body: deployment };
@@ -765,13 +777,13 @@ test("podProblem names OOM, crash loops, scheduling and stuck starts", () => {
 
 test("kubernetes list reports the newest pod's problem, not for sleeping workers; restart rolls a new pod", async () => {
   const calls = [];
-  const deploy = (name, replicas) => ({ metadata: { name: `ws-${name}`, labels: { "pi-ez.dev/workspace": name }, annotations: {} }, spec: { replicas }, status: {} });
+  const deploy = (name, replicas) => ({ metadata: { name: `ws-${name}`, labels: { "pi-web.dev/workspace": name }, annotations: {} }, spec: { replicas }, status: {} });
   const kube = { request: async (method, p, body) => {
     calls.push([method, p, body]);
     if (method === "GET" && p.includes("/deployments?")) return { status: 200, body: { items: [deploy("a", 1), deploy("b", 0)] } };
     if (method === "GET" && p.includes("/pods?")) return { status: 200, body: { items: [
-      { metadata: { labels: { "pi-ez.dev/workspace": "a" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { containerStatuses: [{ restartCount: 3, state: { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { reason: "Error", exitCode: 1 } } }] } },
-      { metadata: { labels: { "pi-ez.dev/workspace": "b" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { phase: "Failed", reason: "Evicted" } },
+      { metadata: { labels: { "pi-web.dev/workspace": "a" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { containerStatuses: [{ restartCount: 3, state: { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { reason: "Error", exitCode: 1 } } }] } },
+      { metadata: { labels: { "pi-web.dev/workspace": "b" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { phase: "Failed", reason: "Evicted" } },
     ] } };
     if (method === "GET") return { status: 200, body: deploy("a", 1) };
     return { status: 200, body: {} };

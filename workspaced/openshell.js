@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { DEFAULT_GRANT, grantError, MODEL_PROVIDER } from "./grants.js";
-import { DATA, MANAGED_BY, pvcManifest, WORKSPACE_PORT, workerEnv } from "./manifests.js";
+import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
 // Workers as NVIDIA OpenShell sandboxes (CLI 0.1.10), driven through the `openshell` CLI. A sandbox
 // named ws-<name> runs the worker image with the PVC ws-<name> at /data, exposes the worker port
@@ -19,14 +19,6 @@ import { DATA, MANAGED_BY, pvcManifest, WORKSPACE_PORT, workerEnv } from "./mani
 // The worker image's node. A rule's binaries also match their child processes, so node covers
 // everything the worker runs (pi, git, the bash tool).
 const NODE = "/usr/local/bin/node";
-const MANAGED_LABEL = "pi-ez-managed-by";
-const NAME_LABEL = "pi-ez-workspace";
-const REPO_ANNOTATION = "pi-ez-repository";
-const GRANT_ANNOTATION = "pi-ez-grant";
-const IMAGE_ANNOTATION = "pi-ez-image";
-// Hash of what a sandbox was created from (image + resolved grant). A sandbox only takes its env,
-// mounts and policy at create, so a different hash means it must be recreated (same PVC).
-const SPEC_ANNOTATION = "pi-ez-spec";
 
 /** Short hash of a sandbox's creation inputs; stable while image and grant are unchanged. */
 export function sandboxSpec(image, grant) {
@@ -36,11 +28,11 @@ export function sandboxSpec(image, grant) {
 // token; a sandbox sees only a placeholder in this variable, which the worker's shim sends as the bearer.
 const PLACEHOLDER_VAR = "OPENSHELL_ANTHROPIC_PLACEHOLDER";
 // In the worker's agent dir (workerEnv's PI_CODING_AGENT_DIR). The shim prefers it over its env.
-export const PLACEHOLDER_FILE = `${DATA}/pi-ez-agent/openshell-placeholder`;
+export const PLACEHOLDER_FILE = DEFAULT_NAMING.placeholderFile;
 const PROFILE_FILE = fileURLToPath(new URL("./pi-web-anthropic.yaml", import.meta.url));
 // Placeholders are versioned and a running process keeps the one it started with; a new process (this exec)
 // sees the current one, so writing it to the file moves the running worker to it.
-const WRITE_PLACEHOLDER = `[ -n "$${PLACEHOLDER_VAR}" ] || exit 0; mkdir -p ${path.posix.dirname(PLACEHOLDER_FILE)} && printenv ${PLACEHOLDER_VAR} > ${PLACEHOLDER_FILE}.tmp && mv ${PLACEHOLDER_FILE}.tmp ${PLACEHOLDER_FILE}`;
+const writePlaceholderScript = file => `[ -n "$${PLACEHOLDER_VAR}" ] || exit 0; mkdir -p ${path.posix.dirname(file)} && printenv ${PLACEHOLDER_VAR} > ${file}.tmp && mv ${file}.tmp ${file}`;
 const PHASE_STATE = { Ready: "running", Stopped: "sleeping", Stopping: "sleeping", Suspended: "sleeping", Suspending: "sleeping", Error: "failed" };
 // OpenShell 0.1.10 caps sandbox names at 19 characters (its workspace PVC is workspace-<ws>--<sandbox>).
 const MAX_SANDBOX_NAME = 19;
@@ -83,6 +75,7 @@ export function consolidatePolicy() {
 
 /** Argv for creating the one-shot memory consolidator sandbox (ws-<name> /memory RW + MODEL_PROVIDER only). */
 export function consolidateCreateArgs({ name, config, policyFile, modelName = null }) {
+  const naming = config?.naming || DEFAULT_NAMING;
   const env = [
     { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
     ...(modelName ? [{ name: "PI_CANONICAL_MEMORY_MODEL", value: modelName }] : []),
@@ -95,7 +88,7 @@ export function consolidateCreateArgs({ name, config, policyFile, modelName = nu
     "sandbox", "create", "--name", consolidateSandboxName(name), "--from", config.image, "--policy", policyFile,
     "--detach", "--no-tty", "--restart-policy", "never", "--no-auto-providers",
     "--provider", MODEL_PROVIDER,
-    "--label", `${MANAGED_LABEL}=${MANAGED_BY}-consolidator`, "--label", `${NAME_LABEL}=${name}`,
+    "--label", `${naming.openshellManagedLabel}=${naming.managedBy}-consolidator`, "--label", `${naming.openshellNameLabel}=${name}`,
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
     "--", "sleep", "600",
@@ -119,6 +112,7 @@ export function openshellConfig(env = process.env) {
     image: env.WORKSPACE_IMAGE || "ghcr.io/bry-guy/pi-web:latest",
     storage: env.WORKSPACE_STORAGE || "20Gi",
     storageClassName: env.WORKSPACE_STORAGE_CLASS || null,
+    naming: workspaceNaming(env),
   };
 }
 
@@ -158,11 +152,12 @@ export function sandboxPolicy(grant, { model = false } = {}) {
 // The argv after `openshell` that creates a worker's sandbox (flags as in the spike's run.sh t3).
 // model: attach the fed model login (MODEL_PROVIDER) and tell the worker where its placeholder file is.
 export function createArgs({ name, repository, grant, config, policyFile, model = false }) {
+  const naming = config?.naming || DEFAULT_NAMING;
   const env = [
-    ...workerEnv({ name, repository }), { name: "HOST", value: "127.0.0.1" },
+    ...workerEnv({ name, repository, naming }), { name: "HOST", value: "127.0.0.1" },
     // Every sandbox, with or without a model: the worker offers no role runner inside one (server/role-runner.js).
     { name: "PI_WEB_SANDBOX", value: "1" },
-    ...(model ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: PLACEHOLDER_FILE }] : []),
+    ...(model ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: naming.placeholderFile }] : []),
     ...(grant?.packages?.length ? [{ name: "PI_WEB_PACKAGES", value: JSON.stringify(grant.packages) }] : []),
     ...(grant?.memory ? [
       { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
@@ -189,10 +184,10 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     "sandbox", "create", "--name", sandboxName(name), "--from", config.image, "--policy", policyFile,
     "--expose", String(WORKSPACE_PORT), "--detach", "--no-tty", "--restart-policy", "on-failure", "--no-auto-providers",
     ...providers.flatMap(p => ["--provider", p]),
-    "--label", `${MANAGED_LABEL}=${MANAGED_BY}`, "--label", `${NAME_LABEL}=${name}`,
-    "--annotation", `${GRANT_ANNOTATION}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${IMAGE_ANNOTATION}=${config.image}`,
-    "--annotation", `${SPEC_ANNOTATION}=${sandboxSpec(config.image, grant)}`,
-    ...(repository ? ["--annotation", `${REPO_ANNOTATION}=${repository}`] : []),
+    "--label", `${naming.openshellManagedLabel}=${naming.managedBy}`, "--label", `${naming.openshellNameLabel}=${name}`,
+    "--annotation", `${naming.openshellGrantAnnotation}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${naming.openshellImageAnnotation}=${config.image}`,
+    "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant)}`,
+    ...(repository ? ["--annotation", `${naming.openshellRepoAnnotation}=${repository}`] : []),
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
     "--", "node", "/app/server/index.js",
@@ -231,21 +226,21 @@ export function mtlsAgent(dir, { log = console.log, checkMs = 30_000, now = Date
 
 // One `sandbox list -o json` entry as a workspace.
 // current: { image, specOf(grantName) } to tell an outdated sandbox; specOf returns null for a grant it cannot resolve.
-function toWorkspace(s, current = null) {
+function toWorkspace(s, current = null, naming = DEFAULT_NAMING) {
   const state = PHASE_STATE[s.phase] || "starting";
-  const grantName = s.annotations?.[GRANT_ANNOTATION] || DEFAULT_GRANT;
+  const grantName = s.annotations?.[naming.openshellGrantAnnotation] || DEFAULT_GRANT;
   const want = current?.specOf?.(grantName) ?? null;
   const outdated = Boolean(current && s.phase && s.phase !== "Provisioning" && (
-    (current.image && s.annotations?.[IMAGE_ANNOTATION] !== current.image) ||
-    (want !== null && s.annotations?.[SPEC_ANNOTATION] !== want)));
+    (current.image && s.annotations?.[naming.openshellImageAnnotation] !== current.image) ||
+    (want !== null && s.annotations?.[naming.openshellSpecAnnotation] !== want)));
   // The first condition with a message is usually "Sandbox is not suspended"; the failing one is False.
   const failure = (s.conditions || []).find(c => c.status === "False" && c.type !== "Suspended" && c.message)?.message;
   return {
-    name: s.labels?.[NAME_LABEL] || null,
+    name: s.labels?.[naming.openshellNameLabel] || null,
     provider: "openshell",
-    repository: s.annotations?.[REPO_ANNOTATION] || null,
+    repository: s.annotations?.[naming.openshellRepoAnnotation] || null,
     grant: grantName,
-    image: s.annotations?.[IMAGE_ANNOTATION] || null,
+    image: s.annotations?.[naming.openshellImageAnnotation] || null,
     phase: s.phase,
     ready: s.phase === "Ready",
     state,
@@ -266,6 +261,7 @@ function toWorkspace(s, current = null) {
 // setTimer/clearTimer: the feed retry timer, injectable for tests.
 // grants: the current grants (object or getter) by name, to tell sandboxes created from an older grant or image.
 export function openshellProvider({ kube, config, grants = null, exec = promisify(execFile), waitMs = 90_000, pollMs = 2_000, log = console.log, tlsCheckMs = 30_000, reconcileMs = 300_000, feedRetryMs = [5_000, 15_000, 45_000], feedWaitMs = 20_000, settleWaitMs = 20_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const naming = config?.naming || DEFAULT_NAMING;
   // The CLI gets only what it reads: never workspaced's own token or the workers' secrets.
   const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_.*)$/.test(k)));
   const env = {
@@ -335,7 +331,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
     log("workspaced: OpenShell gateway has the current model login");
     return true;
   }
-  const placeholderArgs = name => ["sandbox", "exec", "-n", sandboxName(name), "--no-login-shell", "--timeout", "60", "--", "sh", "-c", WRITE_PLACEHOLDER];
+  const placeholderArgs = name => ["sandbox", "exec", "-n", sandboxName(name), "--no-login-shell", "--timeout", "60", "--", "sh", "-c", writePlaceholderScript(naming.placeholderFile)];
   async function reconcile() {
     if (fed === null) return;
     for (const w of (await list()).filter(x => x.state === "running")) {
@@ -392,11 +388,11 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
   }
 
   async function list() {
-    const out = JSON.parse(await run(["sandbox", "list", "-o", "json", "--selector", `${MANAGED_LABEL}=${MANAGED_BY}`], 10_000) || "{}");
+    const out = JSON.parse(await run(["sandbox", "list", "-o", "json", "--selector", `${naming.openshellManagedLabel}=${naming.managedBy}`], 10_000) || "{}");
     // shortcut: one page (100 sandboxes); follow next_page_token if a gateway ever holds more workers.
     const all = (typeof grants === "function" ? grants() : grants) || null;
     const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g]) : null) };
-    return (out.sandboxes || []).map(s => toWorkspace(s, current)).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
+    return (out.sandboxes || []).map(s => toWorkspace(s, current, naming)).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
   }
   async function mustFind(name) {
     const w = (await list()).find(x => x.name === name);
@@ -417,7 +413,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
     const got = await kube.request("GET", `${pvcs}/ws-${name}`);
     if (got.status === 200) return;
     if (got.status !== 404) throw httpError(`kubernetes ${got.status}`, 502, "kubernetes_error");
-    const pvc = pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName });
+    const pvc = pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming });
     Object.assign(pvc.metadata.labels, { "openshell.ai/sandbox-attachable": "true", "openshell.ai/sandbox-attachable-workspace": config.workspace });
     const res = await kube.request("POST", pvcs, pvc);
     if (res.status >= 300 && res.status !== 409) throw httpError(res.body?.message || `kubernetes ${res.status}`, 502, "kubernetes_error");
@@ -474,7 +470,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       // Before create returns (and so before the worker is listed and reported ready).
       if (model) await within(settle(name), settleWaitMs);
       // What the gateway will list, until it does.
-      return toWorkspace({ phase: "Provisioning", labels: { [NAME_LABEL]: name }, annotations: { [GRANT_ANNOTATION]: grant?.name || DEFAULT_GRANT, [IMAGE_ANNOTATION]: config.image, ...(repository ? { [REPO_ANNOTATION]: repository } : {}) } });
+      return toWorkspace({ phase: "Provisioning", labels: { [naming.openshellNameLabel]: name }, annotations: { [naming.openshellGrantAnnotation]: grant?.name || DEFAULT_GRANT, [naming.openshellImageAnnotation]: config.image, ...(repository ? { [naming.openshellRepoAnnotation]: repository } : {}) } }, null, naming);
     },
     async scale(name, replicas) {
       const w = await mustFind(name);

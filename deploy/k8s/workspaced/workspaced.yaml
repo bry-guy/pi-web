@@ -63,6 +63,20 @@ spec:
               value: 20Gi
             - name: WORKSPACED_PROVIDER
               value: kubernetes
+            - name: WORKSPACED_MANAGED_BY
+              value: pi-ez-workspaced
+            - name: WORKSPACED_LABEL_PREFIX
+              value: pi-ez.dev
+            - name: WORKSPACED_SECRET_PREFIX
+              value: pi-ez
+            - name: WORKSPACED_OPENSHELL_PREFIX
+              value: pi-ez
+            - name: WORKSPACED_HOME_DIR
+              value: pi-ez-operator-home
+            - name: WORKSPACED_WEB_DIR
+              value: pi-ez-web
+            - name: WORKSPACED_AGENT_DIR
+              value: pi-ez-agent
             - name: WORKSPACED_GRANTS
               valueFrom:
                 configMapKeyRef:

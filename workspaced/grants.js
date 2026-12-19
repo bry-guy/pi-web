@@ -1,10 +1,10 @@
-// Grant shapes: what a project's worker may hold. The pi-ez-web deployer
+// Grant shapes: what a project's worker may hold. The pi-web deployer
 // defines them (WORKSPACED_GRANTS, JSON); projects only pick one. A grant is
 // usable by any project (anyProject) or only by listed repositories, so
 // powerful grants stay repo-locked even if web or a worker is compromised.
 //
 //   { "default":  { "anyProject": true },
-//     "operator": { "repos": ["bry-guy/infra"], "namespace": "pi-ez-operator",
+//     "operator": { "repos": ["bry-guy/infra"], "namespace": "pi-web-operator",
 //                   "serviceAccount": "infra-operator", "env": ["operator-env"], "egress": "open" },
 //     "agent":    { "anyProject": true, "provider": "openshell",
 //                   "egress": [{ "host": "api.github.com", "port": 443 }],

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createScoreSource, scoreFromFile, scoreFromRecord, withScore } from "../workspaced/score.js";
-import { deploymentManifest, SCORE_ANNOTATION } from "../workspaced/manifests.js";
+import { deploymentManifest, SCORE_ANNOTATION, workspaceNaming } from "../workspaced/manifests.js";
 import { declaredOf, kubernetesConfig, kubernetesProvider } from "../workspaced/kubernetes.js";
 import { localProvider } from "../workspaced/local.js";
 import { parseGrants } from "../workspaced/grants.js";
@@ -81,8 +81,11 @@ test("unknown types, params, ids, and clashing ports fail with a message naming 
   assert.throws(() => scoreFromFile(POSTGRES.replace("${resources.db.url}", "${resources.db.nope}")), /references db\.nope/);
 });
 
-test("without score.yaml the Deployment is byte-identical to the one workspaced always made", () => {
-  const plain = deploymentManifest({ name: "srvivor", repository: "bry-guy/srvivor", image: "img:1" });
+const DEPLOYED_NAMING_ENV = Object.fromEntries([...readFileSync(new URL("../deploy/k8s/workspaced/workspaced.yaml", import.meta.url), "utf8")
+  .matchAll(/- name: (WORKSPACED_[A-Z_]+)\s+value: (\S+)/g)].map(m => [m[1], m[2]]));
+
+test("without score.yaml the deployed naming makes the Deployment byte-identical to the one workspaced always made", () => {
+  const plain = deploymentManifest({ name: "srvivor", repository: "bry-guy/srvivor", image: "img:1", naming: workspaceNaming(DEPLOYED_NAMING_ENV) });
   const golden = readFileSync(new URL("./fixtures/workspace-deployment.golden.json", import.meta.url), "utf8");
   assert.equal(JSON.stringify(plain, null, 2) + "\n", golden);
 });
@@ -181,7 +184,7 @@ test("waking or restarting applies a changed score.yaml; an unreadable one keeps
 
 test("kubernetes setScore rebuilds the template; removing score.yaml nulls the sidecars and annotation", async () => {
   const seen = [];
-  const withSidecars = { metadata: { annotations: { "pi-ez.dev/repository": "bry-guy/fin", [SCORE_ANNOTATION]: scoreFromFile(POSTGRES).record } }, spec: { replicas: 1, template: { spec: { containers: [{ name: "workspace", image: "img:1" }] } } } };
+  const withSidecars = { metadata: { annotations: { "pi-web.dev/repository": "bry-guy/fin", [SCORE_ANNOTATION]: scoreFromFile(POSTGRES).record } }, spec: { replicas: 1, template: { spec: { containers: [{ name: "workspace", image: "img:1" }] } } } };
   const kube = { request: async (method, p, body, type) => {
     if (method === "GET") return { status: 200, body: withSidecars };
     seen.push([method, p, body, type]);
@@ -199,8 +202,8 @@ test("kubernetes setScore rebuilds the template; removing score.yaml nulls the s
 
 test("kubernetes list reports each declared resource and whether its sidecar is up", async () => {
   const record = scoreFromFile(POSTGRES).record;
-  const deployment = { metadata: { name: "ws-fin", labels: { "pi-ez.dev/workspace": "fin" }, annotations: { "pi-ez.dev/repository": "bry-guy/fin", "pi-ez.dev/grant": "default", [SCORE_ANNOTATION]: record } }, spec: { replicas: 1, template: { spec: { containers: [{ name: "workspace", image: "img", resources: {} }] } } }, status: { readyReplicas: 1 } };
-  const pod = { metadata: { name: "ws-fin-1", labels: { "pi-ez.dev/workspace": "fin" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { phase: "Running", initContainerStatuses: [{ name: "res-db", ready: true }] } };
+  const deployment = { metadata: { name: "ws-fin", labels: { "pi-web.dev/workspace": "fin" }, annotations: { "pi-web.dev/repository": "bry-guy/fin", "pi-web.dev/grant": "default", [SCORE_ANNOTATION]: record } }, spec: { replicas: 1, template: { spec: { containers: [{ name: "workspace", image: "img", resources: {} }] } } }, status: { readyReplicas: 1 } };
+  const pod = { metadata: { name: "ws-fin-1", labels: { "pi-web.dev/workspace": "fin" }, creationTimestamp: "2026-01-01T00:00:00Z" }, status: { phase: "Running", initContainerStatuses: [{ name: "res-db", ready: true }] } };
   const kube = { request: async (method, p) => {
     if (p.includes("/deployments?")) return { status: 200, body: { items: [deployment] } };
     if (p.includes("/pods?")) return { status: 200, body: { items: [pod] } };
