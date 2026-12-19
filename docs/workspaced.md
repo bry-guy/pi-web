@@ -39,7 +39,7 @@ The naming variables only matter for a cluster that already has workers: Deploym
 
 workspaced's own ServiceAccount needs, in each worker namespace: create/get/list/patch/delete on Deployments, Services and PVCs, plus create/update on the two auth Secrets `pi-web-github-auth` and `pi-web-model-auth` (with the default `WORKSPACED_SECRET_PREFIX`). It does not need to create ServiceAccounts, Roles or other Secrets.
 
-For live CPU and memory in the sidebar, grant one more read: `get` and `list` on `pods` in apiGroup `metrics.k8s.io`, in each worker namespace (a namespaced Role and RoleBinding). Without it, or without metrics-server, usage shows as unavailable and nothing else changes. This repository ships no RBAC manifests; add the rule to your deployment's Role.
+For live CPU and memory in the sidebar, grant one more read: `get` and `list` on `pods` in apiGroup `metrics.k8s.io`, in each worker namespace (a namespaced Role and RoleBinding). Without it, or without metrics-server, usage shows as unavailable and nothing else changes. The starter base in [deploy/k8s](../deploy/k8s/README.md) includes this rule in its Role.
 
 ## Service dependencies
 

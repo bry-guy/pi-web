@@ -59,7 +59,7 @@ docker compose up --build -d
 
 Open <http://127.0.0.1:3141>. In **Settings**, sign in to a model provider, then use **Projects → Git URL** to clone a public repository and start a chat.
 
-Workers in Compose run as processes in the same container and user, so this separates state, not trust. For real isolation (own pod, volume, ServiceAccount, egress policy), run workspaced with `WORKSPACED_PROVIDER=kubernetes`; see [workspaced](docs/workspaced.md#grants).
+Workers in Compose run as processes in the same container and user, so this separates state, not trust. For real isolation (own pod, volume, ServiceAccount, egress policy), run workspaced with `WORKSPACED_PROVIDER=kubernetes`; see [workspaced](docs/workspaced.md#grants). [deploy/k8s](deploy/k8s/README.md) has a starter Kustomize base.
 
 State lives in the `pi-ez-web-data` volume. Compose prefixes its name with the folder name. `docker compose down` keeps it; `down --volumes` deletes it.
 
