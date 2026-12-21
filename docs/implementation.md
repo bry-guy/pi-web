@@ -143,7 +143,7 @@ technical details only. The picker owns explicit branch creation, switching,
 local merge, push, and deletion actions.
 
 Unnamed sessions display a compact whitespace-normalized truncation of their
-first message; pi-ez-web does not append a session name entry. The server sorts
+first message; pi-web does not append a session name entry. The server sorts
 project session roots by numeric activity time, including activity in a forked
 child.
 

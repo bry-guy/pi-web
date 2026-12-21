@@ -2,7 +2,7 @@
 
 Most installations can be set up in the browser. You do not need a config file to start: connect a provider in **Settings**, choose a model, and add a project. Advanced settings are optional.
 
-With Docker Compose, the app config lives at `/data/pi-ez-web/config.json` inside the persistent volume. This is `$PI_WEB_HOME/config.json` in the container. The credential-free [config.example.json](../config.example.json) shows the available options.
+With Docker Compose, the app config lives at `/data/pi-web/config.json` inside the persistent volume. This is `$PI_WEB_HOME/config.json` in the container. The credential-free [config.example.json](../config.example.json) shows the available options.
 
 ## Models and providers
 
@@ -40,7 +40,7 @@ Use `config.json` when you want to predefine projects or change settings that ar
 
 `PI_WEB_SKIP_PACKAGES` (comma-separated package sources) leaves those packages out of the Pi profile, for example laptop-only extensions on always-on workers.
 
-Without `worktreeRoot`, Compose uses `/data/pi-ez-operator-home/.pi/worktrees`; the example config uses `/data/pi-ez-worktrees`. Git records absolute worktree paths, so keep this location stable.
+Without `worktreeRoot`, Compose uses `/data/home/.pi/worktrees`; the example config uses `/data/worktrees`. Git records absolute worktree paths, so keep this location stable.
 
 <details>
 <summary>Install the example config into an existing Compose volume</summary>
@@ -50,7 +50,7 @@ This stops the service and refuses to overwrite an existing config:
 ```sh
 set -e
 docker compose stop
-docker compose run --rm --no-deps -T --entrypoint /bin/sh pi-ez-web -c '
+docker compose run --rm --no-deps -T --entrypoint /bin/sh pi-web -c '
   set -e
   umask 077
   mkdir -p "$PI_WEB_HOME"
@@ -75,7 +75,7 @@ For GitHub sign-in, add only the public client ID; no client secret is needed:
 
 ```yaml
 services:
-  pi-ez-web:
+  pi-web:
     environment:
       PI_WEB_GITHUB_CLIENT_ID: ${PI_WEB_GITHUB_CLIENT_ID:?set PI_WEB_GITHUB_CLIENT_ID}
 ```
@@ -84,7 +84,7 @@ To use a GitHub token instead, use this variable **instead of** the client ID ab
 
 ```yaml
 services:
-  pi-ez-web:
+  pi-web:
     environment:
       PI_WEB_GITHUB_TOKEN: ${PI_WEB_GITHUB_TOKEN:?set PI_WEB_GITHUB_TOKEN}
 ```
@@ -93,7 +93,7 @@ For a project secret, add only its source variable:
 
 ```yaml
 services:
-  pi-ez-web:
+  pi-web:
     environment:
       HOST_API_TOKEN: ${HOST_API_TOKEN:?set HOST_API_TOKEN}
 ```

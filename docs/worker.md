@@ -17,18 +17,20 @@ A [pi project](https://github.com/bry-guy/pi-projects) (a named folder of reposi
 
 ## The image
 
-Workers use the pi-ez-web image (`WORKSPACE_IMAGE`). It ships git, ssh, curl, jq, build tools, Node 22 and [mise](https://mise.jdx.dev). Project-specific tools such as Go or kubectl come from the repository's `mise.toml`, not the image. If a project needs OS packages mise can't install, build a derived image and point `WORKSPACE_IMAGE` at it:
+Workers use the image in `WORKSPACE_IMAGE` (`ghcr.io/bry-guy/pi-web` by default). It ships Node 22, git, ssh, curl, jq, gh, kubectl and the OpenShell CLI. Project tools come from the repository (`mise.toml`, `script/bootstrap`) through its **setup** hook, which needs the tool manager in the image. For mise, compilers or OS packages, build a derived image and point `WORKSPACE_IMAGE` at it:
 
 ```dockerfile
-FROM ghcr.io/bry-guy/pi-ez-web:sha-<commit>
+FROM ghcr.io/bry-guy/pi-web@sha256:<digest>
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 USER node
 ```
 
+[`Dockerfile.personal`](../Dockerfile.personal) is a fuller example: mise, yadm, compilers and the Antigravity CLI on top of the base.
+
 ## Lifecycle
 
-When more than `WORKSPACED_MAX_AWAKE` workers would run, the least recently used idle one sleeps: its volume stays, its processes stop, and the next request wakes it. Expanding or opening a sleeping project in the sidebar starts waking it right away. After start, a worker preloads Pi and its extensions in the background, and keeps compiled extensions in `~/.cache/pi-ez-web/jiti` so restarts don't recompile them. A worker is busy, and never put to sleep, while an agent turn, compaction or queued prompt is running. Pin a project with **Keep awake** to keep dev servers running.
+When more than `WORKSPACED_MAX_AWAKE` workers would run, the least recently used idle one sleeps: its volume stays, its processes stop, and the next request wakes it. Expanding or opening a sleeping project in the sidebar starts waking it right away. After start, a worker preloads Pi and its extensions in the background, and keeps compiled extensions in `~/.cache/pi-web/jiti` so restarts don't recompile them. A worker is busy, and never put to sleep, while an agent turn, compaction or queued prompt is running. Pin a project with **Keep awake** to keep dev servers running.
 
 **Reload** (`POST /api/pi/reload`, reached through workspaced's `…/reload`) re-fetches the Pi profile and its dotfiles resources and reloads Pi. It answers `409 pi_configuration_busy` while an agent turn runs. It does not re-run `PI_WEB_PRESTART_COMMAND`, which runs only when the worker starts; **restart** does that.
 

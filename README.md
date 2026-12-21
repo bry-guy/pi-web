@@ -1,22 +1,22 @@
-# pi-ez-web
+# pi-web
 
 A self-hosted web UI for [Pi](https://github.com/earendil-works/pi), the coding agent: chat with an agent about your repositories from desktop or mobile, with the same extensions and tools as the Pi CLI.
 
-![pi-ez-web desktop screenshot](design/screenshots/pi-ez-web-desktop.png)
+![pi-web desktop screenshot](design/screenshots/pi-web-desktop.png)
 
 <details>
 <summary>Mobile screenshot</summary>
 
-<img src="design/screenshots/pi-ez-web-mobile.png" width="280" alt="pi-ez-web on mobile">
+<img src="design/screenshots/pi-web-mobile.png" width="280" alt="pi-web on mobile">
 
 </details>
 
 > [!WARNING]
-> pi-ez-web has no login. Anyone who can reach it can run shell commands as its user. Keep it on `127.0.0.1`, an SSH tunnel, or behind an authenticating reverse proxy on a private network.
+> pi-web has no login. Anyone who can reach it can run shell commands as its user. Keep it on `127.0.0.1`, an SSH tunnel, or behind an authenticating reverse proxy on a private network.
 
 ## What you host
 
-Everything comes from one image, `ghcr.io/bry-guy/pi-ez-web`, run with different commands:
+Everything comes from one image, `ghcr.io/bry-guy/pi-web`, run with different commands. [Architecture](docs/architecture.md) shows how the parts fit together and the order to adopt them; [Ecosystem](docs/ecosystem.md) lists the optional companion projects.
 
 ```text
  browser ──▶ web ──HTTP + token──▶ workspaced ──▶ worker (project A)
@@ -42,7 +42,7 @@ Every chat and project runs in a worker. web alone is still a complete app: with
 
 **workspaced**: the same `WORKSPACED_TOKEN` and a provider. With `WORKSPACED_PROVIDER=local`, workers are child processes. With `kubernetes`, each worker is a pod with its own PVC, and you also set `WORKSPACE_IMAGE` and RBAC. Optional: `WORKSPACED_GRANTS` (what each project's worker may hold) and `WORKSPACED_MAX_AWAKE` (default 3; Compose sets 2. The least recently used idle worker sleeps to make room). → [workspaced](docs/workspaced.md)
 
-**workers**: nothing to deploy. Each project brings its own tools (`mise.toml`, `script/bootstrap`, …) installed by its **setup** hook. Secrets and cluster access come from the grant you pick when adding the repository. For OS packages, build a derived image (`FROM ghcr.io/bry-guy/pi-ez-web`) and set `WORKSPACE_IMAGE`. → [worker](docs/worker.md)
+**workers**: nothing to deploy. Each project brings its own tools (`mise.toml`, `script/bootstrap`, …) installed by its **setup** hook. Secrets and cluster access come from the grant you pick when adding the repository. For OS packages, build a derived image (`FROM ghcr.io/bry-guy/pi-web`) and set `WORKSPACE_IMAGE`. → [worker](docs/worker.md)
 
 web's environment variables are in [Environment variables](docs/configuration.md#environment-variables). workspaced's are in [workspaced](docs/workspaced.md#configure).
 
@@ -61,7 +61,7 @@ Open <http://127.0.0.1:3141>. In **Settings**, sign in to a model provider, then
 
 Workers in Compose run as processes in the same container and user, so this separates state, not trust. For real isolation (own pod, volume, ServiceAccount, egress policy), run workspaced with `WORKSPACED_PROVIDER=kubernetes`; see [workspaced](docs/workspaced.md#grants). [deploy/k8s](deploy/k8s/README.md) has a starter Kustomize base.
 
-State lives in the `pi-ez-web-data` volume. Compose prefixes its name with the folder name. `docker compose down` keeps it; `down --volumes` deletes it.
+State lives in the `pi-web-data` volume. Compose prefixes its name with the folder name. `docker compose down` keeps it; `down --volumes` deletes it.
 
 ## Access from another device
 
@@ -83,9 +83,9 @@ Back up the volumes first. [Deployment](docs/deployment.md) has backup, restore 
 
 ## Docs
 
-[web](docs/web.md) · [workspaced](docs/workspaced.md) · [worker](docs/worker.md) · [Configuration](docs/configuration.md) · [Dependencies](docs/dependencies.md) · [Deployment](docs/deployment.md) · [Implementation](docs/implementation.md) · [Roadmap](docs/roadmap.md)
+[Architecture](docs/architecture.md) · [Ecosystem](docs/ecosystem.md) · [web](docs/web.md) · [workspaced](docs/workspaced.md) · [worker](docs/worker.md) · [Configuration](docs/configuration.md) · [Dependencies](docs/dependencies.md) · [Deployment](docs/deployment.md) · [Kubernetes](deploy/k8s/README.md) · [Implementation](docs/implementation.md)
 
-Development: run `mise run bootstrap` once (`npm ci` plus the pinned pi-sync). `mise run dev` (or `PORT=3141 npm run dev`) starts a mock server with no model access. `npm test` runs the suite. `npm run browser -- --device="iPhone 13" http://localhost:3141` opens it in a mobile browser.
+Development: run `mise run bootstrap` once (`npm ci` plus the pinned pi-sync and pi-canonical-memory). `mise run dev` (or `PORT=3141 npm run dev`) starts a mock server with no model access. `npm test` runs the suite. `npm run browser -- --device="iPhone 13" http://localhost:3141` opens it in a mobile browser.
 
 ## License
 

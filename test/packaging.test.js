@@ -117,7 +117,7 @@ test("self-hosting examples keep state persistent and secrets out of defaults", 
   assert.doesNotMatch(JSON.stringify(config), /token|secret|password|credential/i);
 
   for (const text of [readme, deployment, configuration]) {
-    assert.doesNotMatch(text.replace(/https:\/\/github\.com\/bry-guy\/(pi-ez-web|pi-web|pi-sync)|ghcr\.io\/bry-guy\/pi-ez-web/g, ""), /Node(?:\.js)? 20|temporary askpass|preview deployment|bry-guy|fnox|OP_SERVICE_ACCOUNT_TOKEN/i);
+    assert.doesNotMatch(text.replace(/https:\/\/github\.com\/bry-guy\/(pi-ez-web|pi-web|pi-sync)|ghcr\.io\/bry-guy\/pi-(?:ez-)?web/g, ""), /Node(?:\.js)? 20|temporary askpass|preview deployment|bry-guy|fnox|OP_SERVICE_ACCOUNT_TOKEN/i);
   }
   assert.match(readme, /docker compose up --build -d/);
   assert.match(readme, /Projects → Git URL/);
@@ -126,7 +126,7 @@ test("self-hosting examples keep state persistent and secrets out of defaults", 
   assert.match(configuration, /Compose `.env` file controls Compose interpolation only/);
   assert.match(configuration, /If a source variable is missing, the command does not start/);
   assert.match(configuration, /set -e/);
-  assert.match(configuration, /`\/data\/pi-ez-operator-home\/.pi\/worktrees`/);
+  assert.match(configuration, /`\/data\/home\/.pi\/worktrees`/);
   assert.match(deployment, /one named\s+volume/);
   assert.match(deployment, /project-scoped/);
   assert.match(deployment, /restore_volume="\$\(docker volume create\)"/);

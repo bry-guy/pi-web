@@ -4,9 +4,9 @@ The Compose setup builds the app locally, binds it to localhost, and stores stat
 
 ## Keep access private
 
-pi-ez-web has no built-in authentication or sandbox. Anyone who can reach it can use its projects and run trusted commands with the service user's permissions. Keep the default `127.0.0.1` binding; do not expose the service directly to the internet.
+pi-web has no built-in authentication or sandbox. Anyone who can reach it can use its projects and run trusted commands with the service user's permissions. Keep the default `127.0.0.1` binding; do not expose the service directly to the internet.
 
-For remote access, use an SSH tunnel or put the app behind a TLS- and authentication-protected reverse proxy on a trusted network. A proxy must pass through the long-lived `/api/events` stream without buffering. The proxy provides access control; pi-ez-web does not.
+For remote access, use an SSH tunnel or put the app behind a TLS- and authentication-protected reverse proxy on a trusted network. A proxy must pass through the long-lived `/api/events` stream without buffering. The proxy provides access control; pi-web does not.
 
 ## Keep your data
 
@@ -19,27 +19,27 @@ Use the same Compose overrides for start, backup, restore, and upgrades. To make
 <details>
 <summary>Back up the Compose volume</summary>
 
-This stops the app, archives the volume read-only, and refuses to overwrite an existing archive. The backup directory defaults to `~/pi-ez-web-backups` and can be changed with `PI_EZ_WEB_BACKUP_DIR`.
+This stops the app, archives the volume read-only, and refuses to overwrite an existing archive. The backup directory defaults to `~/pi-web-backups` and can be changed with `PI_WEB_BACKUP_DIR`.
 
 ```sh
 set -eu
 (
   set -eu
-  backup_dir="${PI_EZ_WEB_BACKUP_DIR:-$HOME/pi-ez-web-backups}"
+  backup_dir="${PI_WEB_BACKUP_DIR:-$HOME/pi-web-backups}"
   umask 077
   mkdir -p "$backup_dir"
   chmod 700 "$backup_dir"
   docker compose stop
-  container="$(docker compose ps -aq pi-ez-web | sed -n '1p')"
+  container="$(docker compose ps -aq pi-web | sed -n '1p')"
   test -n "$container"
   data_volume="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container")"
   test -n "$data_volume"
-  archive="$backup_dir/pi-ez-web-data.tar.gz"
+  archive="$backup_dir/pi-web-data.tar.gz"
   test ! -e "$archive"
   docker run --rm \
     --mount "type=volume,src=$data_volume,dst=/data,readonly" \
     --mount "type=bind,src=$backup_dir,dst=/backup" \
-    alpine sh -c 'umask 077; set -C; tar -czf - -C /data . > /backup/pi-ez-web-data.tar.gz'
+    alpine sh -c 'umask 077; set -C; tar -czf - -C /data . > /backup/pi-web-data.tar.gz'
   chmod 600 "$archive"
 )
 docker compose up -d
@@ -54,18 +54,18 @@ This keeps the original volume intact. Inspect the restored app before deleting 
 
 ```sh
 set -eu
-backup_dir="${PI_EZ_WEB_BACKUP_DIR:-$HOME/pi-ez-web-backups}"
-archive="$backup_dir/pi-ez-web-data.tar.gz"
+backup_dir="${PI_WEB_BACKUP_DIR:-$HOME/pi-web-backups}"
+archive="$backup_dir/pi-web-data.tar.gz"
 test -r "$archive"
 docker compose down
 restore_volume="$(docker volume create)"
 docker run --rm \
   --mount "type=volume,src=$restore_volume,dst=/data" \
   --mount "type=bind,src=$backup_dir,dst=/backup,readonly" \
-  alpine tar -xzf /backup/pi-ez-web-data.tar.gz -C /data
+  alpine tar -xzf /backup/pi-web-data.tar.gz -C /data
 cat > compose.restore.yaml <<EOF
 services:
-  pi-ez-web:
+  pi-web:
     volumes:
       - restored-data:/data
 volumes:
@@ -95,10 +95,10 @@ With a local override, list it before the restore file, for example `export COMP
 
 ## Update and check health
 
-After backing up, retain the current default image, then update and rebuild. If you use a custom image tag, retain that tag instead of `pi-ez-web:local`:
+After backing up, retain the current default image, then update and rebuild. If you use a custom image tag, retain that tag instead of `pi-web:local`:
 
 ```sh
-docker tag pi-ez-web:local pi-ez-web:previous
+docker tag pi-web:local pi-web:previous
 git pull
 docker compose up --build -d
 curl --fail http://127.0.0.1:3141/ui-health
@@ -110,10 +110,32 @@ These `--build` commands are for the default image; use the derived-image steps 
 To roll back the image without rebuilding:
 
 ```sh
-PI_WEB_IMAGE=pi-ez-web:previous docker compose up --no-build -d
+PI_WEB_IMAGE=pi-web:previous docker compose up --no-build -d
 ```
 
-Set `PI_WEB_IMAGE=pi-ez-web:previous` in `.env` to keep using it on later starts. Image rollback does not roll back the data volume; restore your backup if a new version changed stored data incompatibly.
+Set `PI_WEB_IMAGE=pi-web:previous` in `.env` to keep using it on later starts. Image rollback does not roll back the data volume; restore your backup if a new version changed stored data incompatibly.
+
+### Upgrading from pi-ez-web
+
+The Compose service, volume and paths used to be named `pi-ez-web`. A new checkout starts with an empty `pi-web-data` volume. To keep using your existing data, add this local override (Compose 2.24 or later) and use it for every start:
+
+```yaml
+services:
+  pi-web:
+    environment:
+      HOME: /data/pi-ez-operator-home
+      XDG_CONFIG_HOME: /data/pi-ez-operator-home/.config
+      XDG_DATA_HOME: /data/pi-ez-operator-home/.local/share
+      XDG_CACHE_HOME: /data/pi-ez-operator-home/.cache
+      PI_WEB_HOME: /data/pi-ez-web
+      PI_CODING_AGENT_DIR: /data/pi-ez-agent
+    volumes: !override
+      - pi-ez-web-data:/data
+volumes:
+  pi-ez-web-data:
+```
+
+Workers that already have `pi-ez-web` and `pi-ez-agent` folders keep using them.
 
 Run one app instance. The session supervisor and event stream are in memory; multiple replicas are not supported.
 
@@ -122,13 +144,13 @@ Run one app instance. The session supervisor and event stream are in memory; mul
 The public image does not include every command a project hook might need. Build a derived image for extra tools rather than adding a sidecar. Build the base image first:
 
 ```sh
-docker build --build-arg PI_WEB_BUILD_ID=local --tag pi-ez-web:base .
+docker build --build-arg PI_WEB_BUILD_ID=local --tag pi-web:base .
 ```
 
 Save this as `Dockerfile.hooks`:
 
 ```dockerfile
-FROM pi-ez-web:base
+FROM pi-web:base
 USER root
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ripgrep \
@@ -139,10 +161,10 @@ USER node
 Build the derived image:
 
 ```sh
-docker build --file Dockerfile.hooks --tag pi-ez-web:hooks .
+docker build --file Dockerfile.hooks --tag pi-web:hooks .
 ```
 
-Now set `PI_WEB_IMAGE=pi-ez-web:hooks` in `.env` and start without rebuilding:
+Now set `PI_WEB_IMAGE=pi-web:hooks` in `.env` and start without rebuilding:
 
 ```sh
 docker compose up --no-build -d

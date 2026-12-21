@@ -1,10 +1,10 @@
 # web
 
-The site you open: chats, the sidebar, settings, model and GitHub sign-in. It is `node server/index.js` from the pi-ez-web image (the image's default command), listening on port 3141.
+The site you open: chats, the sidebar, settings, model and GitHub sign-in. It is `node server/index.js` from the pi-web image (the image's default command), listening on port 3141.
 
 Web runs no conversations itself. Every project lives in a worker, plain chats live in one more worker named `chats`, and web only proxies to them; an id no worker owns answers 404. `PI_WEB_WORKSPACED_URL=local` runs workspaced inside web with the local provider: workers are child processes under `PI_WEB_HOME/workspaces` (or `WORKSPACED_ROOT`), share web's `HOME`, and skip `PI_WEB_PRESTART_COMMAND` because web already ran it. That is the one-container setup (`npm start` and `compose.yaml` default to it). With a URL, web talks to a separate workspaced. Only mock mode and tests leave it unset, which serves everything in-process.
 
-Web creates the chats worker with the first chat. Chats that web ran itself before workers are copied into it once, on the first state poll after start: chat folders, Pi session files, the list of closed chats and their pi-sync records. Web keeps its copies but does not list them; they appear once the copy reaches the chats worker (marker: `chats-moved.json` in `PI_WEB_HOME`; a failed copy retries every minute).
+Web creates the chats worker with the first chat.
 
 ## Configure
 
@@ -19,6 +19,9 @@ Web creates the chats worker with the first chat. Chats that web ran itself befo
 | `PI_WEB_GITHUB_CLIENT_ID` / `PI_WEB_GITHUB_TOKEN` | unset | GitHub sign-in (public OAuth client ID) or a fixed token. See [Configuration](configuration.md) |
 | `PI_WEB_PRESTART_COMMAND` | unset | Shell run before start, e.g. fetching dotfiles or seeding `config.json` (120 s limit) |
 | `PI_SYNC_SERVER_URL` | unset | Optional [pi-sync](https://github.com/bry-guy/pi-sync) server |
+| `PI_WEB_PRIME_RUNNER_URL` | unset | Base URL of [prime-runner](ecosystem.md#services), for the prime panel's workflows and runs. Without it they show as unconfigured |
+| `PI_ROLES_SIGNER` | unset | On workers: the public key that signs pi-projects' role grants. Without it, [role runs](#role-runs) are refused |
+| `PI_WEB_UI_ONLY` | unset | `1` serves only the static UI, for a preview that sends `/api` elsewhere |
 | `PI_WEB_PUBLIC_URL` | unset | Web's public base URL, for the session link in run-door answers (`<url>/?s=<session>`) |
 | `PI_WEB_RUN_PORT`, `PI_WEB_RUN_TOKENS` | unset | The [run door](#run-door): its port, and a JSON array of `{agent, sha256, project, grant, model?}` (SHA-256 of each token, never the token; `model` is the default when `?model=` is absent). Both valid or it stays off |
 
