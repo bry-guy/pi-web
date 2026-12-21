@@ -43,7 +43,7 @@ export function createRoleRuns({ remote, path = null, log = console.log, now = D
     if (all.find(g => g.name === (worker.grant || "default"))?.role) throw new Error("a role run cannot start another role run");
     const usable = all.filter(g => g.role && g.provider === "openshell" && g.repos?.includes(`project:${project}-${g.name}`));
     const grant = usable.find(g => g.role === role);
-    if (!grant) throw new Error(`${role} is not granted to ${project} on pi-web${usable.length ? ` (granted: ${usable.map(g => g.role).join(", ")})` : ""}. Role grants are in pi-web's deploy/k8s/workspaced/grants.json.`);
+    if (!grant) throw new Error(`${role} is not granted to ${project} on pi-web${usable.length ? ` (granted: ${usable.map(g => g.role).join(", ")})` : ""}. Role grants are in infra/agents/grants.json (or legacy deploy/k8s/workspaced/grants.json).`);
     return { project: `${project}-${grant.name}`, grant: grant.name };
   }
 
