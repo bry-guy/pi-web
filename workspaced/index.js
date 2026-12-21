@@ -6,6 +6,7 @@ import { createLifecycle, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle
 import { CHATS_WORKSPACE, slugFromRepository, validName } from "./manifests.js";
 import { grantAllows, grantError, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
 import { createPrimesLoader, mergeGrants } from "./primes.js";
+import { createAgentGrantsLoader, mergeAgentGrants } from "./agent-grants.js";
 import { createScoreSource, scoreFromFile, withScore } from "./score.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 
@@ -255,7 +256,8 @@ async function providerFromEnv(grants, env = process.env, localOptions = {}) {
 export async function workspacedFromEnv(env = process.env, { token = env.WORKSPACED_TOKEN, auth = env.WORKSPACED_AUTH, local = {} } = {}) {
   const staticGrants = parseGrants(env.WORKSPACED_GRANTS || "");
   const primes = env.WORKSPACED_PRIMES_DIR ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR) : null;
-  const getGrants = () => mergeGrants(staticGrants, primes?.get().grants);
+  const agentGrants = env.WORKSPACED_AGENT_GRANTS_DIR ? createAgentGrantsLoader(env.WORKSPACED_AGENT_GRANTS_DIR) : null;
+  const getGrants = () => mergeAgentGrants(mergeGrants(staticGrants, primes?.get().grants), agentGrants?.get().grants);
   const scores = createScoreSource();
   const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.
