@@ -25,17 +25,17 @@ RUN set -eu; \
     case "$arch" in \
       amd64) \
         mise_arch="x64"; \
-        mise_sha="ee362b6d96c648e27325a8bc7ee866bde4fffc20c88c777c5eb5c3b5c6f3e226"; \
+        mise_sha="84f22ab67d913ff12e98d6275c0a5aa4d11bcfa6cd2e55deda364982575c336a"; \
         ;; \
       arm64) \
         mise_arch="arm64"; \
-        mise_sha="d2bde76b1f87ab50b6f456e05332bb02de56a6bf3c5d19343cc3661e5d294681"; \
+        mise_sha="ccb47c46a9e728ab2fb7943219d8ea42ab290084febd5fe090253d1a6484aba7"; \
         ;; \
       *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
     tmp="$(mktemp -d)"; \
     curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp/mise" \
-      "https://github.com/jdx/mise/releases/download/v2026.8.5/mise-v2026.8.5-linux-${mise_arch}"; \
+      "https://github.com/jdx/mise/releases/download/v2026.12.14/mise-v2026.12.14-linux-${mise_arch}"; \
     echo "${mise_sha}  $tmp/mise" | sha256sum -c -; \
     curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp/yadm.tar.gz" \
       'https://github.com/yadm-dev/yadm/archive/refs/tags/3.5.0.tar.gz'; \
