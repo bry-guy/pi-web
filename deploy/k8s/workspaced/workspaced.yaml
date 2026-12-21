@@ -84,6 +84,8 @@ spec:
                   key: grants.json
             - name: WORKSPACED_PRIMES_DIR
               value: /etc/pi-workspaced/primes
+            - name: WORKSPACED_AGENT_GRANTS_DIR
+              value: /etc/pi-workspaced/agent-grants
             # pi-web carries no Secrets by contract; network-policy.yaml admits
             # only the pi-ez-web pod, which is the authentication boundary.
             - name: WORKSPACED_AUTH
@@ -113,6 +115,9 @@ spec:
             - name: pi-primes
               mountPath: /etc/pi-workspaced/primes
               readOnly: true
+            - name: agent-grants
+              mountPath: /etc/pi-workspaced/agent-grants
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -126,6 +131,10 @@ spec:
         - name: pi-primes
           configMap:
             name: pi-primes
+            optional: true
+        - name: agent-grants
+          configMap:
+            name: agent-grants
             optional: true
 ---
 apiVersion: v1
