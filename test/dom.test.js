@@ -482,38 +482,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     ["Status", "1 file staged, 2 files unstaged, 1 file untracked"],
   ]);
   const syncLabel = () => root.querySelector("pi-header .bar-sub .sync-label");
-  assert.equal(syncLabel(), null, "no sync label without a pi-sync status");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: up to date" };
-  store.notify("state");
-  assert.equal(syncLabel(), null, "healthy exact synced stays quiet in the header");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: in use on Laptop" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.busy").textContent, "on Laptop");
-  assert.equal(syncLabel().closest("button, [data-act='sync-detail']"), null, "the sync state is plain text inside the header target");
-  assert.ok(syncLabel().closest("[data-act='session-panel']"), "the sync state sits in the one session-menu target");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: offline" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.error").textContent, "sync: offline", "other states read as pi-sync wrote them");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: upload pending" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.loading").textContent, "sync: upload pending");
-  assert.ok(root.querySelector("pi-header .sync-label.loading .sync-dot"));
-  for (const text of ["sync: reconnected", "sync: on", "sync: upload pending", "sync: something new"]) {
-    store.state.extensionStatuses.s1 = { "pi-sync": text };
-    store.notify("state");
-    assert.equal(syncLabel().textContent, text);
-  }
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: up to date · 2 desynced" };
-  store.notify("state");
-  assert.equal(syncLabel().textContent, "synced · 2 desynced");
-  delete store.state.extensionStatuses.s1;
-  // Without a status from a running session, the label is where the sync server's list puts the conversation.
-  store.findSession("s1").sync = "on laptop · 2h";
-  store.notify("state");
-  assert.equal(syncLabel().textContent, "on laptop · 2h", "a page that never saw a status event still says where the conversation stands");
-  delete store.findSession("s1").sync;
-  store.notify("state");
-  assert.equal(syncLabel(), null);
+  assert.equal(syncLabel(), null, "replica sync labels are removed from header");
   root.querySelector("[data-act='close-session-picker']").click();
   // The whole header row is the hit target; its own buttons keep their actions.
   for (const [selector, why] of [["pi-header header.bar", "the header row"], ["pi-header .bar-sub", "blank space on the Git line"], ["pi-header", "a tap left on <pi-header> by a re-render"]]) {

@@ -18,7 +18,8 @@ class PiApp extends HTMLElement {
       const s = store.state;
       if (s.confirm) {
         if (!this.querySelector("pi-confirm")?.busy) store.set({ confirm: null });
-      } else if (s.projectMenu) store.set({ projectMenu: null });
+      } else if (s.machinePanel || s.graduateChat) store.set({ machinePanel: null, graduateChat: null });
+      else if (s.projectMenu) store.set({ projectMenu: null });
       else if (s.sessionPicker) {
         if ((s.sessionPicker.screen || "main") !== "main") this.querySelector("pi-session-picker")?.showScreen("main");
         else store.set({ sessionPicker: null, sessionPickerError: null });
@@ -51,6 +52,7 @@ class PiApp extends HTMLElement {
         <pi-repo-picker></pi-repo-picker>
         <pi-session-picker></pi-session-picker>
         <pi-project-menu></pi-project-menu>
+        <pi-machine-panel></pi-machine-panel>
         <pi-prime-panel></pi-prime-panel>
         <pi-logs></pi-logs>
         <pi-confirm></pi-confirm>

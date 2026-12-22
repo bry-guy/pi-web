@@ -230,7 +230,7 @@ export function selectSession(projectId, sessionId, { showOperation = false, his
   const needsOperation = showOperation && !skipTranscript && !transcriptLoading(sessionId);
   if (!skipTranscript) primeTranscriptLoading(sessionId);
   store.set({
-    view: "chat", projectId, sessionId, chatId: null, remoteSessionId: null, remoteSessionMeta: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
+    view: "chat", projectId, sessionId, chatId: null, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: store.state.filesOpen, files: [], fileError: null, filePath: null, fileView: null,
     fileTarget: "origin", fileTargets: ["origin", "primary"], fileLoading: false, filesLoading: false, filesLoadedKey: null,
     model: node?.model || store.state.effectiveDefaultModel || null,
@@ -277,6 +277,7 @@ export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript
   if (!skipTranscript) primeTranscriptLoading(remoteId);
   store.set({
     view: "chat", remoteSessionId: remoteId, remoteSessionMeta: remote || store.state.remoteSessionMeta || null,
+    archivedSession: null,
     chatId: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: false, files: [], fileError: null, filePath: null, fileView: null,
     fileTarget: "origin", fileTargets: ["origin", "primary"], fileLoading: false, filesLoading: false, filesLoadedKey: null,
@@ -290,12 +291,57 @@ export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript
   if (!skipTranscript) openTranscript(remoteId);
 }
 
+export async function selectArchivedSession(device, item) {
+  const sessionId = item?.sessionId;
+  if (!device || !sessionId) return;
+  const archived = {
+    device,
+    sessionId,
+    title: item.title || "Archived session",
+    cwd: item.cwd || "",
+    cwdShort: item.cwdShort || "",
+    project: item.project || null,
+    model: item.model || null,
+  };
+  store.state.transcripts[sessionId] = { records: [], streaming: false, seq: -1, archived: true };
+  store.set({
+    view: "chat",
+    archivedSession: archived,
+    remoteSessionId: null,
+    remoteSessionMeta: null,
+    chatId: null,
+    sessionId: null,
+    projectId: null,
+    drawerOpen: false,
+    sessionPicker: null,
+    sessionPickerError: null,
+    filesOpen: false,
+    model: item.model || store.state.effectiveDefaultModel || null,
+    requestedModel: null,
+    modelFallback: false,
+    modelUnavailable: false,
+  });
+  try {
+    const res = await api.machineHistoryTranscript(device, sessionId);
+    if (store.state.archivedSession?.sessionId !== sessionId) return;
+    store.state.transcripts[sessionId] = {
+      records: Array.isArray(res.records) ? res.records : [],
+      streaming: false,
+      seq: res.seq ?? -1,
+      archived: true,
+    };
+    store.notify("transcript");
+  } catch (err) {
+    store.setError(`Could not load archived transcript: ${err.message || err.error || err}`);
+  }
+}
+
 export function selectChat(chatId, { history: urlMode, skipTranscript = false } = {}) {
   const chat = store.state.chats.find(c => c.id === chatId);
   showInUrl(chatId, urlMode);
   if (!skipTranscript) primeTranscriptLoading(chatId);
   store.set({
-    view: "chat", chatId, remoteSessionId: null, remoteSessionMeta: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
+    view: "chat", chatId, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: false, files: [], fileError: null, filePath: null, fileView: null,
     fileTarget: "origin", fileTargets: ["origin", "primary"], fileLoading: false, filesLoading: false, filesLoadedKey: null,
     model: chat?.model || store.state.effectiveDefaultModel || null,
@@ -591,6 +637,9 @@ class PiSidebar extends HTMLElement {
       selectSession(t.dataset.pid, t.dataset.id, { showOperation: true });
     } else if (act === "chat-row") selectChat(t.dataset.id);
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
+    else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history" }, drawerOpen: false }); }
+    else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn" }, drawerOpen: false }); }
+    else if (act === "graduate-chat") { e.stopPropagation(); store.set({ graduateChat: { id: t.dataset.id, title: t.dataset.title || "Chat" }, drawerOpen: false }); }
     else if (act === "prime-row") void openPrime(t.dataset.agent);
     else if (act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
     else if (act === "prime-run") void openRun(t.dataset.id);
@@ -662,7 +711,7 @@ class PiSidebar extends HTMLElement {
             <div class="primes-list"></div>
           </div>
           <div class="devices-section" hidden>
-            <div class="sec-head"><div class="sec-label">Devices</div></div>
+            <div class="sec-head"><div class="sec-label">Machines</div></div>
             <div class="devices-list"></div>
           </div>
           <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
@@ -724,32 +773,49 @@ class PiSidebar extends HTMLElement {
         </div></div>`);
       if (open) this.sessionRows(p, p.sessions, 0, nameMatch ? "" : q, projRows, !!q && nameMatch);
     }
+    const hasSpawnMachine = (s.remoteMachines || []).some(m => m.capabilities?.spawn);
     const chatRows = s.chats
       .filter(cRow => !q || fuzzyMatch(cRow.title, q))
       .map(cRow => {
         const streaming = cRow.streaming || store.transcript(cRow.id).streaming;
         const unread = !!s.unread[cRow.id];
         const closing = closesInFlight.has(cRow.id);
+        const gradBtn = hasSpawnMachine
+          ? `<button class="row-new" data-act="graduate-chat" data-id="${esc(cRow.id)}" data-title="${esc(cRow.title)}" title="Continue in project…" aria-label="Continue ${esc(cRow.title)} in project">${icon("chevronRight")}</button>`
+          : "";
         return `<div class="row ${s.chatId === cRow.id ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} data-act="chat-row" data-id="${esc(cRow.id)}">
-        <span class="lbl">${esc(cRow.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span><span class="when">${esc(cRow.when)}</span>
+        <span class="lbl">${esc(cRow.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span><span class="when">${esc(cRow.when)}</span>${gradBtn}
         <button class="row-close" data-act="close-row" data-kind="chat" data-id="${esc(cRow.id)}"
           data-label="${esc(cRow.title)}" data-branch="" title="${closing ? "Closing…" : "Close"}" aria-label="Close ${esc(cRow.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
       </div>`;
       }).join("");
+    const machineMap = new Map();
+    for (const m of s.remoteMachines || []) machineMap.set(m.device, m);
     const deviceGroups = new Map();
+    for (const m of s.remoteMachines || []) {
+      if (!q || fuzzyMatch(m.device, q)) deviceGroups.set(m.device, []);
+    }
     for (const r of s.remoteSessions || []) {
-      if (q && !fuzzyMatch(r.title, q) && !fuzzyMatch(r.device, q) && !fuzzyMatch(r.cwdShort || r.cwd, q)) continue;
+      if (q && !fuzzyMatch(r.title, q) && !fuzzyMatch(r.device, q) && !fuzzyMatch(r.project || "", q) && !fuzzyMatch(r.cwdShort || r.cwd, q)) continue;
       if (!deviceGroups.has(r.device)) deviceGroups.set(r.device, []);
       deviceGroups.get(r.device).push(r);
     }
     const devRows = [];
     for (const [device, sessions] of deviceGroups) {
-      devRows.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono" aria-label="Device ${esc(device)}"><span class="lbl">${esc(device)}</span><span class="count">${sessions.length}</span></div></div>`);
+      const mach = machineMap.get(device);
+      const histBtn = mach?.capabilities?.history
+        ? `<button class="row-new row-more" data-act="machine-history" data-device="${esc(device)}" data-tip="History on ${esc(device)}" aria-label="History on ${esc(device)}">${icon("more")}</button>`
+        : "";
+      const spawnBtn = mach?.capabilities?.spawn
+        ? `<button class="row-new" data-act="machine-spawn" data-device="${esc(device)}" data-tip="New session on ${esc(device)}" aria-label="New session on ${esc(device)}">${icon("plus")}</button>`
+        : "";
+      devRows.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono" role="button" tabindex="0" ${mach?.capabilities?.history ? `data-act="machine-history" data-device="${esc(device)}"` : ""} aria-label="Machine ${esc(device)}"><span class="lbl">${esc(device)}</span><span class="count">${sessions.length}</span>${histBtn}${spawnBtn}</div></div>`);
       for (const r of sessions) {
         const streaming = r.streaming || store.transcript(r.id).streaming;
         const unread = !!s.unread[r.id];
         const sel = s.remoteSessionId === r.id && s.view === "chat";
-        const sub = r.cwdShort ? `<span class="when" title="${esc(r.cwd || r.cwdShort)}">${esc(r.cwdShort)}</span>` : "";
+        const subText = r.project || r.cwdShort || "";
+        const sub = subText ? `<span class="when" title="${esc(r.cwd || subText)}">${esc(subText)}</span>` : "";
         devRows.push(`<div class="row-wrap nested" style="margin-left:14px">
           <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}">
             <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>${sub}
@@ -829,6 +895,25 @@ class PiHeader extends HTMLElement {
     } else if (act === "files") {
       e.stopPropagation();
       this.dispatchEvent(new CustomEvent("toggle-files", { bubbles: true }));
+    } else if (act === "resume-archived") {
+      e.stopPropagation();
+      const arch = store.state.archivedSession;
+      if (!arch) return;
+      try {
+        await api.resumeOnMachine(arch.device, arch.sessionId);
+        toast(`Resuming session on ${arch.device}…`);
+        store.set({
+          archivedSession: null,
+          remoteSessionId: arch.sessionId,
+          remoteSessionMeta: { ...arch, id: arch.sessionId, online: true },
+        });
+      } catch (err) {
+        store.setError(`Could not resume session: ${err.message || err.error || err}`);
+      }
+    } else if (act === "graduate-chat") {
+      e.stopPropagation();
+      const chat = store.state.chats.find(x => x.id === store.state.chatId);
+      if (chat) store.set({ graduateChat: { id: chat.id, title: chat.title } });
     }
   }
 
@@ -859,21 +944,23 @@ class PiHeader extends HTMLElement {
     const chat = s.chats.find(x => x.id === s.chatId);
     const liveRemote = store.remoteSession();
     const remoteMeta = liveRemote || (s.remoteSessionId ? s.remoteSessionMeta : null);
+    const archived = s.archivedSession;
     const node = inProject ? store.findSession(s.sessionId) : null;
     const primeInfo = inProject ? activePrimeForSession(s.sessionId, p) : null;
     const title = s.view === "settings" ? "Settings"
+      : archived ? archived.title
       : remoteMeta ? remoteMeta.title
       : chat ? chat.title
       : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
       : node ? node.title : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
-    const activeSession = node || chat;
-    const syncInfo = syncSummary(activeSession?.id && store.state.extensionStatuses[activeSession.id]?.["pi-sync"], activeSession?.sync);
-    const syncLine = syncInfo && !syncInfo.quiet
-      ? `<span class="sync-label ${syncInfo.tone}" title="${esc(syncInfo.full)}">${syncInfo.tone === "loading" ? `<i class="sync-dot" aria-hidden="true"></i>` : ""}${esc(syncInfo.message)}</span>`
-      : "";
-    const remoteLine = s.remoteSessionId ? (() => {
+    const archivedLine = archived ? (() => {
+      const sub = [archived.project, archived.cwdShort].filter(Boolean).join(" · ");
+      return `<span class="workspace-trigger"><span class="workspace-branch">${esc(archived.device)}</span>${sub ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(sub)}</span>` : ""}<span class="workspace-divider">·</span><span class="archived-badge">History · read-only</span></span>`;
+    })() : "";
+    const remoteLine = !archived && s.remoteSessionId ? (() => {
       const dev = remoteMeta?.device || "Device";
-      const cwd = remoteMeta?.cwdShort ? `<span class="workspace-divider">·</span><span class="workspace-commit" title="${esc(remoteMeta.cwd || remoteMeta.cwdShort)}">${esc(remoteMeta.cwdShort)}</span>` : "";
+      const subText = remoteMeta?.project || remoteMeta?.cwdShort || "";
+      const cwd = subText ? `<span class="workspace-divider">·</span><span class="workspace-commit" title="${esc(remoteMeta?.cwd || subText)}">${esc(subText)}</span>` : "";
       const state = !liveRemote
         ? `<span class="workspace-divider">·</span><span class="sync-label error">Offline</span>`
         : liveRemote.waitingDialog
@@ -890,14 +977,15 @@ class PiHeader extends HTMLElement {
         ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(primeInfo.prime.agent)}</span><span class="workspace-divider">·</span><span class="workspace-state">Run</span></span>`
         : `<span class="workspace-trigger"><span class="workspace-state">Prime</span></span>`
       : "";
-    const workspaceTrigger = remoteLine
+    const workspaceTrigger = archivedLine
+      || remoteLine
       || primeSub
       || (inProject && workspace?.kind === "folder" ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(p.group || p.name)}</span></span>`
       : inProject && workspace ? `
         <span class="workspace-trigger">
           <span class="workspace-branch">${esc(branch)}</span>${gitState ? `<span class="workspace-divider">·</span><span class="workspace-state">${esc(gitState)}</span>` : ""}
         </span>` : "");
-    const subArea = workspaceTrigger || syncLine ? `<div class="bar-sub">${workspaceTrigger}${workspaceTrigger && syncLine ? `<span class="workspace-divider">·</span>` : ""}${syncLine}</div>` : "";
+    const subArea = workspaceTrigger ? `<div class="bar-sub">${workspaceTrigger}</div>` : "";
     const operationScope = {
       sessionId: s.sessionId || s.chatId, projectId: s.projectId,
       contextId: node?.contextId, workspacePath: node?.workspacePath,
@@ -930,10 +1018,18 @@ class PiHeader extends HTMLElement {
       ? ` data-act="prime-panel" data-agent="${esc(primeInfo.prime.agent)}" role="button" tabindex="0" aria-label="${esc(`Prime details for ${primeInfo.prime.agent}`)}"`
       : inProject ? ` data-act="session-panel" role="button" tabindex="0" aria-label="${esc(`Session menu for ${title}`)}"` : "";
     const titleCaret = panelAct ? `<span class="bar-title-caret" aria-hidden="true">${icon("chevronDown")}</span>` : "";
+    const canResumeArchived = archived && !!store.machine(archived.device)?.capabilities?.resume;
+    const resumeBtn = canResumeArchived
+      ? `<button class="btn btn-primary btn-sm header-action-btn" data-act="resume-archived">Resume on ${esc(archived.device)}</button>`
+      : "";
+    const canGraduateChat = !archived && !!chat && (s.remoteMachines || []).some(m => m.capabilities?.spawn);
+    const graduateBtn = canGraduateChat
+      ? `<button class="btn btn-secondary btn-sm header-action-btn" data-act="graduate-chat">Continue in project…</button>`
+      : "";
     setHTML(this, `<header class="bar${panelAct ? " bar-session" : ""}">
       <button class="hamburger" data-act="sidebar-toggle" title="${sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${sidebarOpen}">${sidebarControl}</button>
       <div class="bar-main"${panelAct}><div class="bar-title"><span>${esc(title)}</span>${titleCaret}</div>${subArea}${operationArea}</div>
-      ${filesBtn}
+      ${resumeBtn}${graduateBtn}${filesBtn}
     </header>`);
   }
 
