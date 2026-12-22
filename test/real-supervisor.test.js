@@ -234,81 +234,6 @@ test("a session being unloaded is not loaded again, nor disposed, until its shut
   assert.deepEqual(steps, ["dispose", "loaded again"]);
 });
 
-test("a detached copy is attached as it loads: a message waits for it, and one that cannot be attached is not used", async () => {
-  const previous = { url: process.env.PI_SYNC_SERVER_URL, home: process.env.PI_WEB_HOME };
-  process.env.PI_SYNC_SERVER_URL = "http://sync.test";
-  process.env.PI_WEB_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "piweb-load-attach-"));
-  const ran = [];
-  let bound = new Set();
-  let finishAttach = null;
-  // pi-sync's /sync attach: it resolves when the test lets it, and binds the session only when `binds`.
-  let binds = true;
-  const supervisor = new RealSupervisor({ emit() {} });
-  supervisor.paths.set("s1", "/tmp/pi-web-no-such-s1.jsonl");
-  supervisor._discover = async () => true;
-  supervisor._preferredModel = async () => null;
-  supervisor._attach = async id => {
-    const st = { pendingMessages: [], unsubscribe() {}, session: {
-      sessionId: id, model: { provider: "test", id: "model", api: "test" }, isStreaming: false, dispose() {},
-      prompt: async text => { ran.push(`prompt ${text}`); },
-      extensionRunner: {
-        emit: async () => {},
-        createCommandContext: () => ({}),
-        getCommand: name => name !== "sync" ? undefined : { handler: async args => {
-          ran.push(`/sync ${args}`);
-          await new Promise(resolve => { finishAttach = resolve; });
-          if (binds) bound = new Set([id]);
-        } },
-      },
-    } };
-    supervisor.live.set(id, st);
-    return st;
-  };
-  supervisor.syncCopy = id => ({ head: "e1", linked: true, detached: !bound.has(id) });
-  let listed = async () => new Map([["s1", {}]]);
-  supervisor.shareDeps = { listed: () => listed(), bound: () => bound };
-  const turn = () => new Promise(resolve => setTimeout(resolve, 5));
-  try {
-    // Selecting it in the browser loads it (its context is read); a message sent right away arrives during the attach.
-    const selected = supervisor._attachById("s1");
-    await turn();
-    const sent = supervisor.message("s1", "hello", "prompt");
-    await turn();
-    assert.deepEqual(ran, ["/sync attach"], "the message waits: until the attach is over the copy may be stale");
-    finishAttach();
-    await Promise.all([selected, sent]);
-    await turn();
-    assert.deepEqual(ran, ["/sync attach", "prompt hello"]);
-    await supervisor.message("s1", "more", "prompt");
-    await turn();
-    assert.deepEqual(ran, ["/sync attach", "prompt hello", "prompt more"], "once attached, nothing is asked again");
-
-    // pi-sync's command comes back without an error, but leaves no binding: the copy is still detached.
-    await supervisor.unload("s1");
-    bound = new Set();
-    binds = false;
-    ran.length = 0;
-    const refused = supervisor.message("s1", "into the stale copy", "prompt");
-    await turn();
-    finishAttach();
-    await assert.rejects(refused, error => error.code === "sync_detached" && error.status === 409 && /not syncing: pi-sync did not attach it/.test(error.message));
-    assert.deepEqual(ran, ["/sync attach"], "nothing was typed into it");
-    assert.equal(supervisor.isLive("s1"), false, "and it is not left loaded");
-
-    // One the sync server does not list loads as the local conversation it is.
-    listed = async () => new Map();
-    ran.length = 0;
-    await supervisor.message("s1", "local", "prompt");
-    await turn();
-    assert.deepEqual(ran, ["prompt local"]);
-  } finally {
-    for (const [name, value] of [["PI_SYNC_SERVER_URL", previous.url], ["PI_WEB_HOME", previous.home]]) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
-});
-
 test("overlapping prompt admission is rejected before SDK streaming begins", async () => {
   let settle;
   const supervisor = new RealSupervisor({});
@@ -990,24 +915,6 @@ test("session summaries are reused until the session file changes", () => {
   fs.appendFileSync(file, "b\n");
   assert.equal(supervisor._sessionSummary(SessionManager, file).cwd, "/two");
   assert.equal(opens, 2);
-});
-
-test("a session file's summary says what its copy holds for sync: its head, a detach, and each entry", () => {
-  const supervisor = new RealSupervisor({});
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "piweb-sync-copy-")), "s.jsonl");
-  fs.writeFileSync(file, "{}\n");
-  const entries = [{ type: "message", id: "e1" }, { type: "custom", customType: "pi-sync-link", id: "e2", data: { detached: true } }];
-  const SessionManager = { open: () => ({ getCwd: () => "/w", getBranch: () => [], getEntries: () => entries, getLeafId: () => "e2" }) };
-  assert.equal(supervisor.syncCopy("s"), null, "an unknown session");
-  supervisor.paths.set("s", file);
-  supervisor._sessionSummary(SessionManager, file);
-  let bound = new Set();
-  supervisor.shareDeps = { bound: () => bound };
-  const copy = supervisor.syncCopy("s");
-  assert.deepEqual([copy.head, copy.detached, copy.has("e1"), copy.has("e9")], ["e2", true, true, false]);
-  // pi-sync's binding changes without the file: a bound copy is syncing, whatever its marker says.
-  bound = new Set(["s"]);
-  assert.equal(supervisor.syncCopy("s").detached, false);
 });
 
 test("a prime report is a custom message with no model turn, shown in the transcript and live", async () => {

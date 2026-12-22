@@ -127,9 +127,12 @@ export const store = {
     projects: [],
     piProjects: [],
     piProjectsEnabled: false,
-    piProjectsSyncedRoute: false,
     chats: [],
     remoteSessions: [],
+    remoteMachines: [],
+    archivedSession: null,   // { device, sessionId, title, cwd, cwdShort, project, model }
+    machinePanel: null,      // { device, tab?: "history"|"spawn" }
+    graduateChat: null,      // { id, title }
     primes: [],              // run-door agents: { agent, project, conversation, followUps: [{ id, due, note }], runs: [{ id, name, started, running, failed }] }
     buildId: null,
     startedAt: null,
@@ -210,11 +213,15 @@ export const store = {
     return () => this.listeners.delete(fn);
   },
   activeKey() {
-    return this.state.remoteSessionId || this.state.chatId || this.state.sessionId;
+    return this.state.archivedSession?.sessionId || this.state.remoteSessionId || this.state.chatId || this.state.sessionId;
   },
   remoteSession(id = this.state.remoteSessionId) {
     if (!id) return null;
     return (this.state.remoteSessions || []).find(item => item.id === id) || null;
+  },
+  machine(device) {
+    if (!device) return null;
+    return (this.state.remoteMachines || []).find(item => item.device === device) || null;
   },
   draft(id = this.activeKey()) {
     if (!id) return "";
