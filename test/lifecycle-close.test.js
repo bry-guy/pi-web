@@ -101,48 +101,6 @@ test("closing unloads the conversation and writes nothing into it; opening it ag
   });
 });
 
-test("a detached copy is loaded, which attaches it, before it is opened", async () => {
-  const { mainSessionId } = fixture;
-  const other = await fixture.checkoutSession();
-  await withSync([mainSessionId], async (_commands, loaded) => {
-    await fixture.post(`/api/sessions/${mainSessionId}/close`);
-    await fixture.post(`/api/sessions/${other}/close`);
-    assert.deepEqual(await (await fixture.post(`/api/sessions/${mainSessionId}/restore`)).json(), { ok: true, restored: true });
-    assert.deepEqual(loaded, [mainSessionId], "without the attach its next message would stay local");
-    assert.deepEqual(await (await fixture.post(`/api/sessions/${other}/restore`)).json(), { ok: true, restored: true });
-    assert.deepEqual(loaded, [mainSessionId], "one that is not detached is not loaded for it");
-  });
-});
-
-test("a detached copy that cannot be attached stays closed, and says why", async () => {
-  const parent = await fixture.checkoutSession();
-  await fixture.post(`/api/sessions/${parent}/message`, { text: "parent transcript" });
-  await new Promise(resolve => setTimeout(resolve, 180));
-  await fixture.post(`/api/sessions/${parent}/stop`);
-  const fork = await (await fixture.post(`/api/sessions/${parent}/branch-context`, { mode: "fork", branch: "branch/detached-fork" })).json();
-  await withSync([parent, fork.id], async (_commands, loaded) => {
-    await fixture.post(`/api/sessions/${parent}/close`);
-    const unloaded = [];
-    fixture.supervisor.unload = async id => { unloaded.push(id); };
-    // The parent attaches; its fork does not (the supervisor lets a copy it could not attach go again itself).
-    fixture.supervisor.load = async id => {
-      loaded.push(id);
-      if (id === fork.id) throw Object.assign(new Error("This conversation is not syncing: pi-sync did not attach it. Try again."), { code: "sync_detached", status: 409 });
-    };
-    const answer = await (await fixture.post(`/api/sessions/${parent}/restore`)).json();
-    assert.deepEqual(answer, { ok: true, restored: false, syncError: "This conversation is not syncing: pi-sync did not attach it. Try again." });
-    assert.deepEqual(loaded, [parent, fork.id]);
-    assert.equal(fixture.closedSessions().has(parent), true, "the stale copy is not put up for typing");
-    assert.deepEqual(unloaded, [parent], "and what was loaded for the attempt is let go again");
-
-    // Opened from the synced list, the same copy fails the same way.
-    const synced = await fixture.post(`/api/projects/${fixture.projectId}/sessions`, { mode: "synced", syncSessionId: parent });
-    assert.equal(synced.status, 409);
-    const body = await synced.json();
-    assert.deepEqual([body.error, body.message], ["sync_open_failed", "This conversation is not syncing: pi-sync did not attach it. Try again."]);
-  });
-});
-
 test("a conversation with queued messages is not closed: closing would drop them", async () => {
   const id = await fixture.checkoutSession();
   const stored = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_WEB_HOME, "mock-sessions", `${fixture.mainSessionId}.json`), "utf8"));
@@ -178,20 +136,6 @@ test("a conversation with queued messages is not closed: closing would drop them
   queued = { steering: [], followUp: [] };
   assert.equal((await fixture.post(`/api/sessions/${id}/close`)).status, 200);
   assert.equal(fixture.closedSessions().has(id), true);
-});
-
-test("opening a synchronized conversation that is closed here opens its own copy instead of writing a second one", async () => {
-  const { mainSessionId } = fixture;
-  await withSync([], async (commands, loaded) => {
-    await fixture.post(`/api/sessions/${mainSessionId}/close`);
-    const before = (await fixture.supervisor.allSessions()).length;
-    const response = await fixture.post(`/api/projects/${fixture.projectId}/sessions`, { mode: "synced", syncSessionId: mainSessionId });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).id, mainSessionId);
-    assert.deepEqual([commands, loaded], [[], []], "neither /sync open in a new session nor an attach it does not need");
-    assert.equal((await fixture.supervisor.allSessions()).length, before, "no second session");
-    assert.equal(fixture.closedSessions().has(mainSessionId), false, "and it is on the sidebar again");
-  });
 });
 
 test("closing the last session on a clean, merged worktree offers to delete its branch", async () => {

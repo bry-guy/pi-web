@@ -3,7 +3,7 @@
 // The Chats menu is its sibling for plain chats: new chat, chats that are not open, and the chats worker.
 import { api, refreshState, refreshWorkers } from "./api.js";
 import { setHTML, store, toast } from "./store.js";
-import { esc, groupMembers, icon, mobile, sidebarEntry, newChat, newProjectSession, selectChat, selectSession, syncSummary, workerStateLabel } from "./shell.js";
+import { esc, groupMembers, icon, mobile, sidebarEntry, newChat, newProjectSession, selectChat, selectSession, workerStateLabel } from "./shell.js";
 import { workerAction, workerCard } from "./workers.js";
 import { gitErrorMessage, launchSetup } from "./panel-utils.js";
 import { renderMarkdown } from "./markdown.js";
@@ -23,19 +23,10 @@ export function openChatsMenu() {
   store.set({ projectMenu: { chats: true }, sessionPicker: null, drawerOpen: false });
 }
 
-// Where a session here stands with sync, in the header's words: what pi-sync reports while it runs, else the sync server's list.
-const syncOf = n => syncSummary(store.state.extensionStatuses?.[n.id]?.["pi-sync"], n.sync)?.message || "";
 // Sessions pi-projects' role_agent started: its "<role>: <task>" name, or the role prompt as title before names existed.
-// shortcut: matched by title since pi-sync records no role marker; a run renamed by hand counts as yours.
 const isRoleRun = title => /^(?:You are running as role |Foreground Role Agent Mode$|[a-z0-9]+(?:-[a-z0-9]+)+: )/.test(title || "");
 const shortSha = sha => (sha ? String(sha).slice(0, 8) : "");
-// A closed conversation's hint: its age and sync words; words naming a device carry that device's newer age.
-const closedHint = item => /^on /.test(item.sync || "") ? item.sync : [item.when, item.sync].filter(Boolean).join(" · ");
-// Other devices' conversations without those `entry`'s closed list already shows (the server lists closed ones too).
-const elsewhere = (synced, entry) => {
-  const shown = new Set((entry?.closed || []).map(item => item.id));
-  return (synced || []).filter(item => !shown.has(item.sessionId));
-};
+const closedHint = item => item.when || "";
 
 /** True when every word of `filter` appears in one of `labels`, ignoring case. */
 export function sessionMatches(labels, filter) {
@@ -105,25 +96,13 @@ class PiProjectMenu extends HTMLElement {
   close() { store.set({ projectMenu: null }); }
   fail(message) { const menu = this.menu(); if (menu) { menu.error = message; this.render(); } }
 
-  /** Conversations from other devices for this repository, listed once per opening. */
-  loadSynced(menu) {
-    if (menu.synced !== undefined) return;
-    menu.synced = null;
-    api.syncedSessions(menu.projectId)
-      .then(result => { menu.synced = result.sessions || []; })
-      .catch(() => { menu.synced = []; })
-      .finally(() => { if (this.menu() === menu) this.render(); });
-  }
-
-  /** Loads a conversation preview once: a closed conversation's transcript, or a shared one from the sync server. */
-  loadPreview(menu, key, projectId = menu.projectId) {
+  /** Loads a closed conversation preview once. */
+  loadPreview(menu, key) {
     const previews = menu.previews ||= {};
     if (previews[key]) return;
     previews[key] = { loading: true };
-    const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
-    const viaWeb = store.state.piProjectsSyncedRoute && this.group();
-    const request = kind === "closed" ? api.transcript(id) : viaWeb ? api.piProjectSyncedPreview(id) : api.syncedPreview(projectId, id);
-    request
+    const id = key.slice(key.indexOf(":") + 1);
+    api.transcript(id)
       .then(result => { previews[key] = { records: (result.records || []).filter(record => ["user", "assistant"].includes(record.role) && record.text) }; })
       .catch(err => { previews[key] = { error: err.message || err.error || "The conversation could not be loaded." }; })
       .finally(() => { if (this.menu() === menu) this.render(); });
@@ -279,23 +258,6 @@ class PiProjectMenu extends HTMLElement {
 
   renderGroup(menu, group) {
     const first = group.folder || group.members[0] || { id: null, workspace: group.workspace };
-    // Other devices' conversations: from web itself behind workspaced (no worker needed), else this server.
-    const viaWeb = store.state.piProjectsSyncedRoute;
-    if (menu.synced === undefined && !viaWeb && !first.id) menu.synced = [];
-    if (menu.synced === undefined) {
-      menu.synced = null;
-      (viaWeb ? api.piProjectSynced(group.name) : api.syncedSessions(first.id))
-        .then(result => { menu.synced = result.sessions || []; })
-        .catch(() => { menu.synced = []; })
-        .finally(() => { if (this.menu() === menu) this.render(); });
-    }
-    // A project only other devices have used gets its worker on open, the way a sleeping one wakes.
-    if (viaWeb && !group.workspace && !menu.starting) {
-      menu.starting = true;
-      this.ensureOnWeb(group)
-        .catch(error => { menu.error = `Could not start ${group.name}: ${error.message || error}`; })
-        .finally(() => { if (this.menu() === menu) this.render(); });
-    }
     if (first.workspace && !menu.workersLoaded) { menu.workersLoaded = true; void refreshWorkers(); }
     const repo = menu.repo && group.members.find(m => m.id === menu.repo);
     if (repo) { this.renderRepo(menu, group, repo); return; }
@@ -305,8 +267,7 @@ class PiProjectMenu extends HTMLElement {
     const flat = [];
     const walk = (nodes, pid) => { for (const n of nodes || []) { if (!n.draft && n.agentKind !== "run") flat.push({ ...n, pid }); walk(n.children, pid); } };
     if (group.folder) walk(group.folder.sessions, group.folder.id);
-    for (const item of elsewhere(menu.synced, group.folder)) if (!item.repo) flat.push(this.syncedNode(item));
-    const sessions = this.sessionsSection(menu, flat, n => n.synced ? [n.where, n.when] : [n.when, syncOf(n)]);
+    const sessions = this.sessionsSection(menu, flat, n => [n.when]);
     const closedSection = this.closedSection(menu, group.folder?.closed, group.folder?.id);
 
     const repoRows = group.members.map(m => {
@@ -348,16 +309,10 @@ class PiProjectMenu extends HTMLElement {
     this.frame("Project", group.name, `${progress}${error}${sessions}${closedSection}${repos}${workerSection}${dangerSection}`, headAction);
   }
 
-  syncedNode(item) {
-    return { synced: item.sessionId, title: item.title || "Untitled conversation", branch: item.branch, commit: item.commit, when: item.when, updatedAt: item.updatedAt, where: `on ${item.leaseHolder || item.device || "another device"}` };
-  }
-
-  /** A repository's sessions here plus its other-device ones (pi-sync's listing names the repository). */
-  repoSessions(menu, repo) {
+  repoSessions(_menu, repo) {
     const flat = [];
     const walk = nodes => { for (const n of nodes || []) { if (!n.draft && n.agentKind !== "run") flat.push({ ...n, pid: repo.id }); walk(n.children); } };
     walk(repo.sessions);
-    for (const item of elsewhere(menu.synced, repo)) if (item.repo === repo.name) flat.push({ ...this.syncedNode(item), repoId: repo.id });
     return flat;
   }
 
@@ -371,15 +326,12 @@ class PiProjectMenu extends HTMLElement {
   /** A newest-first session list; `meta(n)` is each row's hint. */
   sessionsSection(menu, flat, meta) {
     flat.sort((a, b) => String(b.activityAt || b.updatedAt || "").localeCompare(String(a.activityAt || a.updatedAt || "")));
-    const head = n => n.synced
-      ? `data-act="open-synced" data-sync-id="${esc(n.synced)}" data-branch="${esc(n.branch || "")}" data-repo="${esc(n.repoId || "")}"`
-      : `data-act="open-session" data-id="${esc(n.id)}" data-pid="${esc(n.pid)}"`;
+    const head = n => `data-act="open-session" data-id="${esc(n.id)}" data-pid="${esc(n.pid)}"`;
     const total = flat.length;
     const filter = total > FILTER_ABOVE ? (menu.filter || "").trim() : "";
-    // Match what the row shows: its title, device and branch (when the hint lists them).
-    const shown = filter ? flat.filter(n => sessionMatches([n.title, ...meta(n).filter(v => v && (v === n.where || v === n.branch))], filter)) : flat;
+    const shown = filter ? flat.filter(n => sessionMatches([n.title, ...meta(n).filter(v => v && v === n.branch)], filter)) : flat;
     const search = total > FILTER_ABOVE ? `<div class="rail-search-wrap session-filter-wrap">${icon("search")}<input class="rail-search session-filter" type="search" placeholder="Filter sessions" aria-label="Filter sessions" value="${esc(menu.filter || "")}"><button class="rail-search-clear" data-act="clear-filter" title="Clear filter" aria-label="Clear filter" ${menu.filter ? "" : "hidden"}>${icon("close")}</button></div>` : "";
-    const empty = total ? "No sessions match the filter." : menu.synced === null ? "Loading sessions…" : "No sessions yet.";
+    const empty = total ? "No sessions match the filter." : "No sessions yet.";
     const entries = list => list.map(n => `<div class="history-entry"><button type="button" class="history-entry-head" ${head(n)}><span class="history-main"><strong>${esc(n.title)}</strong><small>${esc(meta(n).filter(Boolean).join(" · "))}</small></span><span class="history-status"><span class="row-chev" aria-hidden="true">${icon("chevronRight")}</span></span></button></div>`).join("");
     const runs = shown.filter(n => isRoleRun(n.title));
     const mine = shown.filter(n => !isRoleRun(n.title));
@@ -394,9 +346,7 @@ class PiProjectMenu extends HTMLElement {
     const busy = !!menu.busy;
     const row = (title, hint, button) => `<div class="panel-row"><div class="panel-row-text"><strong>${esc(title)}</strong><small>${esc(hint)}</small></div>${button}</div>`;
     const headOf = n => (repo.contexts || []).find(c => c.id === n.contextId || c.path === n.workspacePath)?.head;
-    const sessions = this.sessionsSection(menu, this.repoSessions(menu, repo), n => n.synced
-      ? [n.branch, shortSha(n.commit), n.where, n.when]
-      : [n.branch, shortSha(headOf(n)), n.when, syncOf(n)]);
+    const sessions = this.sessionsSection(menu, this.repoSessions(menu, repo), n => [n.branch, shortSha(headOf(n)), n.when]);
     const closedSection = this.closedSection(menu, repo.closed, repo.id);
     const dangerSection = `<section class="session-danger-row">${row("Remove repository", "Removes from this project; checkout stays on disk.", `<button class="btn btn-caution" data-act="remove-repo" data-id="${esc(repo.id)}" ${busy ? "disabled" : ""}>Remove</button>`)}</section>`;
     const progress = busy ? `<div class="session-picker-progress" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${esc(menu.busy)}</span></div>` : "";
@@ -500,13 +450,9 @@ class PiProjectMenu extends HTMLElement {
     if (group) { this.renderGroup(menu, group); return; }
     const project = menu ? this.project() : null;
     if (!menu || !project) { setHTML(this, ""); return; }
-    this.loadSynced(menu);
     if (project.workspace && !menu.workersLoaded) { menu.workersLoaded = true; void refreshWorkers(); }
     const busy = !!menu.busy;
-    const primary = project.defaultBranch || project.primaryBranch || "main";
     const row = (title, hint, button) => `<div class="panel-row"><div class="panel-row-text"><strong>${esc(title)}</strong><small>${esc(hint)}</small></div>${button}</div>`;
-    // Like History: a row expands to preview the conversation; Open sits under the preview.
-    const listRow = (...args) => this.listRow(menu, ...args);
 
     const projectSection = `<section class="session-picker-actions" aria-label="Project">
       <div class="panel-rows">
@@ -514,10 +460,6 @@ class PiProjectMenu extends HTMLElement {
       </div></section>`;
 
     const closedSection = this.closedSection(menu, project.closed);
-
-    const synced = elsewhere(menu.synced, project);
-    const syncedSection = synced.length ? `<section class="session-history"><div class="session-context-heading session-history-heading"><span>From other devices</span><span>${synced.length}</span></div>
-      <div class="history-list">${synced.map(item => listRow(`synced:${item.sessionId}`, item.title || "Untitled conversation", `${item.branch || primary}${item.leaseHolder ? ` · running on ${item.leaseHolder}` : ""}`, `data-act="open-synced" data-sync-id="${esc(item.sessionId)}" data-branch="${esc(item.branch || "")}"`)).join("")}</div></section>` : "";
 
     const worker = project.workspace && (store.state.workers?.workspaces || []).find(item => item.name === project.workspace);
     const workerState = worker ? workerStateLabel(worker.state) : project.workspaceState ? workerStateLabel(project.workspaceState) : null;
@@ -536,7 +478,7 @@ class PiProjectMenu extends HTMLElement {
     const progress = busy ? `<div class="session-picker-progress" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${esc(menu.busy)}</span></div>` : "";
     const error = menu.error ? `<div class="session-picker-error">${esc(menu.error)}</div>` : "";
     const headAction = `<button class="btn btn-primary" data-act="new-session" ${busy ? "disabled" : ""}>New session</button>`;
-    this.frame("Project", project.name, `${progress}${error}${closedSection}${syncedSection}${projectSection}${workerSection}${dangerSection}`, headAction);
+    this.frame("Project", project.name, `${progress}${error}${closedSection}${projectSection}${workerSection}${dangerSection}`, headAction);
   }
 }
 
