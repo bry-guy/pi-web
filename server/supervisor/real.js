@@ -15,7 +15,7 @@ import { GitHubClient } from "../github.js";
 import { findProjectByWorkspace } from "../lifecycle.js";
 import { gitCredentialEnvironment } from "../git-credentials.js";
 import { resolveProjectEnvironment } from "../project-environment.js";
-import { activePiSyncExtensionPath, attachDetached, boundSessions, copyFacts } from "../pi-sync.js";
+import { activePiSyncExtensionPath } from "../pi-sync.js";
 import { ExtensionUiHost } from "../extension-ui.js";
 import { writeLog } from "../logging.js";
 
@@ -238,7 +238,7 @@ export class RealSupervisor {
     if (stamp && cached?.stamp === stamp) return cached;
     let manager;
     try { manager = SessionManager.open(filePath); } catch { /* malformed/removed session */ }
-    const summary = { stamp, cwd: manager?.getCwd?.() || null, model: modelRefFromEntries(manager?.getBranch?.() || []), sync: copyFacts(manager?.getEntries?.() || [], manager?.getLeafId?.()) };
+    const summary = { stamp, cwd: manager?.getCwd?.() || null, model: modelRefFromEntries(manager?.getBranch?.() || []) };
     if (stamp) this.sessionSummaries.set(filePath, summary);
     else this.sessionSummaries.delete(filePath);
     return summary;
@@ -1180,39 +1180,13 @@ export class RealSupervisor {
     const file = this.paths.get(id) || this.info.get(id)?.path;
     if (!file) throw new Error("unknown session " + id);
     const attached = await this._attach(id, this._boundCwd(id), await this._preferredModel(id));
-    await this._shareDetached(id);
-    // The attach may have replaced the session in place with the sync server's copy.
     return this.live.get(id) || attached;
   }
 
-  /**
-   * A detached copy that the sync server lists is attached as it loads (pi-sync.js attachDetached). When that fails
-   * the session is let go again and the load fails with the reason, so nobody types into the stale copy.
-   */
-  async _shareDetached(id) {
-    const copy = this.syncCopy(id);
-    if (!copy?.detached) return;
-    const sharing = attachDetached(id, copy, async () => {
-      const runner = this.live.get(id)?.session.extensionRunner;
-      const command = runner?.getCommand?.("sync");
-      if (!command) throw new Error("pi-sync is not loaded");
-      await command.handler("attach", runner.createCommandContext());
-    }, this.shareDeps).catch(async error => { await this.unload(id); throw error; });
-    this.sharing.set(id, sharing);
-    try { await sharing; } finally { if (this.sharing.get(id) === sharing) this.sharing.delete(id); }
-  }
-
-  /**
-   * The loaded session for what writes into the conversation (a message, a command, a note). While a detached copy
-   * is being attached other requests already see the session; these wait, and fail when it could not be attached.
-   */
   async _attachForInput(id) {
-    await this._attachById(id);
-    await this.sharing.get(id);
     return this._attachById(id);
   }
 
-  /** Loads a session for use, as opening it in the browser does. Throws (code sync_detached) for a detached copy that could not be attached. */
   async load(id) { await this._attachForInput(id); }
 
   /** Messages waiting for the running turn: steering goes in at the next tool boundary, follow-ups after it ends. */
