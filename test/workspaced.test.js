@@ -63,17 +63,22 @@ test("workspaced requires its token", async () => {
   assert.equal((await network.request("/v1/workspaces")).status, 200);
 });
 
-test("kubernetes create is idempotent, applies the SA convention, and refuses name collisions", async () => {
+test("kubernetes create is idempotent for chats, refuses retired repo workers, and refuses name collisions", async () => {
   const ns = "/api/v1/namespaces/pi-workspaced";
-  const kube = fakeKube({ [`GET ${ns}/serviceaccounts/ws-srvivor`]: { status: 200, body: {} } });
-  const app = createWorkspaced({ provider: kubernetesProvider({ kube, config: kubernetesConfig({}) }), token: TOKEN });
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "bry-guy/srvivor" }))).status, 201);
+  const kube = fakeKube({ [`GET ${ns}/serviceaccounts/ws-chats`]: { status: 200, body: {} } });
+  const provider = kubernetesProvider({ kube, config: kubernetesConfig({}) });
+  const app = createWorkspaced({ provider, token: TOKEN });
+  assert.equal((await app.request("/v1/workspaces", json({ chats: true }))).status, 201);
   assert.deepEqual(kube.calls.filter(c => c[0] === "POST").map(c => c[2]), ["PersistentVolumeClaim", "Service", "Deployment"]);
 
+  const retired = await app.request("/v1/workspaces", json({ repository: "bry-guy/srvivor" }));
+  assert.equal(retired.status, 400);
+  assert.equal((await retired.json()).error, "interactive_project_workers_retired");
+
   const taken = fakeKube({ "GET /apis/apps/v1/namespaces/pi-workspaced/deployments/ws-srvivor": { status: 200, body: { metadata: { annotations: { "pi-web.dev/repository": "other/srvivor" } } } } });
-  const app2 = createWorkspaced({ provider: kubernetesProvider({ kube: taken, config: kubernetesConfig({}) }), token: TOKEN });
-  assert.equal((await app2.request("/v1/workspaces", json({ repository: "bry-guy/srvivor" }))).status, 409);
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "a/b", name: "../etc" }))).status, 400);
+  const provider2 = kubernetesProvider({ kube: taken, config: kubernetesConfig({}) });
+  await assert.rejects(provider2.create({ name: "srvivor", repository: "bry-guy/srvivor", grant: { name: "default", env: [] } }), { status: 409 });
+  assert.equal((await app.request("/v1/workspaces", json({ project: "../etc" }))).status, 400);
 });
 
 test("kubernetes GitHub auth goes to the shared Secret", async () => {
@@ -170,10 +175,10 @@ test("web routes owned ids to workers, merges state, and re-sequences events", a
     const unknown = await api.request("/sessions/local-chat/message", { method: "POST" });
     assert.equal(unknown.status, 404);
     assert.deepEqual(await unknown.json(), { error: "no_such_session" });
-    // Projects exist only in workers and only from GitHub or Git URLs.
+    // Interactive repository/project workers are retired on web.
     const local = await api.request("/projects", { method: "POST", body: JSON.stringify({ source: "local", repoPath: "/tmp" }) });
     assert.equal(local.status, 400);
-    assert.deepEqual(await local.json(), { error: "unsupported_repository_source" });
+    assert.equal((await local.json()).error, "interactive_project_workers_retired");
     for (let i = 0; i < 50 && !frames.some(f => f.includes("token")); i++) await new Promise(r => setTimeout(r, 20));
     const evt = JSON.parse(frames.find(f => f.includes("token")).split("data: ")[1]);
     assert.equal(evt.seq, 2, "web renumbers worker events (1 is the resync on connect)");
@@ -447,10 +452,11 @@ test("web renumbers worker transcript snapshots so live events still apply", asy
   }
 });
 
-test("grants: repo-locked grants refuse other repositories, also on wake", async () => {
+test("grants: repo-locked OpenShell grants refuse other projects, also on wake", async () => {
   const grants = parseGrants(JSON.stringify({
     default: { anyProject: true },
-    operator: { repos: ["bry-guy/infra"], namespace: "pi-web-operator", serviceAccount: "infra-operator", env: ["operator-env"], egress: "open" },
+    operator: { repos: ["project:infra"], provider: "openshell", egress: [] },
+    anybox: { anyProject: true, provider: "openshell", egress: [] },
   }));
   assert.throws(() => parseGrants(JSON.stringify({ x: { anyProject: true } })), /default/);
   assert.throws(() => parseGrants(JSON.stringify({ default: { anyProject: true }, y: {} })), /anyProject or repos/);
@@ -461,21 +467,22 @@ test("grants: repo-locked grants refuse other repositories, also on wake", async
   const provider = { list: async () => listed, create: async w => created.push(w), scale: async () => "scaled", setGrant: async (_n, g) => created.push({ regrant: g.name }) };
   const app = createWorkspaced({ provider, grants, auth: "network" });
   const json = body => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "redis/redis", grant: "operator" }))).status, 403);
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "redis/redis", grant: "nope" }))).status, 400);
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "redis/redis" }))).status, 201);
-  assert.equal(created[0].grant.name, "default");
-  assert.equal((await app.request("/v1/workspaces", json({ repository: "https://github.com/bry-guy/infra", grant: "operator" }))).status, 201);
-  assert.equal(created[1].grant.serviceAccount, "infra-operator");
-  const offered = await (await app.request("/v1/grants?repository=redis/redis")).json();
-  assert.deepEqual(offered.grants.map(g => g.name), ["default"]);
-  listed = [{ name: "redis", repository: "redis/redis", grant: "default" }];
+  assert.equal((await app.request("/v1/workspaces", json({ project: "redis", grant: "operator" }))).status, 403);
+  assert.equal((await app.request("/v1/workspaces", json({ project: "redis", grant: "nope" }))).status, 400);
+  assert.equal((await app.request("/v1/workspaces", json({ project: "redis" }))).status, 400);
+  assert.equal((await app.request("/v1/workspaces", json({ project: "redis", grant: "anybox" }))).status, 201);
+  assert.equal(created[0].grant.name, "anybox");
+  assert.equal((await app.request("/v1/workspaces", json({ project: "infra", grant: "operator" }))).status, 201);
+  assert.equal(created[1].grant.provider, "openshell");
+  const offered = await (await app.request("/v1/grants?repository=project:redis")).json();
+  assert.deepEqual(offered.grants.map(g => g.name), ["default", "anybox"]);
+  listed = [{ name: "redis", repository: "project:redis", grant: "default" }];
   const put = grant => app.request("/v1/workspaces/redis/grant", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant }) });
   assert.equal((await put("operator")).status, 403);
   assert.equal((await put("default")).status, 200);
   // A worker whose grant no longer allows its repo cannot be woken.
   const guarded = withGrantCheck(provider, grants);
-  listed = [{ name: "redis", repository: "redis/redis", grant: "operator" }];
+  listed = [{ name: "redis", repository: "project:redis", grant: "operator" }];
   await assert.rejects(guarded.scale("redis", 1), { code: "grant_not_allowed" });
   assert.equal(await guarded.scale("redis", 0), "scaled");
 });
@@ -896,14 +903,21 @@ test("ending a forked session routes to its worker and drops it from the cached 
   } finally { remote.stop(); }
 });
 
-test("a pi project's worker is named after it and serves PI_PROJECTS_DIR from its volume", async () => {
+test("OpenShell project sandboxes serve PI_PROJECTS_DIR while interactive non-OpenShell project creation is retired", async () => {
   const created = [];
-  const app = createWorkspaced({ provider: { list: async () => [], create: async w => { created.push(w); } }, token: TOKEN });
-  const res = await app.request("/v1/workspaces", json({ project: "eco" }));
+  const grants = parseGrants(JSON.stringify({
+    default: { anyProject: true },
+    sandboxed: { anyProject: true, provider: "openshell", egress: [] },
+  }));
+  const app = createWorkspaced({ provider: { list: async () => [], create: async w => { created.push(w); } }, grants, token: TOKEN });
+  const retired = await app.request("/v1/workspaces", json({ project: "eco" }));
+  assert.equal(retired.status, 400);
+  assert.equal((await retired.json()).error, "interactive_project_workers_retired");
+  const res = await app.request("/v1/workspaces", json({ project: "eco", grant: "sandboxed" }));
   assert.equal(res.status, 201);
   assert.deepEqual(await res.json(), { name: "eco" });
   assert.equal(created[0].repository, "project:eco");
-  assert.equal((await app.request("/v1/workspaces", json({ project: "Bad Name" }))).status, 400);
+  assert.equal((await app.request("/v1/workspaces", json({ project: "Bad Name", grant: "sandboxed" }))).status, 400);
   const env = Object.fromEntries(deploymentManifest({ name: "eco", repository: "project:eco", image: "img" }).spec.template.spec.containers[0].env.map(e => [e.name, e.value]));
   assert.equal(env.PI_PROJECTS_DIR, "/data/projects");
   assert.equal(env.PI_WEB_PROJECT, "eco");

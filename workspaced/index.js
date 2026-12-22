@@ -3,11 +3,10 @@ import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { createLifecycle, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle.js";
-import { CHATS_WORKSPACE, slugFromRepository, validName } from "./manifests.js";
-import { grantAllows, grantError, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
+import { CHATS_WORKSPACE, validName } from "./manifests.js";
+import { grantAllows, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
 import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createAgentGrantsLoader, mergeAgentGrants } from "./agent-grants.js";
-import { createScoreSource, scoreFromFile, withScore } from "./score.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
@@ -19,11 +18,10 @@ function tokenMatches(header, token) {
   return given.length === want.length && timingSafeEqual(given, want);
 }
 
-// workspaced: creates/removes per-project workspaces, holds grants, and routes
-// web's session traffic to each workspace's worker. Only web calls it.
+// workspaced: manages codeless chats, primes, and OpenShell role sandboxes,
+// holds grants, and routes API traffic to each workspace's worker.
 // auth "network" means a NetworkPolicy admits only web; otherwise a bearer token.
-// scores (createScoreSource) reads score.yaml when adding a project; without it, no repository is read.
-export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, token, auth = "token", fetchImpl = upstreamFetch, scores = null, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
+export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
   if (auth !== "network" && !token) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
   const currentGrants = () => (typeof grants === "function" ? grants() : grants);
   const app = new Hono();
@@ -62,27 +60,34 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
 
   app.post("/v1/workspaces", async c => {
     const body = await c.req.json().catch(() => null);
-    // The chats worker holds plain chats: no repository, no score, and only a grant any project may use.
+    // The chats worker holds plain codeless chats and only uses a grant any project may use.
     if (body?.chats === true) {
       const grant = resolveGrant(currentGrants(), body.grant, null);
       await lifecycle.makeRoom(CHATS_WORKSPACE, 1).catch(() => {});
-      await provider.create({ name: CHATS_WORKSPACE, repository: null, grant, score: null });
+      await provider.create({ name: CHATS_WORKSPACE, repository: null, grant });
       return c.json({ name: CHATS_WORKSPACE }, 201);
     }
-    // A pi project's worker: named after the project, it serves that project's repositories.
+    // Interactive per-repo and non-OpenShell dev project workers are retired; only OpenShell
+    // prime and role sandboxes may be created here (interactive dev runs on tau/laptop via remote control).
     const project = typeof body?.project === "string" ? body.project.trim() : "";
-    if (project && !validName(project)) return c.json({ error: "invalid_project" }, 400);
-    const repository = project ? `project:${project}` : typeof body?.repository === "string" ? body.repository.trim() : "";
-    if (!repository || repository.length > 300 || /\s/.test(repository)) return c.json({ error: "invalid_repository" }, 400);
-    const name = project || (body.name ?? slugFromRepository(repository));
-    if (!validName(name)) return c.json({ error: "invalid_name" }, 400);
+    if (!project) {
+      return c.json({
+        error: "interactive_project_workers_retired",
+        message: "Interactive repository workers are retired; use a remote machine or an OpenShell prime/role grant.",
+      }, 400);
+    }
+    if (!validName(project)) return c.json({ error: "invalid_project" }, 400);
+    const repository = `project:${project}`;
     const grant = resolveGrant(currentGrants(), body.grant, repository);
-    // Read before anything is created, so a bad score.yaml fails the add cleanly.
-    const score = scores && !project ? scoreFromFile(await scores.read(repository)) : null;
-    if (score && !provider.setScore) throw grantError("score.yaml declares resources, which need WORKSPACED_PROVIDER=kubernetes", 501, "score_unsupported");
-    await lifecycle.makeRoom(name, 1).catch(() => {}); // best effort; never blocks adding a project
-    await provider.create({ name, repository, grant, score });
-    return c.json({ name }, 201);
+    if (grant.provider !== "openshell") {
+      return c.json({
+        error: "interactive_project_workers_retired",
+        message: "Interactive dev project workers are retired; use a remote machine or an OpenShell prime/role grant.",
+      }, 400);
+    }
+    await lifecycle.makeRoom(project, 1).catch(() => {}); // best effort; never blocks adding a sandbox
+    await provider.create({ name: project, repository, grant });
+    return c.json({ name: project }, 201);
   });
 
   app.delete("/v1/workspaces/:name", async c => {
@@ -172,7 +177,6 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
 
   app.put("/v1/github-auth", async c => {
     const body = await c.req.json().catch(() => null);
-    scores?.setToken(body?.accessToken);
     await provider.setGitHubAuth(body?.accessToken ? body : null);
     return c.json({ ok: true });
   });
@@ -258,16 +262,15 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
   const primes = env.WORKSPACED_PRIMES_DIR ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR) : null;
   const agentGrants = env.WORKSPACED_AGENT_GRANTS_DIR ? createAgentGrantsLoader(env.WORKSPACED_AGENT_GRANTS_DIR) : null;
   const getGrants = () => mergeAgentGrants(mergeGrants(staticGrants, primes?.get().grants), agentGrants?.get().grants);
-  const scores = createScoreSource();
   const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
   const openshell = config && openshellProvider({ kube: (await import("./kube.js")).inClusterKube(), config, grants: getGrants });
-  const provider = withScore(withGrantCheck(withOpenShell(raw, openshell), getGrants), scores, staticGrants);
+  const provider = withGrantCheck(withOpenShell(raw, openshell), getGrants);
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
   const lifecycle = createLifecycle({ provider, idleMs: idleMinutes * 60_000, maxAwake });
-  const app = createWorkspaced({ provider, grants: getGrants, primes, lifecycle, scores, token, auth });
+  const app = createWorkspaced({ provider, grants: getGrants, primes, lifecycle, token, auth });
   // Existing workers keep the manifest they were created with; re-apply the current one (Kubernetes
   // only rolls a worker whose template actually changed, e.g. new env).
   const refreshGrants = async () => {

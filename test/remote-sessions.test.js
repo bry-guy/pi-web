@@ -89,9 +89,9 @@ function startFakeRelay(token = "ctrl-tok") {
   });
 }
 
-test("workerEnv pins PI_SYNC_ALL_SESSIONS=on and PI_SYNC_REMOTE_CONTROL=off", () => {
+test("workerEnv pins PI_SYNC_REMOTE_CONTROL=off and omits retired PI_SYNC_ALL_SESSIONS", () => {
   const env = Object.fromEntries(workerEnv({ name: "chats", repository: null }).map(e => [e.name, e.value]));
-  assert.equal(env.PI_SYNC_ALL_SESSIONS, "on");
+  assert.equal(env.PI_SYNC_ALL_SESSIONS, undefined);
   assert.equal(env.PI_SYNC_REMOTE_CONTROL, "off");
   assert.equal(remoteSessionsFromEnv({ PI_SYNC_SERVER_URL: "http://example.invalid" }), null);
 });

@@ -621,52 +621,30 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     return (await list()).find(w => w.repository === `project:${name}`)?.name || null;
   }
 
+  // Ensures a Prime or OpenShell role sandbox worker for `body.project` under `body.grant`.
+  // Interactive dev project/repo workers are retired (workspaced refuses non-OpenShell project creation).
   async function createProject(c, body) {
-    // A new pi project: its own worker, named after it; it starts with no repositories.
-    if (typeof body.project === "string" && body.project) {
-      // Opening a project creates its worker; a second open (another tab, a double click) finds it.
-      const existing = await projectWorker(body.project);
-      if (existing) return c.json({ project: body.project, workspace: existing }, 200);
-      await pushGitHubAuth();
-      await pushModelAuth();
-      const res = await call("/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: body.project, ...(body.grant ? { grant: String(body.grant) } : {}) }) });
-      const created = await res.json().catch(() => ({}));
-      if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable", ...(created.message ? { message: created.message } : {}) }, res.status);
-      await waitReady(created.name);
-      subscribe(created.name);
-      return c.json({ project: body.project, workspace: created.name }, 201);
+    if (typeof body?.project !== "string" || !body.project.trim() || body.source) {
+      return c.json({
+        error: "interactive_project_workers_retired",
+        message: "Interactive project and repository workers are retired; use a remote machine or an OpenShell prime/role grant.",
+      }, 400);
     }
-    // Adding a repository to a pi project goes to that project's worker.
-    if (typeof body.group === "string" && body.group) {
-      const name = await projectWorker(body.group);
-      if (!name) return c.json({ error: "no_such_pi_project" }, 404);
-      await waitReady(name);
-      const forwarded = await call(workerPath(name, "/projects"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      const result = await forwarded.json().catch(() => ({}));
-      if (forwarded.ok) { owners.project.set(result.id, name); if (result.sessionId) owners.session.set(result.sessionId, name); }
-      return c.json({ ...result, workspace: name }, forwarded.status);
-    }
-    const repository = body.source === "github" ? body.fullName : body.url;
-    if (typeof repository !== "string" || !repository.trim()) return c.json({ error: "invalid_repository" }, 400);
+    const project = body.project.trim();
+    const existing = await projectWorker(project);
+    if (existing) return c.json({ project, workspace: existing }, 200);
     await pushGitHubAuth();
     await pushModelAuth();
-    const res = await call("/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repository: repository.trim(), ...(body.grant ? { grant: String(body.grant) } : {}) }) });
+    const res = await call("/workspaces", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ project, ...(body.grant ? { grant: String(body.grant) } : {}) }),
+    });
     const created = await res.json().catch(() => ({}));
     if (!res.ok) return c.json({ error: created.error || "workspaced_unavailable", ...(created.message ? { message: created.message } : {}) }, res.status);
     await waitReady(created.name);
     subscribe(created.name);
-    const forwarded = await call(workerPath(created.name, "/projects"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    let result = await forwarded.json().catch(() => ({}));
-    // A kept volume already holds this project (closed earlier without deleting data): reuse it.
-    if (forwarded.status === 409 && ["repository_exists", "project_exists"].includes(result.error)) {
-      const existing = (await workerState(created.name))?.state.projects?.[0];
-      if (existing) {
-        remember(created.name, [existing]);
-        return c.json({ id: existing.id, sessionId: null, workspace: created.name, reused: true }, 200);
-      }
-    }
-    if (forwarded.ok) { owners.project.set(result.id, created.name); if (result.sessionId) owners.session.set(result.sessionId, created.name); }
-    return c.json({ ...result, workspace: created.name }, forwarded.status);
+    return c.json({ project, workspace: created.name }, 201);
   }
 
   // Exports a session's raw JSONL from its owning worker (used for one-way Chat -> Continue in project graduation).
@@ -790,8 +768,6 @@ export function registerRemoteRoutes(api, remote) {
   });
   api.post("/projects", async c => {
     const body = await c.req.json().catch(() => ({}));
-    if (body.project && !body.source) return remote.createProject(c, body);
-    if (body.source !== "github" && body.source !== "git-url") return c.json({ error: "unsupported_repository_source" }, 400);
     return remote.createProject(c, body);
   });
 }

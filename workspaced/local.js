@@ -75,7 +75,7 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
         PI_WEB_HOME: path.join(dir, legacy ? "pi-ez-web" : "pi-web"), PI_CODING_AGENT_DIR: path.join(dir, legacy ? "pi-ez-agent" : "pi-agent"),
         PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_GITHUB_AUTH_FILE: authFile, PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
         WORKSPACED_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
-        PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off", PI_SYNC_ALL_SESSIONS: "on",
+        PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off",
         ...projectEnvironment(projectOf(repository), dir), ...extraEnv },
     });
     child.port = port;
