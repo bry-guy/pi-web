@@ -29,6 +29,9 @@ if [ ! -f "$cache/.built" ]; then
   touch "$cache/.built"
 fi
 mkdir -p "$dest"
-cp -a "$cache/package.json" "$cache/dist" "$cache/src" "$cache/skills" "$cache/extensions" "$cache/README.md" "$dest/"
+cp -a "$cache/package.json" "$cache/dist" "$cache/src" "$cache/extensions" "$cache/README.md" "$dest/"
+if [ -e "$cache/skills" ]; then
+  cp -a "$cache/skills" "$dest/"
+fi
 echo "$sha" > "$dest/PI_SYNC_COMMIT"
 echo "pi-sync $sha installed"
