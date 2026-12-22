@@ -482,38 +482,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     ["Status", "1 file staged, 2 files unstaged, 1 file untracked"],
   ]);
   const syncLabel = () => root.querySelector("pi-header .bar-sub .sync-label");
-  assert.equal(syncLabel(), null, "no sync label without a pi-sync status");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: up to date" };
-  store.notify("state");
-  assert.equal(syncLabel(), null, "healthy exact synced stays quiet in the header");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: in use on Laptop" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.busy").textContent, "on Laptop");
-  assert.equal(syncLabel().closest("button, [data-act='sync-detail']"), null, "the sync state is plain text inside the header target");
-  assert.ok(syncLabel().closest("[data-act='session-panel']"), "the sync state sits in the one session-menu target");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: offline" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.error").textContent, "sync: offline", "other states read as pi-sync wrote them");
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: upload pending" };
-  store.notify("state");
-  assert.equal(root.querySelector("pi-header .sync-label.loading").textContent, "sync: upload pending");
-  assert.ok(root.querySelector("pi-header .sync-label.loading .sync-dot"));
-  for (const text of ["sync: reconnected", "sync: on", "sync: upload pending", "sync: something new"]) {
-    store.state.extensionStatuses.s1 = { "pi-sync": text };
-    store.notify("state");
-    assert.equal(syncLabel().textContent, text);
-  }
-  store.state.extensionStatuses.s1 = { "pi-sync": "sync: up to date · 2 desynced" };
-  store.notify("state");
-  assert.equal(syncLabel().textContent, "synced · 2 desynced");
-  delete store.state.extensionStatuses.s1;
-  // Without a status from a running session, the label is where the sync server's list puts the conversation.
-  store.findSession("s1").sync = "on laptop · 2h";
-  store.notify("state");
-  assert.equal(syncLabel().textContent, "on laptop · 2h", "a page that never saw a status event still says where the conversation stands");
-  delete store.findSession("s1").sync;
-  store.notify("state");
-  assert.equal(syncLabel(), null);
+  assert.equal(syncLabel(), null, "replica sync labels are removed from header");
   root.querySelector("[data-act='close-session-picker']").click();
   // The whole header row is the hit target; its own buttons keep their actions.
   for (const [selector, why] of [["pi-header header.bar", "the header row"], ["pi-header .bar-sub", "blank space on the Git line"], ["pi-header", "a tap left on <pi-header> by a re-render"]]) {
@@ -1215,7 +1184,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector("pi-project-menu [data-act='open-closed']"), null, "no Open before a preview");
   const pastRow = root.querySelector("pi-project-menu [data-act='toggle-preview'][data-key='closed:old1']");
   assert.match(pastRow.textContent, /Old work/);
-  assert.equal(pastRow.querySelector("small").textContent, "2d · synced", "its age and its sync words");
+  assert.equal(pastRow.querySelector("small").textContent, "2d", "its age");
   dom.window.__transcriptResponse = { sessionId: "old1", seq: 0, streaming: false, records: [{ id: "u", role: "user", text: "Old question" }, { id: "a", role: "assistant", text: "Old answer" }, { id: "t", role: "tool", tool: "bash" }] };
   pastRow.click();
   await new Promise(resolve => setTimeout(resolve, 20));
@@ -1246,70 +1215,40 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const folder = { id: "pp-eco", kind: "folder", name: "eco", group: "eco", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/w/eco" }], sessions: [{ id: "f1", title: "Plan the week", when: "1m", contextId: "folder", children: [] }] };
   const repo = { id: "pp-eco-code", name: "code", group: "eco", defaultBranch: "main", branches: ["main"], contexts: [{ id: "c1", kind: "checkout", branch: "main", path: "/w/eco/repos/code", head: "1234567890abcdef", status: "clean" }], sessions: [{ id: "r1", title: "Fix the bug", when: "2m", branch: "main", contextId: "c1", children: [] }] };
   store.state.projects.push(folder, repo);
-  store.set({ projectMenu: { projectId: "group:eco", synced: [
-    { sessionId: "sy1", title: "Remote repo work", repo: "code", branch: "feat", commit: "fedcba9876543210", device: "laptop", when: "3m" },
-    { sessionId: "sy2", title: "Remote project talk", repo: null, device: "laptop", when: "4m" },
-  ] } });
+  store.set({ projectMenu: { projectId: "group:eco" } });
   const menuText = () => root.querySelector("pi-project-menu .session-picker-body").textContent;
   assert.match(menuText(), /Plan the week/);
-  assert.match(menuText(), /Remote project talk/);
-  assert.doesNotMatch(menuText(), /Fix the bug|Remote repo work/, "repository sessions are not in the project's list");
+  assert.doesNotMatch(menuText(), /Fix the bug/, "repository sessions are not in the project's list");
   root.querySelector("pi-project-menu [data-act='open-repo'][data-id='pp-eco-code']").click();
   assert.equal(root.querySelector("pi-project-menu .session-picker-subtitle").textContent, "eco · code");
   const repoRows = [...root.querySelectorAll("pi-project-menu .history-entry-head")].map(row => row.textContent);
   assert.ok(repoRows.some(text => /Fix the bug/.test(text) && /main · 12345678 · 2m/.test(text)), "a repository session shows branch and short commit");
-  assert.ok(repoRows.some(text => /Remote repo work/.test(text) && /feat · fedcba98 · on laptop · 3m/.test(text)));
-  assert.ok(root.querySelector("pi-project-menu [data-act='open-synced'][data-sync-id='sy1'][data-repo='pp-eco-code']"), "it opens in the repository");
-  assert.doesNotMatch(menuText(), /Plan the week|Remote project talk/);
+  assert.doesNotMatch(menuText(), /Plan the week/);
   root.querySelector("pi-project-menu [data-act='close-project-menu']").click();
   assert.ok(store.state.projectMenu, "Back from a repository returns to its project");
   assert.match(menuText(), /Plan the week/);
 
-  // Every row says where it stands with sync: pi-sync's words while the session runs, else the sync server's list.
-  folder.sessions.push(
-    { id: "f2", title: "Away talk", when: "2m", contextId: "folder", sync: "on laptop · 2h", children: [] },
-    { id: "f3", title: "Private notes", when: "3m", contextId: "folder", sync: "not synced", children: [] },
-    { id: "f4", title: "Unknown standing", when: "4m", contextId: "folder", children: [] },
-  );
-  folder.sessions[0].sync = "synced";
-  // Conversations that are not open list apart, newest first as the server sends them, each with its age and sync
-  // words; one continued on another device names that device.
+  // Conversations that are not open list apart, newest first, each with its age.
   folder.closed = [
-    { id: "m1", title: "Moved talk", when: "2w", sync: "on laptop · 3h" },
-    { id: "e1", title: "Old talk", when: "1d", sync: "synced" },
+    { id: "m1", title: "Moved talk", when: "2w" },
+    { id: "e1", title: "Old talk", when: "1d" },
     { id: "e2", title: "Unread talk", when: "3d" },
   ];
-  repo.closed = [{ id: "m2", title: "Moved repo work", when: "1w", sync: "on phone · 5h" }];
-  // The sync server lists closed conversations too: one the closed list shows is not listed twice, and one past
-  // the closed list's cut-off is listed here and nowhere else.
-  const alsoSynced = [
-    { sessionId: "e1", title: "Old talk", repo: null, device: "web", when: "1d" },
-    { sessionId: "far", title: "Closed long ago", repo: null, device: "laptop", when: "9w" },
-  ];
-  store.set({ projectMenu: { projectId: "group:eco", synced: alsoSynced } });
+  repo.closed = [{ id: "m2", title: "Moved repo work", when: "1w" }];
+  store.set({ projectMenu: { projectId: "group:eco" } });
   const rows = title => [...root.querySelectorAll("pi-project-menu .history-entry-head")].filter(row => row.querySelector("strong").textContent === title);
   const rowOf = title => rows(title)[0];
   const rowHint = title => rowOf(title)?.querySelector("small").textContent;
-  assert.equal(rowHint("Plan the week"), "1m · synced");
-  assert.equal(rowHint("Away talk"), "2m · on laptop · 2h");
-  assert.equal(rowHint("Private notes"), "3m · not synced");
-  assert.equal(rowHint("Unknown standing"), "4m", "no label when the sync server did not answer");
-  store.state.extensionStatuses.f1 = { "pi-sync": "sync: in use on phone" };
-  store.notify("state");
-  assert.equal(rowHint("Plan the week"), "1m · on phone", "what pi-sync says in the running session comes first");
-  delete store.state.extensionStatuses.f1;
+  assert.equal(rowHint("Plan the week"), "1m");
   assert.match(menuText(), /Not open\s*3/);
   assert.doesNotMatch(menuText(), /Past sessions|Ended/);
-  assert.equal(rowHint("Moved talk"), "on laptop · 3h", "where it went on, with that device's age");
-  assert.equal(rowHint("Old talk"), "1d · synced");
-  assert.equal(rowHint("Unread talk"), "3d", "no sync words from a worker that did not just answer");
-  assert.equal(rows("Old talk").length, 1, "listed once, from the closed list");
-  assert.deepEqual([rowHint("Closed long ago"), rowOf("Closed long ago").dataset.act], ["on laptop · 9w", "open-synced"], "past the cut-off, it is still reachable");
+  assert.equal(rowHint("Moved talk"), "2w");
+  assert.equal(rowHint("Old talk"), "1d");
+  assert.equal(rowHint("Unread talk"), "3d");
   assert.equal(rowOf("Moved talk").dataset.act, "toggle-preview");
   assert.equal(rowOf("Moved repo work"), undefined, "a repository's closed conversation lists under its repository");
-  // Opening one asks the server first (which puts it on the sidebar, and attaches a copy an earlier End detached)
-  // before it is selected. This pi project lives only in the store, so state reloads are kept out while the selection changes.
-  const previewed = extra => ({ projectId: "group:eco", synced: [], preview: "closed:m1", previews: { "closed:m1": { records: [] } }, ...extra });
+  // Opening one asks the server first before it is selected.
+  const previewed = extra => ({ projectId: "group:eco", preview: "closed:m1", previews: { "closed:m1": { records: [] } }, ...extra });
   const openButton = () => root.querySelector("pi-project-menu .convo-preview [data-act='open-closed'][data-id='m1']");
   const realFetch = globalThis.fetch;
   const selected = { view: store.state.view, projectId: store.state.projectId, sessionId: store.state.sessionId, chatId: store.state.chatId };
@@ -1329,68 +1268,84 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(restores[0][0], "POST");
     assert.notEqual(restores[0][1], "m1", "opened on the server before it is selected");
     assert.deepEqual([store.state.projectId, store.state.sessionId, store.state.projectMenu], ["pp-eco", "m1", null]);
-
-    // A detached copy that could not be shared again does not open for typing: the menu stays and says why.
-    store.set({ ...selected, projectMenu: previewed() });
-    restoreAnswer = { ok: true, restored: false, attached: [], syncError: "This conversation is not syncing: pi-sync is down. Run /sync attach in it." };
-    openButton().click();
-    for (let i = 0; i < 50 && !root.querySelector("pi-project-menu .session-picker-error"); i++) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.match(root.querySelector("pi-project-menu .session-picker-error").textContent, /not syncing: pi-sync is down/);
-    assert.equal(store.state.sessionId, selected.sessionId, "the conversation is not selected");
-    assert.ok(store.state.projectMenu, "and the menu stays open");
   } finally {
     store.set(selected);
     globalThis.fetch = realFetch;
   }
-  // A device or a title is the sync server's text, not markup.
-  folder.closed = [{ id: "m3", title: "<img src=x onerror=alert(1)>", when: "1h", sync: "on <b>lap</b>top · 1h" }];
-  store.set({ projectMenu: { projectId: "group:eco", synced: [{ sessionId: "sy9", title: "<i>remote</i>", repo: null, device: "<u>phone</u>", when: "2m" }] } });
-  assert.equal(rowHint("<img src=x onerror=alert(1)>"), "on <b>lap</b>top · 1h");
-  assert.equal(rowHint("<i>remote</i>"), "on <u>phone</u> · 2m");
+  // Titles are escaped, not markup.
+  folder.closed = [{ id: "m3", title: "<img src=x onerror=alert(1)>", when: "1h" }];
+  store.set({ projectMenu: { projectId: "group:eco" } });
+  assert.equal(rowHint("<img src=x onerror=alert(1)>"), "1h");
   assert.equal(root.querySelector("pi-project-menu .history-entry :is(img, b, i, u)"), null, "nothing in a row became an element");
-  store.set({ projectMenu: { projectId: "group:eco", repo: "pp-eco-code", synced: [], preview: "closed:m2", previews: { "closed:m2": { records: [] } } } });
-  assert.equal(rowHint("Moved repo work"), "on phone · 5h");
+  store.set({ projectMenu: { projectId: "group:eco", repo: "pp-eco-code", preview: "closed:m2", previews: { "closed:m2": { records: [] } } } });
+  assert.equal(rowHint("Moved repo work"), "1w");
   assert.equal(root.querySelector("pi-project-menu .convo-preview [data-act='open-closed'][data-id='m2']").dataset.pid, "pp-eco-code", "it opens in its repository");
   folder.sessions.length = 1;
   delete folder.closed; delete repo.closed;
 
   // Role runs fold into one collapsed row below the user's own sessions, and stay open across re-renders once opened.
-  store.set({ projectMenu: { projectId: "group:eco", synced: [
-    { sessionId: "rr1", title: "pi-web-developer: Fix the review findings", repo: null, device: "laptop", when: "1m" },
-    { sessionId: "rr2", title: "You are running as role pi-web/pi-web-developer for project eco", repo: null, device: "laptop", when: "2m" },
-    { sessionId: "mine", title: "primes-impl", repo: null, device: "laptop", when: "3m" },
-  ] } });
+  folder.sessions.push(
+    { id: "rr1", title: "pi-web-developer: Fix the review findings", when: "1m", contextId: "folder", children: [] },
+    { id: "rr2", title: "You are running as role pi-web/pi-web-developer for project eco", when: "2m", contextId: "folder", children: [] },
+    { id: "mine", title: "primes-impl", when: "3m", contextId: "folder", children: [] },
+  );
+  store.set({ projectMenu: { projectId: "group:eco" } });
   const runGroup = () => root.querySelector("pi-project-menu details[data-role-runs]");
   assert.equal(runGroup().querySelector("summary").textContent, "Role runs 2");
   assert.equal(runGroup().open, false);
   assert.deepEqual([...runGroup().querySelectorAll(".history-entry-head strong")].map(node => node.textContent).sort(), ["You are running as role pi-web/pi-web-developer for project eco", "pi-web-developer: Fix the review findings"]);
-  assert.ok(!runGroup().querySelector("[data-sync-id='mine']"), "a renamed run is the user's");
+  assert.ok(!runGroup().querySelector("[data-id='mine']"), "a renamed run is the user's");
   runGroup().open = true;
   runGroup().dispatchEvent(new dom.window.Event("toggle"));
   store.notify("state");
   assert.equal(runGroup().open, true);
+  folder.sessions.length = 1;
 
-  // The Sessions filter: above 8 sessions; every word must match a row's title, device or branch.
+  // Machines section renders connected machines (History + Spawn buttons) and Chats graduation trigger.
+  store.set({
+    projectMenu: null,
+    remoteMachines: [{
+      hostId: "m-tau",
+      device: "tau",
+      capabilities: { history: true, spawn: true, resume: true },
+      projects: [{ name: "pi-web-ecosystem", path: "/home/pi/.pi/agent/pi-projects/pi-web-ecosystem" }],
+      online: true,
+    }],
+  });
+  assert.equal(root.querySelector("pi-sidebar .devices-section").hidden, false);
+  assert.equal(root.querySelector("pi-sidebar .devices-section .sec-label").textContent, "Machines");
+  assert.ok(root.querySelector("pi-sidebar [data-act='machine-history'][data-device='tau']"));
+  assert.ok(root.querySelector("pi-sidebar [data-act='machine-spawn'][data-device='tau']"));
+  store.set({ machinePanel: { device: "tau", tab: "spawn" } });
+  assert.ok(root.querySelector("pi-machine-panel [data-spawn-form]"), "Machine spawn form renders");
+  store.set({ machinePanel: null, graduateChat: { id: "c1", title: "Brainstorm" } });
+  assert.ok(root.querySelector("pi-machine-panel [data-graduate-form]"), "Chat Continue-in-project form renders");
+  store.set({ graduateChat: null, remoteMachines: [] });
+
+  // The Sessions filter: above 8 sessions; every word must match a row's title or branch.
   const { sessionMatches } = await import("../public/js/project-menu.js");
   assert.ok(sessionMatches(["Fix the Bug", "laptop"], "bug LAP"));
   assert.ok(!sessionMatches(["Fix the bug", "laptop"], "bug desktop"));
   assert.ok(sessionMatches(["Anything"], "  "));
-  const extra = n => Array.from({ length: n }, (_, i) => ({ sessionId: `x${i}`, title: `Extra ${i}`, repo: null, device: i ? "desktop" : "phone", when: "5m" }));
+  const extra = n => Array.from({ length: n }, (_, i) => ({ id: `x${i}`, title: `Extra ${i} ${i ? "desktop" : "phone"}`, when: "5m", contextId: "folder", children: [] }));
   const filterBox = () => root.querySelector("pi-project-menu .session-filter");
   const shownTitles = () => [...root.querySelectorAll("pi-project-menu .history-entry-head strong")].map(node => node.textContent);
   const sessionCount = () => [...root.querySelectorAll("pi-project-menu .session-history-heading")].find(node => /^Sessions/.test(node.textContent)).lastElementChild.textContent;
   const typeFilter = text => { filterBox().value = text; filterBox().dispatchEvent(new dom.window.Event("input", { bubbles: true })); };
-  store.set({ projectMenu: { projectId: "group:eco", synced: extra(7) } });
+  const baseSessions = folder.sessions.slice();
+  folder.sessions = [...baseSessions, ...extra(7)];
+  store.set({ projectMenu: { projectId: "group:eco" } });
   assert.equal(filterBox(), null, "no filter with 8 sessions");
-  store.set({ projectMenu: { projectId: "group:eco", synced: extra(8) } });
+  folder.sessions = [...baseSessions, ...extra(8)];
+  store.set({ projectMenu: { projectId: "group:eco" } });
   assert.ok(filterBox(), "a filter with 9 sessions");
   assert.equal(dom.window.document.activeElement, filterBox(), "focused on open on a desktop");
   typeFilter("EXTRA 3");
-  assert.deepEqual(shownTitles(), ["Extra 3"]);
+  assert.deepEqual(shownTitles(), ["Extra 3 desktop"]);
   assert.equal(sessionCount(), "1 / 9");
   assert.equal(dom.window.document.activeElement, filterBox(), "typing keeps focus");
   typeFilter("extra desktop");
-  assert.equal(shownTitles().length, 7, "several words must all match, device included");
+  assert.equal(shownTitles().length, 7, "several words must all match");
   store.notify("state");
   assert.equal(filterBox().value, "extra desktop", "a live update keeps the filter");
   typeFilter("phone 3");
@@ -1402,10 +1357,11 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(filterBox().value, "");
   assert.equal(shownTitles().length, 9);
   typeFilter("plan");
-  store.set({ projectMenu: { projectId: "group:eco", synced: extra(8) } });
+  store.set({ projectMenu: { projectId: "group:eco" } });
   assert.equal(filterBox().value, "", "a new opening starts unfiltered");
   filterBox().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(store.state.projectMenu, null, "Esc on an empty filter closes the menu");
+  folder.sessions = baseSessions;
 
   store.set({ projectMenu: null, view: "chat", projectId: "pp-eco", sessionId: "f1", chatId: null });
   assert.equal(root.querySelector("pi-header .workspace-trigger").textContent.trim(), "eco", "a project session's header names only its project");
