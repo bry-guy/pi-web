@@ -1,10 +1,3 @@
-// Loads unified harness-agnostic agent permissions & v2 role grants from a mounted directory
-// (WORKSPACED_AGENT_GRANTS_DIR) with mtime reload, mirroring primes.js. Supports both nested folders:
-//   <dir>/grants.json, <dir>/permissions/<name>.yaml
-// and flat Kubernetes ConfigMap mounts using "__" separators:
-//   <dir>/grants.json, <dir>/permissions__<name>.yaml
-//
-// Canonicalization and SHA-256 digest pinning match infra/agents/verify.mjs and pi-projects/src/grants-v2.ts.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +9,38 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const HTTP_METHOD = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE)$/;
+
+export const DEFAULT_CLUSTER_SERVICE_URLS = {
+  "castaway-api": {
+    CASTAWAY_API_URL: "http://castaway-web.castaway.svc.cluster.local:8080",
+  },
+  "labrat-restart-qbittorrent": {
+    REDEXER_URL: "http://k8s-restart-media.lambdas.svc.cluster.local:8080",
+  },
+};
+
+export function loadClusterServiceUrls(env = process.env) {
+  const merged = {};
+  for (const [provider, vars] of Object.entries(DEFAULT_CLUSTER_SERVICE_URLS)) {
+    merged[provider] = { ...vars };
+  }
+  const rawJson = env.WORKSPACED_SERVICE_URLS;
+  if (!rawJson) return merged;
+  const parsed = JSON.parse(rawJson);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("WORKSPACED_SERVICE_URLS must be a JSON object");
+  }
+  for (const [provider, vars] of Object.entries(parsed)) {
+    if (!vars || typeof vars !== "object" || Array.isArray(vars)) continue;
+    const clean = {};
+    for (const [k, v] of Object.entries(vars)) {
+      if (typeof v === "string") clean[k] = v;
+    }
+    merged[provider] = { ...(merged[provider] ?? {}), ...clean };
+  }
+  return merged;
+}
 
 function walkStats(dir, prefix = "", out = []) {
   let entries;
@@ -53,26 +78,55 @@ function asArray(v) {
   return Array.isArray(v) ? v : [v];
 }
 
-function normalizeTargetBlock(raw, permName, { isTopLevel = false } = {}) {
-  const providers = [...asArray(raw.provider), ...asArray(raw.providers)]
-    .map((p) => String(p).trim())
-    .filter(Boolean);
+function normalizeEgressRules(rawRules, permName) {
+  return asArray(rawRules).map((r) => {
+    if (!r || typeof r !== "object") throw new Error(`Permission "${permName}": invalid egress rule entry`);
+    const method = String(r.method ?? "").trim().toUpperCase();
+    const rulePath = String(r.path ?? "").trim();
+    if (!HTTP_METHOD.test(method)) throw new Error(`Permission "${permName}": unsupported egress rule method "${r.method}"`);
+    if (!rulePath.startsWith("/")) throw new Error(`Permission "${permName}": egress rule path must start with "/"`);
+    return { method, path: rulePath };
+  });
+}
+
+export function normalizePermission(raw, fallbackName) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Permission "${fallbackName}" YAML must be a mapping`);
+  }
+  const name = String(raw.name ?? fallbackName).trim();
+  if (!PERM_NAME.test(name)) throw new Error(`Invalid permission name "${name}"`);
+  if (raw.mac != null || raw.web != null) {
+    throw new Error(`Permission "${name}": runner-specific mac/web blocks are not allowed`);
+  }
+  if (raw.mount != null || raw.mounts != null) {
+    throw new Error(`Permission "${name}": host bind mounts are not allowed`);
+  }
+
+  const providers = [...new Set([...asArray(raw.provider), ...asArray(raw.providers)].map((p) => String(p).trim()).filter(Boolean))].sort();
 
   const egress = asArray(raw.egress).map((e) => {
-    if (!e || typeof e !== "object") throw new Error(`Permission "${permName}": invalid egress entry`);
+    if (!e || typeof e !== "object") throw new Error(`Permission "${name}": invalid egress entry`);
     const host = String(e.host ?? "").trim();
     const port = Number(e.port);
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`Permission "${permName}": egress requires valid host and port`);
+      throw new Error(`Permission "${name}": egress requires valid host and port`);
     }
     const protocol = String(e.protocol ?? "rest").trim();
     if (protocol !== "rest" && protocol !== "tcp") {
-      throw new Error(`Permission "${permName}": unsupported egress protocol "${protocol}"`);
+      throw new Error(`Permission "${name}": unsupported egress protocol "${protocol}"`);
     }
-    const accessRaw = String(e.access ?? "read-only").trim();
-    const access = accessRaw === "read/write" ? "read-write" : accessRaw;
-    if (access !== "read-only" && access !== "read-write" && access !== "full") {
-      throw new Error(`Permission "${permName}": unsupported egress access "${accessRaw}"`);
+    const rules = e.rules != null ? normalizeEgressRules(e.rules, name) : [];
+    if (rules.length) {
+      if (protocol !== "rest") throw new Error(`Permission "${name}": egress rules require protocol "rest"`);
+      if (e.access != null) throw new Error(`Permission "${name}": egress cannot set both access and rules`);
+    }
+    let access;
+    if (!rules.length) {
+      const accessRaw = String(e.access ?? "read-only").trim();
+      access = accessRaw === "read/write" ? "read-write" : accessRaw;
+      if (access !== "read-only" && access !== "read-write" && access !== "full") {
+        throw new Error(`Permission "${name}": unsupported egress access "${accessRaw}"`);
+      }
     }
     const binaries = asArray(e.binaries).map((b) => String(b).trim()).filter(Boolean);
     const allowEncodedSlash = e.allowEncodedSlash === true || e.allow_encoded_slash === true;
@@ -80,38 +134,19 @@ function normalizeTargetBlock(raw, permName, { isTopLevel = false } = {}) {
       host,
       port,
       protocol,
-      access,
+      ...(rules.length ? { rules } : { access }),
       ...(binaries.length ? { binaries: [...new Set(binaries)].sort() } : {}),
       ...(allowEncodedSlash ? { allowEncodedSlash: true } : {}),
     };
   });
 
-  const mounts = [...asArray(raw.mount), ...asArray(raw.mounts)].map((m) => {
-    if (!m || typeof m !== "object") throw new Error(`Permission "${permName}": invalid mount entry`);
-    const source = String(m.source ?? m.path ?? "").trim();
-    if (!source.startsWith("/")) throw new Error(`Permission "${permName}": mount source must be an absolute path`);
-    const target = String(m.target ?? `/workspace/${path.basename(source)}`).trim();
-    if (!target.startsWith("/")) throw new Error(`Permission "${permName}": mount target must be an absolute path`);
-    const accessRaw =
-      m.readOnly === true || m.read_only === true
-        ? "read-only"
-        : m.readOnly === false || m.read_only === false
-          ? "read-write"
-          : String(m.access ?? "read-only").trim();
-    const access = accessRaw === "read/write" ? "read-write" : accessRaw;
-    if (access !== "read-only" && access !== "read-write") {
-      throw new Error(`Permission "${permName}": unsupported mount access "${accessRaw}"`);
-    }
-    return { source, target, access };
-  });
-
   let environment;
   if (raw.environment != null) {
     if (typeof raw.environment !== "object" || Array.isArray(raw.environment)) {
-      throw new Error(`Permission "${permName}": environment must be a mapping`);
+      throw new Error(`Permission "${name}": environment must be a mapping`);
     }
     const entries = Object.entries(raw.environment).map(([k, v]) => {
-      if (!ENV_KEY.test(k)) throw new Error(`Permission "${permName}": invalid env var "${k}"`);
+      if (!ENV_KEY.test(k)) throw new Error(`Permission "${name}": invalid env var "${k}"`);
       return [k, String(v)];
     });
     if (entries.length) {
@@ -124,10 +159,10 @@ function normalizeTargetBlock(raw, permName, { isTopLevel = false } = {}) {
 
   const middlewares = asArray(raw.middlewares).map((m) => {
     if (!m || typeof m !== "object" || !m.middleware) {
-      throw new Error(`Permission "${permName}": invalid middleware entry`);
+      throw new Error(`Permission "${name}": invalid middleware entry`);
     }
     const hosts = asArray(m.hosts).map((h) => String(h).trim()).filter(Boolean);
-    if (!hosts.length) throw new Error(`Permission "${permName}": middleware requires hosts`);
+    if (!hosts.length) throw new Error(`Permission "${name}": middleware requires hosts`);
     return {
       middleware: String(m.middleware).trim(),
       hosts,
@@ -135,60 +170,22 @@ function normalizeTargetBlock(raw, permName, { isTopLevel = false } = {}) {
     };
   });
 
-  const noop = raw.noop === true;
-
-  if (isTopLevel) {
-    return {
-      providers: [...new Set(providers)].sort(),
-      egress,
-      mounts,
-      ...(environment ? { environment } : {}),
-      ...(packages.length ? { packages } : {}),
-      ...(middlewares.length ? { middlewares } : {}),
-    };
-  }
-
-  const block = {};
-  if (providers.length) block.providers = [...new Set(providers)].sort();
-  if (egress.length) block.egress = egress;
-  if (mounts.length) block.mounts = mounts;
-  if (environment) block.environment = environment;
-  if (packages.length) block.packages = packages;
-  if (middlewares.length) block.middlewares = middlewares;
-  if (noop) block.noop = true;
-  if (!Object.keys(block).length) {
-    throw new Error(`Permission "${permName}": empty target block (set noop: true if intentional)`);
-  }
-  return block;
-}
-
-export function normalizePermission(raw, fallbackName) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`Permission "${fallbackName}" YAML must be a mapping`);
-  }
-  const name = String(raw.name ?? fallbackName).trim();
-  if (!PERM_NAME.test(name)) throw new Error(`Invalid permission name "${name}"`);
-  const top = normalizeTargetBlock(raw, name, { isTopLevel: true });
-  const mac = raw.mac != null ? normalizeTargetBlock(raw.mac, name) : undefined;
-  const web = raw.web != null ? normalizeTargetBlock(raw.web, name) : undefined;
-
   const hasAny =
-    top.providers.length ||
-    top.egress.length ||
-    top.mounts.length ||
-    top.environment ||
-    top.packages ||
-    top.middlewares ||
-    mac ||
-    web;
+    providers.length ||
+    egress.length ||
+    environment ||
+    packages.length ||
+    middlewares.length;
   if (!hasAny) {
-    throw new Error(`Permission "${name}" must define at least one capability or target block`);
+    throw new Error(`Permission "${name}" must define at least one capability`);
   }
   return {
     name,
-    ...top,
-    ...(mac ? { mac } : {}),
-    ...(web ? { web } : {}),
+    providers,
+    egress,
+    ...(environment ? { environment } : {}),
+    ...(packages.length ? { packages } : {}),
+    ...(middlewares.length ? { middlewares } : {}),
   };
 }
 
@@ -209,22 +206,6 @@ export function parsePin(entry) {
     throw new Error(`Invalid pinned permission "${entry}": expected <name>@<64-hex-sha256>`);
   }
   return { name, digest };
-}
-
-export function resolvePermissionForWeb(def) {
-  if (!def.web && def.mac) {
-    throw new Error(`Permission "${def.name}" is defined for "mac" only and cannot run on "web"`);
-  }
-  const block = def.web;
-  return {
-    name: def.name,
-    providers: [...new Set([...def.providers, ...(block?.providers ?? [])])].sort(),
-    egress: [...def.egress, ...(block?.egress ?? [])],
-    mounts: [...def.mounts, ...(block?.mounts ?? [])],
-    environment: { ...(def.environment ?? {}), ...(block?.environment ?? {}) },
-    packages: [...new Set([...(def.packages ?? []), ...(block?.packages ?? [])])].sort(),
-    middlewares: [...(def.middlewares ?? []), ...(block?.middlewares ?? [])],
-  };
 }
 
 function readPermissionFiles(dir) {
@@ -262,11 +243,7 @@ function safeGrantName(project, roleId, explicitName) {
   return slug.slice(0, 63).replace(/-+$/, "");
 }
 
-/**
- * Load and validate a mounted agent-grants directory into workspaced's normalized grant map.
- * Fails closed (throws) on any schema error, unknown permission, digest mismatch, or mac-only permission.
- */
-export function loadAgentGrantsDir(dir) {
+export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
   const grantsPath = path.join(dir, "grants.json");
   if (!existsSync(grantsPath)) return {};
   const raw = JSON.parse(readFileSync(grantsPath, "utf8"));
@@ -276,6 +253,7 @@ export function loadAgentGrantsDir(dir) {
   if (!raw.projects || typeof raw.projects !== "object" || Array.isArray(raw.projects)) {
     throw new Error(`agent-grants: projects must be an object in ${grantsPath}`);
   }
+  const urlMap = serviceUrls ?? loadClusterServiceUrls();
   const catalog = readPermissionFiles(dir);
   const compiledRaw = { [DEFAULT_GRANT]: { anyProject: true } };
 
@@ -301,7 +279,7 @@ export function loadAgentGrantsDir(dir) {
         if (actual !== digest) {
           throw new Error(`agent-grants: ${project}/${roleId} pin mismatch for "${name}" (pinned ${digest.slice(0, 12)}, actual ${actual.slice(0, 12)})`);
         }
-        resolvedPerms.push(resolvePermissionForWeb(def));
+        resolvedPerms.push(def);
       }
 
       const grantName = safeGrantName(project, roleId, webOpts.grantName);
@@ -309,29 +287,34 @@ export function loadAgentGrantsDir(dir) {
         throw new Error(`agent-grants: invalid grantName "${grantName}" for ${project}/${roleId}`);
       }
 
-      const providers = [...new Set(resolvedPerms.flatMap((p) => p.providers))];
+      const providers = [...new Set(resolvedPerms.flatMap((p) => p.providers))].sort();
+      const runnerServiceEnv = {};
+      for (const prov of providers) {
+        if (urlMap[prov]) Object.assign(runnerServiceEnv, urlMap[prov]);
+      }
       const egress = resolvedPerms.flatMap((p) =>
         p.egress.map((e) => ({
           host: e.host,
           port: e.port,
-          access: e.access,
+          ...(e.rules?.length ? { rules: e.rules } : { access: e.access }),
           ...(e.binaries?.length ? { binaries: e.binaries } : {}),
           ...(e.allowEncodedSlash ? { allowEncodedSlash: true } : {}),
         })),
       );
       const environment = Object.assign(
         {},
-        ...resolvedPerms.map((p) => p.environment),
+        runnerServiceEnv,
+        ...resolvedPerms.map((p) => p.environment || {}),
         webOpts.environment && typeof webOpts.environment === "object" ? webOpts.environment : {},
       );
       const packages = [
         ...new Set([
-          ...resolvedPerms.flatMap((p) => p.packages),
+          ...resolvedPerms.flatMap((p) => p.packages || []),
           ...asArray(webOpts.packages).map((p) => String(p).trim()).filter(Boolean),
         ]),
       ];
       const middlewares = [
-        ...resolvedPerms.flatMap((p) => p.middlewares),
+        ...resolvedPerms.flatMap((p) => p.middlewares || []),
         ...asArray(webOpts.middlewares),
       ];
       const repoRef = `project:${project}-${grantName}`;
@@ -372,8 +355,7 @@ export function loadAgentGrantsDir(dir) {
   return parsed;
 }
 
-/** Loads unified agent grants from `dir` with stat-based reload at most every `checkMs`. */
-export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now } = {}) {
+export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now, serviceUrls } = {}) {
   let checked = -Infinity;
   let state = { sig: null, grants: {}, error: null };
 
@@ -386,7 +368,7 @@ export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_0
       }
       const sig = walkStats(dir).join("|");
       if (sig === state.sig) return;
-      const grants = loadAgentGrantsDir(dir);
+      const grants = loadAgentGrantsDir(dir, { serviceUrls });
       if (state.error) log(`workspaced: agent-grants directory ${dir} loaded cleanly (${Object.keys(grants).length} grant(s))`);
       state = { sig, grants, error: null };
     } catch (error) {
@@ -411,12 +393,6 @@ export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_0
   };
 }
 
-/**
- * Merges unified v2 agent grants over static/prime grants.
- * Never overrides "default". When an agent grant covers a `(role, project)` pair that also appears in a
- * legacy static grant under a different grant name, strips that migrated project entry from the legacy
- * grant so role-runs never sees duplicate role grants for the same project.
- */
 export function mergeAgentGrants(baseGrants, agentGrants, { log = console.log } = {}) {
   const merged = {};
   for (const [k, v] of Object.entries(baseGrants || {})) {
@@ -440,7 +416,6 @@ export function mergeAgentGrants(baseGrants, agentGrants, { log = console.log } 
     }
     merged[name] = grant;
   }
-  // Remove superseded legacy repos on differently-named grants for the same (project, role).
   for (const [name, grant] of Object.entries(merged)) {
     if (agentGrants && Object.prototype.hasOwnProperty.call(agentGrants, name)) continue;
     if (!grant.role || !Array.isArray(grant.repos)) continue;
