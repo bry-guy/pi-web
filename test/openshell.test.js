@@ -238,7 +238,6 @@ test("openshell create makes a labelled PVC, then a sandbox with the worker's en
   const kept = fakeKube({ "GET /api/v1/namespaces/openshell/persistentvolumeclaims/ws-spike": { status: 200, body: {} } });
   await openshellProvider({ kube: kept, config: CONFIG, exec: fakeCli().exec }).create({ name: "spike", repository: "project:spike", grant: GRANTS.sandboxed });
   assert.ok(!kept.calls.some(c => c[0] === "POST"));
-  await assert.rejects(provider.create({ name: "x", repository: "o/x", grant: GRANTS.sandboxed, score: { record: "{}" } }), { code: "score_unsupported" });
 });
 
 test("openshell scale stops and starts, restart is stop + start, remove keeps the disk unless purged", async () => {
@@ -282,12 +281,12 @@ test("workspaced routes each worker to its provider, merges lists, and keeps nam
   assert.equal(provider.upstream("plain"), "http://primary/plain");
   assert.equal(provider.upstream("agent").headers.host, "default--ws-agent.openshell.localhost:8080");
 
-  // A name in one provider is taken in the other.
-  assert.equal((await app.request("/v1/workspaces", json({ project: "agent" }))).status, 409);
+  // Interactive non-OpenShell project creation is retired; OpenShell and chats still route cleanly and keep names unique.
+  assert.equal((await app.request("/v1/workspaces", json({ project: "agent" }))).status, 400);
   assert.equal((await app.request("/v1/workspaces", json({ project: "plain", grant: "sandboxed" }))).status, 409);
   assert.equal((await app.request("/v1/workspaces", json({ project: "fresh", grant: "sandboxed" }))).status, 201);
-  assert.equal((await app.request("/v1/workspaces", json({ project: "other" }))).status, 201);
-  assert.deepEqual(primary.calls.filter(c => c[0] === "create"), [["create", "other"]]);
+  assert.equal((await app.request("/v1/workspaces", json({ chats: true }))).status, 201);
+  assert.deepEqual(primary.calls.filter(c => c[0] === "create"), [["create", "chats"]]);
   assert.equal(cli.calls.filter(a => a[1] === "create").length, 1);
 
   assert.equal((await app.request("/v1/workspaces/agent", { method: "DELETE", headers: auth })).status, 200);
@@ -338,8 +337,9 @@ test("a grant asking for an unconfigured provider fails create clearly; other gr
   assert.equal(res.status, 501);
   assert.deepEqual(await res.json(), { error: "provider_unconfigured", message: "grant sandboxed needs the openshell provider, which is not configured (set OPENSHELL_GATEWAY_ENDPOINT)" });
   assert.equal((await app.request("/v1/workspaces", json({ chats: true, grant: "sandboxed" }))).status, 501);
-  assert.equal((await app.request("/v1/workspaces", json({ project: "agent" }))).status, 201);
-  assert.deepEqual(primary.calls, [["create", "agent"]]);
+  assert.equal((await app.request("/v1/workspaces", json({ project: "agent" }))).status, 400);
+  assert.equal((await app.request("/v1/workspaces", json({ chats: true }))).status, 201);
+  assert.deepEqual(primary.calls, [["create", "chats"]]);
 });
 
 test("the proxy, reload and health checks send the provider's headers (OpenShell routes by Host)", async () => {

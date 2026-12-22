@@ -454,8 +454,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       if (!w.outdated || w.state === "sleeping" || w.pinned) return;
       await recreate(w);
     },
-    async create({ name, repository, grant, score = null }) {
-      if (score) throw httpError("score.yaml resources need a Kubernetes worker, not an OpenShell one", 501, "score_unsupported");
+    async create({ name, repository, grant }) {
       const existing = (await list()).find(w => w.name === name);
       if (existing) {
         if ((existing.repository ?? null) !== (repository ?? null)) throw httpError("workspace name taken", 409, "workspace_name_taken");
@@ -664,8 +663,6 @@ export function withOpenShell(primary, openshell, { log = console.log, refreshMs
     }
     return primary.upgrade?.(name);
   };
-  // Score resources are sidecars, which only Deployment workers have.
-  if (primary.setScore) overrides.setScore = async (name, ...args) => { if (ownerOf(name) === primary) return primary.setScore(name, ...args); };
   if (primary.setGrant) {
     overrides.setGrant = async (name, grant) => {
       if (ownerOf(name) === openshell) throw grantError("an OpenShell worker keeps the grant it was created with; remove the project and add it again", 409, "grant_provider_mismatch");
