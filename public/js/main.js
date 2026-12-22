@@ -4,6 +4,7 @@ import "./dialogs.js";
 import "./prime-panel.js";
 import "./session-picker.js";
 import "./project-menu.js";
+import "./machine-panel.js";
 import { settingsRoute } from "./settings.js";
 import "./files.js";
 import "./repo-picker.js";

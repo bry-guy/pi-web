@@ -619,27 +619,15 @@ class PiSettings extends HTMLElement {
     const syncSettings = store.state.settings?.sync || {};
     const syncServerUrl = syncSettings.serverUrl?.value || "";
     const syncServerEditable = syncSettings.serverUrl?.editable !== false;
-    const syncAll = syncSettings.allConversations?.value;
-    const syncCode = syncSettings.code?.value || "";
-    const option = (value, label, current) => `<option value="${value}" ${current === value ? "selected" : ""}>${label}</option>`;
-    const syncAllEditable = syncSettings.allConversations?.editable !== false;
     const syncLabel = syncState.configured ? "Connected" : "Local only";
     return `<section class="settings-section">
         <div class="settings-card settings-card-spaced">
           ${syncServerEditable ? `<div class="settings-row settings-path-row">
-            <div class="sr-main"><div class="sr-title">Sync server</div><div class="sr-sub">Canonical enrolled conversations live in the configured pi-sync service. Leave this empty to keep local-only behavior.</div></div>
+            <div class="sr-main"><div class="sr-title">Remote relay server</div><div class="sr-sub">Connects live machine sessions and pi-sync-host daemons via pi-syncd. Leave empty to disable remote machines.</div></div>
             <input class="settings-inline-input" data-setting="syncServerUrl" value="${esc(syncServerUrl)}" placeholder="https://pi-sync.example">
           </div>` : ""}
-          <div class="settings-row settings-path-row">
-            <div class="sr-main"><div class="sr-title">Synchronize all conversations</div><div class="sr-sub">${syncAllEditable ? "Default follows <span class=\"settings-mono\">allSessions</span> in your dotfiles' <span class=\"settings-mono\">pi-sync.json</span>. Otherwise use <span class=\"settings-mono\">/sync</span> in a conversation." : "Set by the deployment. Use <span class=\"settings-mono\">/sync</span> to enroll a conversation."}</div></div>
-            <select class="settings-inline-input" data-setting="syncAllConversations" ${syncAllEditable ? "" : "disabled"}>${option("", "Follow dotfiles", syncAll === null || syncAll === undefined ? "" : null)}${option("on", "On", syncAll === true ? "on" : null)}${option("off", "Off", syncAll === false ? "off" : null)}</select>
-          </div>
-          <div class="settings-row settings-path-row">
-            <div class="sr-main"><div class="sr-title">Share uncommitted code</div><div class="sr-sub">Default follows <span class="settings-mono">code</span> in your dotfiles' <span class="settings-mono">pi-sync.json</span>.</div></div>
-            <select class="settings-inline-input" data-setting="syncCode">${option("", "Follow dotfiles", syncCode)}${option("ask", "Ask per repository", syncCode)}${option("auto", "Always", syncCode)}${option("off", "Never", syncCode)}</select>
-          </div>
-          <div class="settings-row"><div class="sr-main"><div class="sr-title">${esc(syncLabel)}</div><div class="sr-sub">${syncState.configured ? esc(syncState.serverUrl || syncServerUrl) : "No sync server configured; conversations stay on this host."}</div></div><span class="status-dot ${syncState.configured ? "" : "off"}"></span></div>
-          ${`<div class="settings-row settings-actions-row"><span></span><button class="settings-save" data-act="save-sync-settings" ${this.isBusy("save-sync-settings") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-sync-settings") ? "Saving…" : "Save"}</button></div>`}
+          <div class="settings-row"><div class="sr-main"><div class="sr-title">${esc(syncLabel)}</div><div class="sr-sub">${syncState.configured ? esc(syncState.serverUrl || syncServerUrl) : "No remote relay configured."}</div></div><span class="status-dot ${syncState.configured ? "" : "off"}"></span></div>
+          ${syncServerEditable ? `<div class="settings-row settings-actions-row"><span></span><button class="settings-save" data-act="save-sync-settings" ${this.isBusy("save-sync-settings") ? `disabled aria-busy="true"` : ""}>${this.isBusy("save-sync-settings") ? "Saving…" : "Save"}</button></div>` : ""}
         </div>
       </section>`;
   }
