@@ -79,7 +79,7 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     bindSessionToContext, bindRehomedSession, boundProject, branchContext, branchContextAsync,
     primaryBranch, ensureBranchContext, sessionBelongsToProject,
   };
-  if (remoteSessions) registerRemoteSessionRoutes(api, remoteSessions);
+  if (remoteSessions) registerRemoteSessionRoutes(api, remoteSessions, { sup, remote });
   if (remote) registerRemoteRoutes(api, remote);
   else if (process.env.PI_WEB_MODE === "mock") registerMockWorkers(api);
   registerState(api, deps);

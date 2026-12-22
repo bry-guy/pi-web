@@ -76,10 +76,19 @@ export const api = {
   primeMemory: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory`, { cache: "no-store" }).then(j),
   primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
   newProject: body => fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
-  syncedSessions: (projectId) => fetch(`/api/projects/${projectId}/synced-sessions`).then(j),
-  piProjectSynced: name => fetch(`/api/pi-projects/${encodeURIComponent(name)}/synced`).then(j),
-  piProjectSyncedPreview: syncId => fetch(`/api/pi-projects/synced/${encodeURIComponent(syncId)}`).then(j),
-  syncedPreview: (projectId, syncId) => fetch(`/api/projects/${projectId}/synced-sessions/${encodeURIComponent(syncId)}`).then(j),
+  machines: () => fetch("/api/machines", { cache: "no-store" }).then(j),
+  machineHistory: (device, { project = "", q = "", limit = 100 } = {}) => {
+    const params = new URLSearchParams();
+    if (project) params.set("project", project);
+    if (q) params.set("q", q);
+    if (limit) params.set("limit", String(limit));
+    const qs = params.toString() ? `?${params}` : "";
+    return fetch(`/api/machines/${encodeURIComponent(device)}/history${qs}`, { cache: "no-store" }).then(j);
+  },
+  machineHistoryTranscript: (device, sessionId) => fetch(`/api/machines/${encodeURIComponent(device)}/history/${encodeURIComponent(sessionId)}/transcript`, { cache: "no-store" }).then(j),
+  spawnOnMachine: (device, body = {}) => fetch(`/api/machines/${encodeURIComponent(device)}/spawn`, { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j),
+  resumeOnMachine: (device, sessionId) => fetch(`/api/machines/${encodeURIComponent(device)}/resume`, { method: "POST", headers: JH, body: JSON.stringify({ sessionId }) }).then(j),
+  continueChatInProject: (chatId, body) => fetch(`/api/chats/${encodeURIComponent(chatId)}/continue-in-project`, { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
   newProjectSession: (projectId, options = {}) => fetch(`/api/projects/${projectId}/sessions`, { method: "POST", headers: { ...JH, ...(options?.operationId ? { "x-pi-operation-id": options.operationId } : {}) }, body: JSON.stringify(options || {}) }).then(j),
   forkSession: (id, name = null) => fetch(`/api/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", headers: JH, body: JSON.stringify({ name }) }).then(j),
   branchSession: (id, options = {}) => fetch(`/api/sessions/${encodeURIComponent(id)}/branch-context`, { method: "POST", headers: { ...JH, ...(options?.operationId ? { "x-pi-operation-id": options.operationId } : {}) }, body: JSON.stringify(options || {}) }).then(j),
@@ -191,10 +200,10 @@ function applyState(s) {
     projects: s.projects,
     piProjects: s.piProjects || [],
     piProjectsEnabled: !!s.piProjectsEnabled,
-    piProjectsSyncedRoute: !!s.piProjectsSyncedRoute,
     chats: s.chats,
     endedChats: s.endedChats || [],
     remoteSessions: s.remoteSessions || [],
+    remoteMachines: s.remoteMachines || [],
     primes: s.primes || [],
     buildId: s.buildId || null,
     startedAt: s.startedAt || null,
@@ -559,6 +568,10 @@ function applyUiEvent(evt) {
     completeOperationSnapshot(evt.operation);
     return true;
   }
+  if (evt.type === "remote_machines") {
+    store.set({ remoteMachines: Array.isArray(evt.machines) ? evt.machines : [] });
+    return true;
+  }
   if (evt.type === "remote_sessions") {
     const prevOnline = !!store.remoteSession();
     const next = Array.isArray(evt.sessions) ? evt.sessions : [];
@@ -569,16 +582,21 @@ function applyUiEvent(evt) {
       if (t && !nextIds.has(prev.id)) t.streaming = false;
     }
     const activeRemoteId = store.state.remoteSessionId;
+    const archived = store.state.archivedSession;
+    const promoted = archived && next.find(item => item.id === archived.sessionId);
     const activeNext = activeRemoteId ? next.find(item => item.id === activeRemoteId) : null;
     store.set({
       remoteSessions: next,
+      ...(promoted ? { archivedSession: null, remoteSessionId: promoted.id, remoteSessionMeta: promoted, ...(promoted.model ? { model: promoted.model } : {}) } : {}),
       ...(activeNext ? { remoteSessionMeta: activeNext, ...(activeNext.model ? { model: activeNext.model } : {}) } : {}),
     });
     for (const r of next) {
       const t = store.state.transcripts[r.id] ||= { records: [], streaming: false, seq: -1 };
       t.streaming = !!r.streaming;
     }
-    if (activeRemoteId && !prevOnline && activeNext) {
+    if (promoted) {
+      void openTranscript(promoted.id, { scrollToLatest: false });
+    } else if (activeRemoteId && !prevOnline && activeNext) {
       void openTranscript(activeRemoteId, { scrollToLatest: false });
     }
     return true;

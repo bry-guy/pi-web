@@ -1,6 +1,5 @@
-import { loadClosed, syncConfig } from "../config.js";
+import { loadClosed } from "../config.js";
 import { restoreSession } from "../lifecycle.js";
-import { remoteConversationPreview, remoteConversationsForProject, remoteConversationsForRepository } from "../pi-sync.js";
 import { withRepositoryAdmission as runRepositoryAdmission } from "../repository-admission.js";
 import { createPiProject, ensurePrimeAgentsFile, importPrimeNotes, forgetRepo, listPiProjects, piProject, pushState, recordRepo, repoEntry } from "../pi-projects.js";
 import { folderId } from "../domain.js";
@@ -173,54 +172,6 @@ export function register(api, deps) {
     return c.json({ ok: true, ended: closed });
   });
 
-  api.get("/projects/:id/synced-sessions", async c => {
-    const project = loadConfig().projects.find(p => p.id === c.req.param("id"));
-    const folder = project ? null : folderOf(c.req.param("id"));
-    if (!project && !folder) return err(c, 404, "no_such_project");
-    if (!syncConfig(loadConfig()).serverUrl) return c.json({ sessions: [] });
-    try {
-      // A closed conversation the sync server has is listed too, so one past the closed list's cut-off stays
-      // reachable; the menu drops those its closed list already shows. Closed forks follow their root.
-      const closed = loadClosed();
-      const localIds = new Set((await sup.allSessions()).filter(session => !closed.has(session.id) || closed.has(session.parentSessionId)).map(session => session.id));
-      if (folder) return c.json({ sessions: await remoteConversationsForProject(folder.name, id => localIds.has(id)) });
-      return c.json({ sessions: await remoteConversationsForRepository(project.repoPath, localIds, { project: project.group || null }) });
-    } catch { return c.json({ sessions: [], unavailable: true }); }
-  });
-
-  api.get("/projects/:id/synced-sessions/:syncId", async c => {
-    if (!loadConfig().projects.some(p => p.id === c.req.param("id")) && !folderOf(c.req.param("id"))) return err(c, 404, "no_such_project");
-    if (!syncConfig(loadConfig()).serverUrl) return err(c, 409, "sync_not_configured");
-    try { return c.json({ records: await remoteConversationPreview(c.req.param("syncId")) }); }
-    catch (error) { return err(c, 502, "sync_preview_failed", { message: error.message }); }
-  });
-
-  // Open another device's conversation by replacing a fresh session at `cwd` in place (pi-sync's /sync open).
-  async function openSynced(c, syncSessionId, cwd, reporter) {
-    if (!syncConfig(loadConfig()).serverUrl) return { error: err(c, 409, "sync_not_configured") };
-    if (typeof syncSessionId !== "string" || !syncSessionId) return { error: err(c, 400, "bad_sync_session") };
-    reporter.log({ type: "phase", phase: "open-synced", message: `Opening synchronized conversation ${syncSessionId}.` });
-    // A copy already here (a closed conversation) opens in its own file, like any closed one; /sync open would
-    // write a second file for the same id and leave it closed.
-    if ((await sup.allSessions()).some(session => session.id === syncSessionId)) {
-      const { syncError } = await restoreSession(sup, hub, syncSessionId);
-      if (!syncError) return { sessionId: syncSessionId };
-      const operation = reporter.finish({ status: "error", httpStatus: 409, message: syncError });
-      return { error: err(c, 409, "sync_open_failed", { message: syncError, operation }) };
-    }
-    const { id: createdId } = await sup.createSession({ cwd });
-    try { await sup.command(createdId, `/sync open ${syncSessionId}`, "prompt"); }
-    catch (error) {
-      const operation = reporter.finish({ status: "error", httpStatus: 409, message: error.message || "The conversation could not be opened." });
-      return { error: err(c, 409, "sync_open_failed", { message: error.message, operation }) };
-    }
-    if (!sup.isLive(syncSessionId)) {
-      const operation = reporter.finish({ status: "error", httpStatus: 409, message: "The conversation could not be opened." });
-      return { error: err(c, 409, "sync_open_failed", { operation }) };
-    }
-    return { sessionId: syncSessionId };
-  }
-
   api.post("/projects/:id/sessions", async c => {
     const folder = folderOf(c.req.param("id"));
     if (folder && !loadConfig().projects.some(p => p.id === c.req.param("id"))) {
@@ -236,12 +187,6 @@ export function register(api, deps) {
         await importPrimeNotes(folder.path).catch(e => console.warn(`pi-web: could not import ${folder.name}/notes.md into memory: ${e.message}`));
       }
       const base = { projectId: folderId(folder.name), contextId: "folder", branch: null, workspacePath: folder.path, setup: null, setupNeeded: false };
-      if (body.mode === "synced") {
-        const opened = await openSynced(c, body.syncSessionId, folder.path, reporter);
-        if (opened.error) return opened.error;
-        hub.emit(opened.sessionId, "session_created", { session: { id: opened.sessionId, projectId: base.projectId, contextId: "folder", branch: null } });
-        return c.json({ id: opened.sessionId, ...base, operation: reporter.finish({ httpStatus: 200, message: "Opened synchronized conversation in the project folder." }) });
-      }
       // The follow-up tools only when web says it will collect their requests (run-door.js); a role run's web does not.
       const followUpDepth = prime && Number.isInteger(body.followUpDepth) && body.followUpDepth >= 0 ? body.followUpDepth : null;
       const { id: sessionId } = await sup.createSession({ cwd: folder.path, name, followUpDepth });
@@ -252,7 +197,7 @@ export function register(api, deps) {
     if (!initialProject) return err(c, 404, "no_such_project");
     const body = (await c.req.json().catch(() => ({}))) || {};
     const name = typeof body.name === "string" ? body.name.trim() || null : null;
-    const mode = body.mode === "fork" ? "fork" : body.mode === "synced" ? "synced" : "new";
+    const mode = body.mode === "fork" ? "fork" : "new";
     const reporter = createOperationReporter({ id: operationRequestId(c, body), sessionId: body.sourceSessionId || null, kind: mode === "fork" ? "fork" : "create-session", title: mode === "fork" ? "Fork session" : "Create session" });
     reporter.log({ type: "request", phase: "request", message: `POST /api/projects/${c.req.param("id")}/sessions` });
     return withRepositoryAdmission(c, initialProject.repoPath, async identity => {
@@ -299,15 +244,6 @@ export function register(api, deps) {
         hub.emit(sessionId, "session_forked", { session: { id: sessionId, contextId: context.id, branch: context.branch }, parentSessionId: sourceSessionId });
         const operation = reporter.finish({ httpStatus: 200, message: `Forked session ${sessionId} on ${context.branch}.` });
         return c.json({ id: sessionId, projectId: project.id, contextId: context.id, branch: context.branch, workspacePath: context.path, forkedFrom: sourceSessionId, setup: null, setupNeeded, operation });
-      }
-      if (mode === "synced") {
-        const opened = await openSynced(c, body.syncSessionId, context.path, reporter);
-        if (opened.error) return opened.error;
-        const sessionId = opened.sessionId;
-        // No binding write: without a binding the session's workspace is its cwd (server/domain.js).
-        hub.emit(sessionId, "session_created", { session: { id: sessionId, projectId: project.id, contextId: context.id, branch: context.branch } });
-        const operation = reporter.finish({ httpStatus: 200, message: `Opened synchronized conversation on ${context.branch}.` });
-        return c.json({ id: sessionId, projectId: project.id, contextId: context.id, branch: context.branch, workspacePath: context.path, setup: null, setupNeeded, operation });
       }
       reporter.log({ type: "phase", phase: "create-session", message: `Creating the Pi session in ${context.path}.` });
       const { id: sessionId } = await sup.createSession({ cwd: context.path, name });

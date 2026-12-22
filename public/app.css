@@ -1825,3 +1825,35 @@ pi-prime-panel { display: contents; }
 .btn, .primary-btn, .settings-action, .settings-save { border-radius: var(--radius-md); }
 .btn-caution { border-color: var(--hairline); color: var(--red); background: transparent; }
 .btn-caution:hover:not(:disabled) { border-color: color-mix(in oklch, var(--red) 45%, transparent); background: color-mix(in oklch, var(--red) 8%, transparent); }
+
+/* Machines / History / Spawn / Chat graduation */
+.archived-badge {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: var(--radius-pill);
+  font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2);
+  border: 1px solid var(--hairline);
+}
+.header-action-btn { margin-right: 6px; white-space: nowrap; }
+.machine-modal .sheet-body { display: flex; flex-direction: column; gap: 14px; }
+.panel-tabs { display: flex; gap: 8px; }
+.panel-section { display: flex; flex-direction: column; gap: 8px; }
+.panel-section-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.machine-history-filters { display: flex; gap: 8px; align-items: center; }
+.machine-history-filters input { flex: 1; }
+.archived-entry {
+  display: flex; align-items: center; gap: 8px; padding-right: 8px;
+  opacity: 0.88; background: color-mix(in oklch, var(--surface-2) 55%, transparent);
+  border-radius: var(--radius-md);
+}
+.archived-entry .history-entry-head { flex: 1; min-width: 0; }
+.panel-form { display: flex; flex-direction: column; gap: 12px; }
+.panel-form .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.panel-form .field span { color: var(--muted); font-size: 12px; }
+.panel-form .field input, .panel-form .field select {
+  padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--hairline);
+  background: var(--surface-2); color: var(--text); font-size: 13px;
+}
+.panel-hint { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+.panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.panel-error { padding: 8px 10px; border-radius: var(--radius-md); color: var(--red); background: color-mix(in oklch, var(--red) 10%, transparent); font-size: 13px; }
+.panel-empty { padding: 14px 4px; color: var(--muted); font-size: 13px; }
+.btn-sm { padding: 5px 10px; font-size: 12px; }

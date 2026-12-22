@@ -1,11 +1,7 @@
 // Controller adapter for pi-syncd's stateless remote-control relay (/v1/remote/*).
 // Active only when PI_SYNC_SERVER_URL (or config sync.serverUrl) and PI_SYNC_REMOTE_TOKEN are set.
-// Never runs on workers; exposes live laptop sessions alongside projects and chats on the same SSE hub.
-// A synced conversation's turn running on another device arrives here too, marked watch-only: its events go to the
-// hub under the conversation's id (so its open transcript shows the text), and it is never listed or controllable.
-// A host numbers its events (epoch + seq) and a transcript names the last one it holds: web maps that number to its
-// hub seq, so the browser's snapshot barrier drops exactly the events the transcript already has. A lost event (a
-// missing number, a new epoch, or `resync` from the relay) reloads the open transcript instead.
+// Never runs on workers; exposes live machine sessions and connected pi-sync-host machine daemons
+// (History / Transcript / Spawn / Resume) on the same SSE hub as projects, chats, and primes.
 
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
@@ -30,11 +26,11 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   const root = String(baseUrl || "").replace(/\/+$/, "");
   const live = new Map(); // sessionId -> normalized SessionMeta
   const known = new Map(); // sessionId -> last-seen SessionMeta (for offline banners)
+  const machines = new Map(); // device -> normalized MachineMeta
   const runtime = new Map(); // sessionId -> { msgId, toolStarts: Map, turnId }
   const steppers = new Map(); // sessionId -> { toolCallId, questions, index, answers, awaitingCustom, requestId, currentEvent }
-  const watched = new Map(); // sessionId -> { device, own, streaming, msgId }: watch-only streams, never in `live` or `known`
-  const numbered = new Map(); // sessionId -> { epoch, seq, pairs: [[seq, hubSeqBefore, hubSeqAfter]] }: the host's numbering
-  let lastEventId = ""; // the relay stream position to resume from
+  const numbered = new Map(); // sessionId -> { epoch, seq, pairs: [[seq, hubSeqBefore, hubSeqAfter]] }
+  let lastEventId = ""; // relay stream position to resume from
   let stopped = false;
   let sseAbort = null;
   let loopPromise = null;
@@ -51,6 +47,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       device: raw.device || "device",
       cwd: raw.cwd || "",
       cwdShort: compactCwd(raw.cwd),
+      project: typeof raw.project === "string" && raw.project.trim() ? raw.project.trim() : null,
       title: sessionDisplayTitle(raw),
       model: raw.model || null,
       thinkingLevel: raw.thinkingLevel || null,
@@ -64,12 +61,39 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     };
   }
 
+  function normalizeMachine(raw) {
+    return {
+      hostId: raw.hostId || "",
+      device: raw.device || "machine",
+      capabilities: {
+        history: !!raw.capabilities?.history,
+        spawn: !!raw.capabilities?.spawn,
+        resume: !!raw.capabilities?.resume,
+      },
+      projects: Array.isArray(raw.projects)
+        ? raw.projects
+          .filter(p => typeof p?.name === "string" && p.name.trim())
+          .map(p => ({ name: p.name.trim(), path: typeof p.path === "string" ? p.path : "" }))
+        : [],
+      updatedAt: raw.updatedAt || new Date().toISOString(),
+      online: true,
+    };
+  }
+
   function list() {
     return [...live.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   }
 
+  function listMachines() {
+    return [...machines.values()].sort((a, b) => String(a.device).localeCompare(String(b.device)));
+  }
+
   function emitSessions() {
     hub?.emit(null, "remote_sessions", { sessions: list() });
+  }
+
+  function emitMachines() {
+    hub?.emit(null, "remote_machines", { machines: listMachines() });
   }
 
   function emitEvent(sessionId, type, data = {}) {
@@ -187,11 +211,23 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     return respondQuestion(sessionId, requestId, { cancelled: true });
   }
 
+  function handleMachinesSnapshot(rawMachines) {
+    const nextDevices = new Set();
+    for (const raw of rawMachines || []) {
+      if (!raw?.device) continue;
+      const m = normalizeMachine(raw);
+      nextDevices.add(m.device);
+      machines.set(m.device, m);
+    }
+    for (const dev of [...machines.keys()]) {
+      if (!nextDevices.has(dev)) machines.delete(dev);
+    }
+    emitMachines();
+  }
+
   /** `ordered`: the list came on the event stream, so its event numbers line up with the events before it. */
   function handleSessionsSnapshot(rawSessions, ordered = false) {
     const nextIds = new Set();
-    const watching = new Set((rawSessions || []).filter(raw => raw?.watchOnly).map(raw => raw.sessionId));
-    for (const id of [...watched.keys()]) if (!watching.has(id)) endWatch(id);
     for (const raw of rawSessions || []) {
       if (!raw?.sessionId || raw.watchOnly) continue;
       if (ordered) noteRelayed(raw.sessionId, raw.epoch, raw.seq);
@@ -213,10 +249,6 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     emitSessions();
   }
 
-  /**
-   * The relay's session list names the last event it relayed for each session. It never runs ahead of the events
-   * before it on the stream, so a number past what was applied here (or another epoch) means events were lost.
-   */
   function noteRelayed(sessionId, epoch, seq) {
     if (typeof epoch !== "string" || !epoch || !Number.isSafeInteger(seq)) return;
     const cur = numbered.get(sessionId);
@@ -225,7 +257,6 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     numbered.set(sessionId, { epoch, seq, pairs: [] });
   }
 
-  /** Applies a numbered event once and in order; a gap asks the browser to reload the transcript. */
   function handleNumberedEvent(sessionId, evt, epoch, seq) {
     if (typeof epoch !== "string" || !epoch || !Number.isSafeInteger(seq) || seq <= 0) return handleSessionEvent(sessionId, evt);
     let cur = numbered.get(sessionId);
@@ -239,20 +270,14 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     if (cur.pairs.length > 2000) cur.pairs.splice(0, 500);
   }
 
-  /**
-   * The hub seq that matches a transcript holding the host's events up to `seq`: hub events after it are exactly the
-   * ones the transcript lacks. The host sends those events before its reply, so waiting for them is brief.
-   */
   async function snapshotSeq(sessionId, epoch, seq) {
     const caughtUp = () => {
       const cur = numbered.get(sessionId);
-      // No number seen for it at all: a relay that passes none, or nothing relayed yet; nothing to wait for.
       return !seq || !cur || (cur.epoch === epoch && cur.seq >= seq);
     };
     for (let waited = 0; !caughtUp() && waited < 2_000 && !stopped; waited += 20) await sleep(20);
     if (!hub) return 0;
     const cur = numbered.get(sessionId);
-    // Not caught up: the events it holds were lost on the way here; the gap reloads the transcript when it shows.
     if (cur?.epoch !== epoch) return hub.currentSeq();
     let out = hub.currentSeq();
     for (const [n, before, after] of cur.pairs) {
@@ -269,48 +294,6 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       runtime.set(sessionId, st);
     }
     return st;
-  }
-
-  /** Ends a watched turn on the hub: its device said so, stopped publishing, or the relay went away. */
-  function endWatch(sessionId) {
-    const w = watched.get(sessionId);
-    watched.delete(sessionId);
-    if (w?.streaming) hub?.emit(sessionId, "turn_end", { ok: true, watch: w.device });
-  }
-
-  /** Passes a watch-only stream's events to the hub, each marked `watch: <device>`. Nothing here reaches the device. */
-  function handleWatchEvent(sessionId, device, evt) {
-    if (!sessionId || !evt || typeof evt !== "object") return;
-    let w = watched.get(sessionId);
-    // A turn of one of this pi-web's own workers already reaches the hub from the worker; passing it twice would double the text.
-    if (!w) watched.set(sessionId, w = { device: device || "another device", own: !!hub?.localTurns?.has(sessionId), streaming: false, msgId: null });
-    if (evt.type === "turn_end") return endWatch(sessionId);
-    if (w.own) return;
-    const emit = (type, data = {}) => hub?.emit(sessionId, type, { ...data, watch: w.device });
-    // A watcher that joins mid-turn never saw turn_start.
-    if (!w.streaming) {
-      w.streaming = true;
-      emit("turn_start", { turnId: `watch:${sessionId}:${Date.now().toString(36)}` });
-    }
-    if (evt.type === "message_start" && evt.role === "assistant") {
-      // The id the saved message gets in a transcript, so the synced copy replaces the streamed text.
-      w.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${randomUUID().slice(0, 12)}`;
-      emit("message_start", { messageId: w.msgId, role: "assistant" });
-    } else if ((evt.type === "text_delta" || evt.type === "thinking_delta") && evt.delta) {
-      // A watcher connecting mid-message never saw message_start: open the message using its parentId when present.
-      if (!w.msgId) {
-        w.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${randomUUID().slice(0, 12)}`;
-        emit("message_start", { messageId: w.msgId, role: "assistant" });
-      }
-      emit(evt.type, { messageId: w.msgId, delta: evt.delta });
-    } else if (evt.type === "message_end" && w.msgId) {
-      emit("message_end", { messageId: w.msgId });
-      w.msgId = null;
-    } else if (evt.type === "tool_start" && evt.toolId) {
-      emit("tool_start", { toolId: evt.toolId, name: evt.name || "tool", argsSummary: summarizeArgs(evt.name || "tool", evt.args) });
-    } else if (evt.type === "tool_end" && evt.toolId) {
-      emit("tool_end", { toolId: evt.toolId, ok: evt.ok !== false, output: renderToolResult(evt.result), meta: "" });
-    }
   }
 
   function handleSessionEvent(sessionId, evt) {
@@ -336,14 +319,12 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         break;
       case "message_start":
         if (evt.role === "assistant") {
-          // The id the saved message gets in a transcript, so a transcript's unsaved text and these deltas meet.
           st.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
           emitEvent(sessionId, "message_start", { messageId: st.msgId, role: "assistant" });
         }
         break;
       case "text_delta":
       case "thinking_delta":
-        // A reader that joined mid-message never saw message_start.
         if (evt.delta && !st.msgId && evt.parentId) {
           st.msgId = assistantRecordId(evt.parentId);
           emitEvent(sessionId, "message_start", { messageId: st.msgId, role: "assistant" });
@@ -408,6 +389,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       case "session_meta":
         if (meta) {
           if (typeof evt.title === "string" && evt.title.trim()) meta.title = evt.title.trim();
+          if (typeof evt.project === "string") meta.project = evt.project.trim() || null;
           if (evt.model !== undefined) meta.model = evt.model;
           if (typeof evt.thinkingLevel === "string" && evt.thinkingLevel) meta.thinkingLevel = evt.thinkingLevel;
           if (Array.isArray(evt.thinkingLevels) && evt.thinkingLevels.length) meta.thinkingLevels = evt.thinkingLevels;
@@ -443,8 +425,8 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       let parsed;
       try { parsed = JSON.parse(raw); } catch { return; }
       if (name === "sessions") handleSessionsSnapshot(parsed.sessions, true);
-      else if (name === "session_event" && parsed.watchOnly) handleWatchEvent(parsed.sessionId, parsed.device, parsed.event);
-      else if (name === "session_event") handleNumberedEvent(parsed.sessionId, parsed.event, parsed.epoch, parsed.seq);
+      else if (name === "machines") handleMachinesSnapshot(parsed.machines);
+      else if (name === "session_event" && !parsed.watchOnly) handleNumberedEvent(parsed.sessionId, parsed.event, parsed.epoch, parsed.seq);
       else if (name === "resync") {
         void refresh().catch(() => {});
         hub?.emit(null, "events_resync", {});
@@ -476,7 +458,6 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     while (!stopped) {
       sseAbort = new AbortController();
       try {
-        // The relay replays what it still holds after this position, or says `resync`.
         const res = await fetchImpl(`${root}/v1/remote/events`, {
           method: "GET",
           headers: { ...headers(), ...(lastEventId ? { "last-event-id": lastEventId } : {}) },
@@ -484,7 +465,6 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         });
         if (!res.ok || !res.body) {
           if (res.status === 404) {
-            // Remote control not enabled on pi-syncd yet; back off quietly.
             backoffMs = Math.min(15_000, backoffMs * 2);
           }
           await sleep(backoffMs, sseAbort.signal);
@@ -496,10 +476,13 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       } catch {
         if (stopped) return;
       }
-      for (const id of [...watched.keys()]) endWatch(id);
       if (live.size > 0) {
         live.clear();
         emitSessions();
+      }
+      if (machines.size > 0) {
+        machines.clear();
+        emitMachines();
       }
       await sleep(backoffMs, sseAbort?.signal);
       backoffMs = Math.min(10_000, backoffMs * 2);
@@ -507,14 +490,18 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   }
 
   async function refresh() {
-    const res = await fetchImpl(`${root}/v1/remote/sessions`, {
-      method: "GET",
-      headers: headers(),
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (!res.ok) return list();
-    const body = await res.json().catch(() => ({}));
-    if (Array.isArray(body.sessions)) handleSessionsSnapshot(body.sessions);
+    const [sessRes, machRes] = await Promise.all([
+      fetchImpl(`${root}/v1/remote/sessions`, { method: "GET", headers: headers(), signal: AbortSignal.timeout(4_000) }).catch(() => null),
+      fetchImpl(`${root}/v1/remote/machines`, { method: "GET", headers: headers(), signal: AbortSignal.timeout(4_000) }).catch(() => null),
+    ]);
+    if (sessRes?.ok) {
+      const body = await sessRes.json().catch(() => ({}));
+      if (Array.isArray(body.sessions)) handleSessionsSnapshot(body.sessions);
+    }
+    if (machRes?.ok) {
+      const body = await machRes.json().catch(() => ({}));
+      if (Array.isArray(body.machines)) handleMachinesSnapshot(body.machines);
+    }
     return list();
   }
 
@@ -527,10 +514,8 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { status: res.status, body };
-    // A host that numbers its events says which one the transcript holds; an older one leaves the seq from before.
     if (typeof body.epoch === "string" && Number.isSafeInteger(body.seq)) seq = await snapshotSeq(sessionId, body.epoch, body.seq);
     const records = entriesToRecords(Array.isArray(body.entries) ? body.entries : []);
-    // The text of the message being written, which the events up to the transcript's number carried.
     const unsaved = body.streamingMessage;
     if (unsaved?.parentId && !records.some(record => record.id === assistantRecordId(unsaved.parentId))) {
       records.push({
@@ -549,6 +534,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     const meta = live.get(sessionId);
     if (meta) {
       if (body.model !== undefined) meta.model = body.model;
+      if (typeof body.project === "string") meta.project = body.project.trim() || null;
       if (typeof body.thinkingLevel === "string" && body.thinkingLevel) meta.thinkingLevel = body.thinkingLevel;
       if (Array.isArray(body.thinkingLevels) && body.thinkingLevels.length) meta.thinkingLevels = body.thinkingLevels;
       if (body.context && typeof body.context === "object") meta.context = body.context;
@@ -566,11 +552,87 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
           device: body.device || meta?.device || "device",
           cwd: body.cwd || meta?.cwd || "",
           cwdShort: compactCwd(body.cwd || meta?.cwd || ""),
+          project: body.project || meta?.project || null,
           online: true,
           waitingDialog: body.waitingDialog || meta?.waitingDialog || null,
         },
       },
     };
+  }
+
+  async function machineHistory(device, { project = "", q = "", limit = 100 } = {}) {
+    const qs = new URLSearchParams();
+    if (project) qs.set("project", project);
+    if (q) qs.set("q", q);
+    if (limit) qs.set("limit", String(limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetchImpl(`${root}/v1/remote/machines/${encodeURIComponent(device)}/history${suffix}`, {
+      method: "GET",
+      headers: headers(),
+      signal: AbortSignal.timeout(16_000),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { status: res.status, body };
+    const sessions = (Array.isArray(body.sessions) ? body.sessions : []).map(item => ({
+      ...item,
+      cwdShort: compactCwd(item.cwd),
+      live: live.has(item.sessionId),
+    }));
+    return { status: 200, body: { device, sessions } };
+  }
+
+  async function machineTranscript(device, sessionId) {
+    const res = await fetchImpl(
+      `${root}/v1/remote/machines/${encodeURIComponent(device)}/history/${encodeURIComponent(sessionId)}/transcript`,
+      { method: "GET", headers: headers(), signal: AbortSignal.timeout(16_000) },
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { status: res.status, body };
+    const records = entriesToRecords(Array.isArray(body.entries) ? body.entries : []);
+    return {
+      status: 200,
+      body: {
+        sessionId: body.sessionId || sessionId,
+        seq: hub ? hub.currentSeq() : 0,
+        streaming: false,
+        archived: true,
+        compacting: false,
+        queue: { steering: [], followUp: [] },
+        records,
+        remote: {
+          device: body.device || device,
+          cwd: body.cwd || "",
+          cwdShort: compactCwd(body.cwd || ""),
+          project: body.project || null,
+          title: body.title || null,
+          model: body.model || null,
+          archived: true,
+          online: machines.has(device),
+        },
+      },
+    };
+  }
+
+  async function machineSpawn(device, payload = {}) {
+    const res = await fetchImpl(`${root}/v1/remote/machines/${encodeURIComponent(device)}/spawn`, {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(16_000),
+    });
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, body };
+  }
+
+  async function machineResume(device, payload = {}) {
+    const res = await fetchImpl(`${root}/v1/remote/machines/${encodeURIComponent(device)}/resume`, {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(16_000),
+    });
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, body };
   }
 
   async function proxyPost(sessionId, subpath, body) {
@@ -604,10 +666,15 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     stop,
     refresh,
     list,
+    listMachines,
     owns: id => live.has(id),
     wasKnown: id => known.has(id),
     get: id => live.get(id) || known.get(id) || null,
     transcript,
+    machineHistory,
+    machineTranscript,
+    machineSpawn,
+    machineResume,
     context: id => {
       const m = live.get(id) || known.get(id);
       if (m?.context) return m.context;
@@ -665,7 +732,76 @@ export function remoteSessionsFromEnv(env = process.env, deps = {}) {
   return client;
 }
 
-export function registerRemoteSessionRoutes(api, remoteSessions) {
+export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, remote = null } = {}) {
+  // ---------- machine host daemon routes ----------
+  api.get("/machines", c => c.json({ machines: remoteSessions.listMachines() }));
+
+  api.get("/machines/:device/history", async c => {
+    const device = c.req.param("device");
+    const { status, body } = await remoteSessions.machineHistory(device, {
+      project: c.req.query("project") || "",
+      q: c.req.query("q") || "",
+      limit: Number(c.req.query("limit")) || 100,
+    });
+    return c.json(body, status);
+  });
+
+  api.get("/machines/:device/history/:sessionId/transcript", async c => {
+    const { status, body } = await remoteSessions.machineTranscript(c.req.param("device"), c.req.param("sessionId"));
+    return c.json(body, status);
+  });
+
+  api.post("/machines/:device/spawn", async c => {
+    const body = await c.req.json().catch(() => ({}));
+    const { status, body: out } = await remoteSessions.machineSpawn(c.req.param("device"), body);
+    return c.json(out, status);
+  });
+
+  api.post("/machines/:device/resume", async c => {
+    const body = await c.req.json().catch(() => ({}));
+    const { status, body: out } = await remoteSessions.machineResume(c.req.param("device"), body);
+    return c.json(out, status);
+  });
+
+  // One-way graduation: copy a codeless chat's JSONL transcript into a project on a target machine (e.g. tau).
+  api.post("/chats/:id/continue-in-project", async c => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    const device = typeof body?.device === "string" ? body.device.trim() : "";
+    const project = typeof body?.project === "string" ? body.project.trim() : "";
+    const cwd = typeof body?.cwd === "string" ? body.cwd.trim() : "";
+    const label = typeof body?.label === "string" ? body.label.trim() : "";
+    if (!device) return c.json({ error: "invalid_request", message: "Target machine device is required." }, 400);
+    if (!project && !cwd) return c.json({ error: "invalid_request", message: "Target project or cwd is required." }, 400);
+
+    let jsonl = "";
+    try {
+      if (remote?.sessionExportJsonl) {
+        const exp = await remote.sessionExportJsonl(id);
+        if (!exp.ok) return c.json(exp.body || { error: "export_failed" }, exp.status || 404);
+        jsonl = exp.jsonl;
+      } else if (sup?.exportSession) {
+        const exp = await sup.exportSession(id, "jsonl");
+        jsonl = typeof exp?.body === "string" ? exp.body : String(exp?.body || "");
+      } else {
+        return c.json({ error: "export_unavailable", message: "Chat export is unavailable." }, 503);
+      }
+    } catch (e) {
+      if (String(e?.message || "").startsWith("unknown session")) return c.json({ error: "no_such_session" }, 404);
+      return c.json({ error: "export_failed", message: e.message || String(e) }, 502);
+    }
+    if (!jsonl.trim()) return c.json({ error: "empty_chat", message: "Chat transcript is empty." }, 400);
+
+    const { status, body: out } = await remoteSessions.machineSpawn(device, {
+      ...(project ? { project } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(label ? { label } : {}),
+      jsonl,
+    });
+    return c.json(out, status);
+  });
+
+  // ---------- live session routes ----------
   api.get("/sessions/:id/transcript", async (c, next) => {
     const id = c.req.param("id");
     if (!remoteSessions.owns(id)) {
@@ -686,6 +822,7 @@ export function registerRemoteSessionRoutes(api, remoteSessions) {
     return c.json({
       id,
       cwd: m?.cwd || "",
+      project: m?.project || null,
       name: m?.title || null,
       model: m?.model || null,
       remote: true,
