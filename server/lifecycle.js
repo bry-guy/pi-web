@@ -102,22 +102,10 @@ export async function cleanupCandidate(sup, workspacePath) {
   return { projectId: found.project.id, branch: context.branch, primaryBranch };
 }
 
-// Opens a closed conversation: it and its forks go back on the sidebar, and pi-sync catches them up when they
-// load, as it does any conversation. A detached copy is loaded first, which attaches it when the sync server lists
-// the conversation (the supervisor does that for every load); when that fails nothing opens, since typing into the
-// stale copy would fork the conversation. Returns { restored, syncError? }.
+// Opens a closed conversation: it and its forks go back on the sidebar.
 export async function restoreSession(sup, hub, sessionId) {
   if (!loadClosed().has(sessionId)) return { restored: false };
   const ids = [sessionId, ...(await descendantsOf(sup, sessionId))];
-  const loaded = [];
-  for (const id of ids.filter(id => sup.syncCopy?.(id)?.detached)) {
-    try { await sup.load(id); loaded.push(id); }
-    catch (error) {
-      // Those attached before it are let go again: nothing holds or polls a conversation that stays closed.
-      for (const done of loaded) await sup.unload?.(done).catch(() => undefined);
-      return { restored: false, syncError: error.message || String(error) };
-    }
-  }
   // Read and written with nothing awaited between, so a close or an open running beside this one is not lost.
   const closed = loadClosed();
   for (const id of ids) closed.delete(id);

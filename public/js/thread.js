@@ -1653,11 +1653,15 @@ class PiComposer extends HTMLElement {
     if (this.commandQuery() !== null && activeId) void this.syncCommands();
     else this.renderCommands();
     const error = store.state.error;
+    const archived = store.state.archivedSession;
     const remoteOffline = !!(store.state.remoteSessionId && !store.remoteSession());
     const offlineDevice = store.state.remoteSessionMeta?.device || "Device";
+    const readOnly = !!archived || remoteOffline;
     this.ta.classList.toggle("busy", t.streaming || compacting);
     this.ta.classList.toggle("error", !!error || remoteOffline);
-    this.ta.placeholder = error || (remoteOffline
+    this.ta.placeholder = error || (archived
+      ? `Archived session on ${archived.device} (read-only) — click Resume to continue`
+      : remoteOffline
       ? `${offlineDevice} is offline — waiting to reconnect…`
       : compacting
         ? "Compacting context…"
@@ -1668,16 +1672,16 @@ class PiComposer extends HTMLElement {
     const activeRunning = runningHere(t);
     if (!activeRunning && activeId) this.stoppingIds.delete(activeId);
     const stopping = !!activeId && this.stoppingIds.has(activeId);
-    this.stopBtn.classList.toggle("hidden", !activeRunning || remoteOffline);
+    this.stopBtn.classList.toggle("hidden", !activeRunning || readOnly);
     this.stopBtn.disabled = stopping;
     this.stopBtn.setAttribute("aria-busy", String(stopping));
     this.stopBtn.innerHTML = stopping ? '<span class="sq" aria-hidden="true"></span>Stopping…' : '<span class="sq" aria-hidden="true"></span>Stop';
     const draftState = store.draftData(activeId);
     // Keep the editor enabled while a send POST is in flight so focus is preserved and follow-up typing is never blocked;
     // sendingIds prevents duplicate submissions.
-    this.ta.disabled = remoteOffline;
-    this.imageInput.disabled = !!draftState?.sending || remoteOffline;
-    this.sendBtn.disabled = compacting || watching || !!draftState?.sending || !!draftState?.pendingAttachments || remoteOffline;
+    this.ta.disabled = readOnly;
+    this.imageInput.disabled = !!draftState?.sending || readOnly;
+    this.sendBtn.disabled = compacting || watching || !!draftState?.sending || !!draftState?.pendingAttachments || readOnly;
     this.sendBtn.setAttribute("aria-busy", String(!!draftState?.sending));
     // While Pi waits for a typed answer, the message box answers it.
     const answering = !!this.asking(activeId);
