@@ -11,8 +11,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createPrimes, runDoorConfig } from "./run-door.js";
 import { createRoleRuns } from "./role-runs.js";
-import { remoteConversationPreview, remoteConversationsForProject, syncedProjects as syncedProjectsFromServer } from "./pi-sync.js";
-import { createAutoContinue } from "./auto-continue.js";
 
 // workspaced's CHATS_WORKSPACE: the worker without a repository.
 const CHATS = "chats";
@@ -39,7 +37,7 @@ export function remoteWorkspacesFromEnv(env, deps) {
   const cachePath = env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "remote-projects.json") : null;
   let primes = null, roleRuns = null;
   const onEvent = (...a) => { primes?.event(...a); roleRuns?.event(...a); };
-  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, syncedProjects: syncedProjectsFromServer, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
+  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
   // role_agent calls from project sessions: the role runs hidden on its own worker and answers the caller.
   roleRuns = createRoleRuns({ remote, path: cachePath ? path.join(path.dirname(cachePath), "role-runs.json") : null });
   // The run door's agents are primes: each run reports into the agent's one conversation.
@@ -50,13 +48,6 @@ export function remoteWorkspacesFromEnv(env, deps) {
   remote.primes = () => primes?.list() || [];
   remote.primeConversation = agent => primes ? primes.openConversation(agent) : Promise.resolve(null);
   remote.cancelFollowUp = (agent, id) => primes ? primes.cancelFollowUp(agent, id) : Promise.resolve(false);
-  // Project conversations whose turn stopped on a device that went away (a closed laptop) carry on here.
-  if (env.PI_WEB_AUTO_CONTINUE !== "off") {
-    const autoContinue = createAutoContinue({ remote, path: cachePath ? path.join(path.dirname(cachePath), "auto-continued.json") : null });
-    autoContinue.start();
-    const stop = remote.stop;
-    remote.stop = () => { stop(); autoContinue.stop(); };
-  }
   // Old runs are deleted once a day, and once shortly after start.
   if (primes) {
     const timers = [setTimeout(primes.sweep, 60_000), setInterval(primes.sweep, 24 * 3600_000)];
@@ -99,16 +90,8 @@ export function workerModelAuth(content) {
   return JSON.stringify(auth, null, 2);
 }
 
-export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, syncedProjects = async () => [], syncedTtlMs = 30_000, onEvent = null, log = console.log }) {
+export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, onEvent = null, log = console.log }) {
   const owners = { project: new Map(), session: new Map() };
-
-  // pi projects with synced conversations (pi-sync), so a project not on web yet is still listed.
-  let synced = { at: -Infinity, projects: [] };
-  async function syncedList() {
-    if (Date.now() - synced.at < syncedTtlMs) return synced.projects;
-    try { synced = { at: Date.now(), projects: await syncedProjects() }; } catch { synced.at = Date.now(); }
-    return synced.projects;
-  }
   const streams = new Map();
   const auth = token ? { authorization: `Bearer ${token}` } : {};
   let stopped = false;
@@ -336,11 +319,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
       const known = (piProjectsByWorker[w.name] || []).find(p => `project:${p.name}` === w.repository);
       return { name: w.repository.slice(8), repos: known?.repos || [], ...tag(w, {}) };
     });
-    // Projects other devices synced but web has no worker for yet: opening one creates it.
-    const served = new Set(piProjects.map(p => p.name));
-    for (const p of await syncedList()) {
-      if (!served.has(p.name)) piProjects.push({ name: p.name, repos: [], workspace: null, workspaceState: null, synced: { sessions: p.sessions || 0, lastActive: p.lastActive || null } });
-    }
     return { projects: lists.flat(), piProjects, chats: await chats, ended: chatsEnded, piConfiguration: chatsPi };
   }
   const projects = async () => (await refresh()).projects;
@@ -691,17 +669,14 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     return c.json({ ...result, workspace: created.name }, forwarded.status);
   }
 
-  // Other devices' conversations of a pi project, straight from pi-sync, so the menu needs no worker.
-  // "Here" is what this project's own worker lists now, open or closed: a copy another worker once opened still
-  // belongs in this list, and so does a closed one past the worker's cut-off, which nothing else would list.
-  const projectSynced = async name => {
-    const worker = await projectWorker(name).catch(() => null);
-    const listed = new Set();
-    const walk = nodes => { for (const s of nodes || []) { listed.add(s.id); walk(s.children); } };
-    for (const p of (worker && snapshots[worker]) || []) { walk(p.sessions); walk(p.closed); }
-    return remoteConversationsForProject(name, id => listed.has(id) || agentOf(id)?.kind === "run");
-  };
-  const syncedPreview = id => remoteConversationPreview(id);
+  // Exports a session's raw JSONL from its owning worker (used for one-way Chat -> Continue in project graduation).
+  async function sessionExportJsonl(id) {
+    const name = await owner("session", id);
+    if (!name) return { ok: false, status: 404, body: { error: "no_such_session" } };
+    const res = await call(workerPath(name, `/sessions/${encodeURIComponent(id)}/export?format=jsonl`));
+    if (!res.ok) return { ok: false, status: res.status, body: await res.json().catch(() => ({ error: "export_failed" })) };
+    return { ok: true, status: 200, jsonl: await res.text() };
+  }
 
   // POST to a session's route on its worker, as the browser would (workspaced wakes a sleeping worker).
   async function sessionPost(id, rest, body) {
@@ -738,7 +713,7 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
 
   return {
     list, waitReady, createSession,
-    wake, projectSynced, syncedPreview, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
+    wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
     projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushGitHubAuth, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
     stop() { stopped = true; clearInterval(modelAuthTimer); for (const c of streams.values()) c.abort(); },
   };
@@ -766,14 +741,6 @@ export function registerRemoteRoutes(api, remote) {
       return name ? remote.forward(c, name) : c.json({ error: kind === "session" ? "no_such_session" : "no_such_project" }, 404);
     });
   }
-  api.get("/pi-projects/:name/synced", async c => {
-    try { return c.json({ sessions: await remote.projectSynced(c.req.param("name")) }); }
-    catch (error) { return c.json({ error: "sync_unavailable", message: error.message }, 502); }
-  });
-  api.get("/pi-projects/synced/:syncId", async c => {
-    try { return c.json({ records: await remote.syncedPreview(c.req.param("syncId")) }); }
-    catch (error) { return c.json({ error: "sync_unavailable", message: error.message }, 502); }
-  });
   api.post("/pi/reload", async c => {
     const { status, body } = await remote.chatsPost("/pi/reload", {});
     return c.json(body, status);
