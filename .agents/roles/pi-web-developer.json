@@ -1,0 +1,6 @@
+{
+  "description": "Develop pi-web and the pi extension repos of this project (pi-sync, pi-projects, pi-background, pi-keepalive, pi-mounts, pi-secret-broker, pi-summarize, pi-worktree-include): work in /sandbox, run tests, push agent/<name>, open a PR and merge with `gh pr merge --auto --squash` once CI passes. Changes under .pi/, .github/, scripts/deploy.sh, and deploy/ wait for Bryan.",
+  "wants": [
+    "pi-web-developer-github"
+  ]
+}
