@@ -7,11 +7,13 @@ import YAML from "yaml";
 import {
   createAgentGrantsLoader,
   loadAgentGrantsDir,
+  loadClusterServiceUrls,
   mergeAgentGrants,
   normalizePermission,
   pinPermission,
 } from "../workspaced/agent-grants.js";
 import { parseGrants } from "../workspaced/grants.js";
+import { sandboxPolicy } from "../workspaced/openshell.js";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-web-agent-grants-"));
@@ -24,37 +26,35 @@ name: castaway-api-read
 description: Read-only access to castaway-web service API
 providers:
   - castaway-api
-web:
-  egress:
-    - host: castaway-web.castaway.svc.cluster.local
-      port: 8080
-      protocol: rest
-      access: read-only
-      binaries:
-        - /usr/local/bin/node
-        - /usr/bin/curl
-  environment:
-    CASTAWAY_API_URL: http://castaway-web.castaway.svc.cluster.local:8080
-mac:
-  egress:
-    - host: host.openshell.internal
-      port: 8080
-      protocol: rest
-      access: read-only
 `;
 
 const CASTAWAY_REPO_YAML = `
 name: castaway-repo-read
-mac:
-  mounts:
-    - source: /Users/Shared/openshell-work/castaway
-      target: /workspace/castaway
-      access: read-only
-web:
-  noop: true
+description: Read-only access to public bry-guy/castaway repository
+egress:
+  - host: github.com
+    port: 443
+    protocol: rest
+    rules:
+      - method: GET
+        path: /bry-guy/castaway.git/**
+      - method: POST
+        path: /bry-guy/castaway.git/git-upload-pack
+    binaries:
+      - /usr/bin/git
+      - /usr/local/bin/node
+  - host: api.github.com
+    port: 443
+    protocol: rest
+    access: read-only
+    binaries:
+      - /usr/bin/curl
+      - /usr/local/bin/node
+environment:
+  CASTAWAY_REPO: bry-guy/castaway
 `;
 
-test("loadAgentGrantsDir compiles nested and flat ConfigMap layouts with verified SHA-256 pins", (t) => {
+test("loadAgentGrantsDir compiles nested and flat ConfigMap layouts with verified SHA-256 pins, L7 rules, and cluster service URLs", (t) => {
   const apiPin = pinPermission(normalizePermission(YAML.parse(CASTAWAY_API_YAML), "castaway-api-read"));
   const repoPin = pinPermission(normalizePermission(YAML.parse(CASTAWAY_REPO_YAML), "castaway-repo-read"));
   const grantsJson = JSON.stringify({
@@ -75,7 +75,6 @@ test("loadAgentGrantsDir compiles nested and flat ConfigMap layouts with verifie
     },
   });
 
-  // Nested layout (git repo style)
   const nested = makeTempDir(t);
   mkdirSync(path.join(nested, "permissions"), { recursive: true });
   writeFileSync(path.join(nested, "permissions", "castaway-api-read.yaml"), CASTAWAY_API_YAML);
@@ -88,27 +87,33 @@ test("loadAgentGrantsDir compiles nested and flat ConfigMap layouts with verifie
   assert.equal(gNested["castaway-operator"].provider, "openshell");
   assert.deepEqual(gNested["castaway-operator"].repos, ["project:castaway-castaway-operator"]);
   assert.deepEqual(gNested["castaway-operator"].providers, ["castaway-api"]);
-  assert.deepEqual(gNested["castaway-operator"].egress, [
-    {
-      host: "castaway-web.castaway.svc.cluster.local",
-      port: 8080,
-      access: "read-only",
-      binaries: ["/usr/bin/curl", "/usr/local/bin/node"],
-    },
-  ]);
   assert.equal(gNested["castaway-operator"].environment.CASTAWAY_API_URL, "http://castaway-web.castaway.svc.cluster.local:8080");
+  assert.equal(gNested["castaway-operator"].environment.CASTAWAY_REPO, "bry-guy/castaway");
   assert.deepEqual(gNested["castaway-operator"].packages, ["npm:@gotgenes/pi-anthropic-auth@3.4.4"]);
 
-  // Flat Kubernetes ConfigMap layout ("__" keys)
+  const pol = sandboxPolicy(gNested["castaway-operator"]);
+  assert.deepEqual(pol.network_policies["egress-1"].endpoints[0].rules, [
+    { allow: { method: "GET", path: "/bry-guy/castaway.git/**" } },
+    { allow: { method: "POST", path: "/bry-guy/castaway.git/git-upload-pack" } },
+  ]);
+  assert.equal(pol.network_policies["egress-1"].endpoints[0].access, undefined);
+  assert.equal(pol.network_policies["egress-2"].endpoints[0].access, "read-only");
+
   const flat = makeTempDir(t);
   writeFileSync(path.join(flat, "permissions__castaway-api-read.yaml"), CASTAWAY_API_YAML);
   writeFileSync(path.join(flat, "permissions__castaway-repo-read.yaml"), CASTAWAY_REPO_YAML);
   writeFileSync(path.join(flat, "grants.json"), grantsJson);
   const gFlat = loadAgentGrantsDir(flat);
   assert.deepEqual(gFlat, gNested);
+
+  const customUrls = loadClusterServiceUrls({
+    WORKSPACED_SERVICE_URLS: JSON.stringify({ "castaway-api": { CASTAWAY_API_URL: "http://custom:8080" } }),
+  });
+  const gCustom = loadAgentGrantsDir(nested, { serviceUrls: customUrls });
+  assert.equal(gCustom["castaway-operator"].environment.CASTAWAY_API_URL, "http://custom:8080");
 });
 
-test("loadAgentGrantsDir fails closed on digest mismatch, unknown permission, or mac-only permission", (t) => {
+test("loadAgentGrantsDir fails closed on digest mismatch, unknown permission, mac/web blocks, or host mounts", (t) => {
   const dir = makeTempDir(t);
   mkdirSync(path.join(dir, "permissions"), { recursive: true });
   writeFileSync(path.join(dir, "permissions", "castaway-api-read.yaml"), CASTAWAY_API_YAML);
@@ -122,7 +127,6 @@ test("loadAgentGrantsDir fails closed on digest mismatch, unknown permission, or
   );
   assert.throws(() => loadAgentGrantsDir(dir), /pin mismatch/);
 
-  // Unknown permission
   const fakePin = `does-not-exist@${"a".repeat(64)}`;
   writeFileSync(
     path.join(dir, "grants.json"),
@@ -133,18 +137,12 @@ test("loadAgentGrantsDir fails closed on digest mismatch, unknown permission, or
   );
   assert.throws(() => loadAgentGrantsDir(dir), /unknown permission/);
 
-  // Mac-only permission fails closed on web
-  const macOnlyYaml = "name: local-only\nmac:\n  mounts:\n    - source: /Users/Shared/x\n      target: /workspace/x\n      access: read-only\n";
-  writeFileSync(path.join(dir, "permissions", "local-only.yaml"), macOnlyYaml);
-  const macPin = pinPermission(normalizePermission(YAML.parse(macOnlyYaml), "local-only"));
-  writeFileSync(
-    path.join(dir, "grants.json"),
-    JSON.stringify({
-      version: 2,
-      projects: { castaway: { roles: { "castaway/castaway-operator": { permissions: [macPin] } } } },
-    }),
+  assert.throws(() => normalizePermission({ name: "bad", mac: { providers: ["a"] } }, "bad"), /mac\/web/);
+  assert.throws(() => normalizePermission({ name: "bad", web: { providers: ["a"] } }, "bad"), /mac\/web/);
+  assert.throws(
+    () => normalizePermission({ name: "bad", mounts: [{ source: "/a", target: "/b" }] }, "bad"),
+    /bind mounts/,
   );
-  assert.throws(() => loadAgentGrantsDir(dir), /defined for "mac" only/);
 });
 
 test("createAgentGrantsLoader reloads on file change and mergeAgentGrants supersedes legacy static role grants cleanly", (t) => {
@@ -176,7 +174,6 @@ test("createAgentGrantsLoader reloads on file change and mergeAgentGrants supers
   assert.equal(loaded.error, null);
   assert.ok(loaded.grants["castaway-op-v2"]);
 
-  // Legacy static grant with a different name for the same (project, role) loses the migrated repo entry.
   const legacy = parseGrants(
     JSON.stringify({
       default: { anyProject: true },

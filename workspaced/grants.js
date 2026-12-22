@@ -32,6 +32,7 @@ const KNOWN_KEYS = new Set(["anyProject", "repos", "env", "namespace", "serviceA
 const OPENSHELL_ONLY = ["providers", "environment", "packages", "role", "middlewares", "memory"];
 // OpenShell endpoint presets: read-only = GET/HEAD/OPTIONS, read-write adds POST/PUT/PATCH, full = every method.
 const ACCESS = ["read-only", "read-write", "full"];
+const HTTP_METHOD = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE)$/;
 
 // An OpenShell grant's gateway providers, plain environment and pi packages.
 function parseSandboxFields(name, g) {
@@ -70,14 +71,35 @@ function parseEgressRules(name, rules) {
   return rules.map((r, i) => {
     const at = `${name}.egress[${i}]`;
     if (!r || typeof r !== "object") fail(`${at} must be an object`);
-    const unknown = Object.keys(r).filter(k => !["host", "port", "binaries", "allowEncodedSlash", "access"].includes(k));
+    const unknown = Object.keys(r).filter(k => !["host", "port", "binaries", "allowEncodedSlash", "access", "rules"].includes(k));
     if (unknown.length) fail(`${at} has unknown fields ${unknown.join(", ")}`);
     if (typeof r.host !== "string" || !HOST.test(r.host)) fail(`${at}.host is not a host name`);
     if (!Number.isInteger(r.port) || r.port < 1 || r.port > 65535) fail(`${at}.port must be a port number`);
     if (r.binaries != null && !(Array.isArray(r.binaries) && r.binaries.every(b => typeof b === "string" && b.startsWith("/")))) fail(`${at}.binaries must be absolute paths`);
     if (r.allowEncodedSlash != null && typeof r.allowEncodedSlash !== "boolean") fail(`${at}.allowEncodedSlash must be true or false`);
-    if (r.access != null && !ACCESS.includes(r.access)) fail(`${at}.access must be one of ${ACCESS.join(", ")}`);
-    return { host: r.host, port: r.port, access: r.access ?? "full", ...(r.binaries ? { binaries: r.binaries } : {}), ...(r.allowEncodedSlash ? { allowEncodedSlash: true } : {}) };
+    let httpRules;
+    if (r.rules != null) {
+      if (!Array.isArray(r.rules) || !r.rules.length) fail(`${at}.rules must be a non-empty list`);
+      if (r.access != null) fail(`${at} cannot set both access and rules`);
+      httpRules = r.rules.map((hr, j) => {
+        const rat = `${at}.rules[${j}]`;
+        if (!hr || typeof hr !== "object") fail(`${rat} must be an object`);
+        const method = String(hr.method ?? "").trim().toUpperCase();
+        const rulePath = String(hr.path ?? "").trim();
+        if (!HTTP_METHOD.test(method)) fail(`${rat}.method is not an allowed HTTP method`);
+        if (!rulePath.startsWith("/")) fail(`${rat}.path must start with /`);
+        return { method, path: rulePath };
+      });
+    } else if (r.access != null && !ACCESS.includes(r.access)) {
+      fail(`${at}.access must be one of ${ACCESS.join(", ")}`);
+    }
+    return {
+      host: r.host,
+      port: r.port,
+      ...(httpRules ? { rules: httpRules } : { access: r.access ?? "full" }),
+      ...(r.binaries ? { binaries: r.binaries } : {}),
+      ...(r.allowEncodedSlash ? { allowEncodedSlash: true } : {}),
+    };
   });
 }
 
