@@ -312,6 +312,13 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         emitEvent(sessionId, "user_record", { record, ...(evt.clientMessageId ? { clientMessageId: evt.clientMessageId } : {}) });
         break;
       }
+      case "queue_update": {
+        // Steering and follow-up messages the host queued; they show as queued bubbles until pi delivers them.
+        const list = value => Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
+        st.queue = { steering: list(evt.steering), followUp: list(evt.followUp) };
+        emitEvent(sessionId, "queue_update", st.queue);
+        break;
+      }
       case "turn_start":
         st.turnId = `rt:${sessionId}:${Date.now().toString(36)}`;
         if (meta) { meta.streaming = true; meta.updatedAt = new Date().toISOString(); }
@@ -363,6 +370,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         break;
       case "turn_end":
         if (meta) { meta.streaming = false; meta.updatedAt = new Date().toISOString(); }
+        st.queue = undefined;
         emitEvent(sessionId, "turn_end", { ok: evt.ok !== false });
         emitSessions();
         break;
@@ -549,7 +557,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         seq,
         streaming: !!body.streaming,
         compacting: false,
-        queue: { steering: [], followUp: [] },
+        queue: runtime.get(sessionId)?.queue || { steering: [], followUp: [] },
         records,
         remote: {
           device: body.device || meta?.device || "device",

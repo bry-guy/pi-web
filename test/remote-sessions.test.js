@@ -186,6 +186,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
       entry: { id: "sum-1", type: "custom", customType: "pi-summarize", data: { kind: "activity", text: "Inspecting remote routes…", toolCallIds: ["t1"] } },
     });
     relay.emitEvent("r-1", { type: "notify", message: "engine: acp", level: "info" });
+    relay.emitEvent("r-1", { type: "queue_update", steering: ["also check tests"], followUp: [] });
     relay.emitEvent("r-1", { type: "message_start", role: "assistant" });
     relay.emitEvent("r-1", { type: "text_delta", delta: "hi!" });
     relay.emitEvent("r-1", { type: "message_end", role: "assistant" });
@@ -195,6 +196,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     assert.equal(hubFrames.some(f => f.type === "summary" && f.record?.text === "Inspecting remote routes…"), true);
     assert.equal(hubFrames.some(f => f.type === "text_delta" && f.delta === "hi!"), true);
     assert.equal(hubFrames.some(f => f.type === "extension_ui_notify" && f.message === "engine: acp"), true);
+    assert.deepEqual(hubFrames.find(f => f.type === "queue_update")?.steering, ["also check tests"]);
 
     // Ask-user questionnaire stepper walks select + custom input, then submits rpiv answers.
     relay.emitEvent("r-1", {
