@@ -460,7 +460,7 @@ header.bar {
 .delivery-status { margin-top: 4px; color: var(--red); font: 10px var(--mono); text-align: right; }
 .turn-error { width: 100%; color: var(--red); font: 12px var(--mono); line-height: 1.5; white-space: pre-wrap; }
 .delivery-failed .bubble { opacity: .72; }
-.queued-msg .bubble { opacity: .6; font-style: italic; }
+.queued-msg .bubble { opacity: .7; border: 1px dashed var(--faint); background: transparent; }
 .queued-actions { display: flex; justify-content: flex-end; margin: -12px 0 22px; }
 .command-notice { display: grid; gap: 4px; width: 100%; margin: 8px 0 14px; padding: 9px 12px; border-radius: var(--radius-md); background: var(--surface-2); color: var(--muted); font-size: 12px; line-height: 1.45; }
 .command-notice strong { color: var(--text); font-weight: 500; }
