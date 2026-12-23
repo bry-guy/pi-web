@@ -1,7 +1,6 @@
 // A prime's follow-ups, worker side. The follow_up tools (extensions/follow-up.js) write requests to a file on
-// the worker's disk and call nobody. Web pulls the requests (GET /follow-ups), copies them into its wake-up list
-// (wake-list.js) and acknowledges with what is now scheduled and what it refused, which is all this side knows
-// of that list.
+// the worker's disk and call nobody. prime-runner pulls the requests (GET /follow-ups via workspaced), schedules
+// durable __follow_up__ workflows, and acknowledges with what is now scheduled and what it refused.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

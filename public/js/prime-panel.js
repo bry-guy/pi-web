@@ -1,8 +1,16 @@
-import { api, refreshWorkers } from "./api.js";
+import { api, refreshPrimes, refreshWorkers } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
-import { cancelFollowUp, esc, icon, openPrime, openRun, openingRuns, runWhen, selectSession, unlisted, workerStateLabel } from "./shell.js";
+import { esc, icon, runWhen, workerStateLabel } from "./shell.js";
 import { setHTML, store, toast } from "./store.js";
 import { workerAction, workerCard } from "./workers.js";
+
+const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "waiting_approval"]);
+
+function runLabel(run) {
+  if (run.workflow === "__brief__") return "Standing check";
+  if (run.workflow === "__follow_up__") return "Follow-up";
+  return run.workflow || "Run";
+}
 
 class PiPrimePanel extends HTMLElement {
   connectedCallback() {
@@ -36,12 +44,12 @@ class PiPrimePanel extends HTMLElement {
   }
 
   prime(agent = store.state.primePanelAgent) {
-    return (store.state.primes || []).find(p => p.agent === agent) || null;
+    return (store.state.primes || []).find(p => (p.name || p.agent) === agent) || null;
   }
 
-  primeProject(prime) {
-    if (!prime?.project) return null;
-    return (store.state.projects || []).find(p => p.id === `pp-${prime.project}` || p.group === prime.project || p.name === prime.project) || null;
+  primeProject(agent) {
+    if (!agent) return null;
+    return (store.state.projects || []).find(p => p.id === `pp-${agent}` || p.group === agent || p.name === agent) || null;
   }
 
   async load(agent) {
@@ -82,33 +90,8 @@ class PiPrimePanel extends HTMLElement {
       this.render();
       return;
     }
-    if (e.target.closest("[data-act='prime-open-chat']")) {
-      const opened = await openPrime(agent);
-      if (opened) store.set({ primePanelAgent: null });
-      return;
-    }
     if (e.target.closest("[data-act='refresh-prime-panel']")) {
-      await this.load(agent);
-      return;
-    }
-    const runRow = e.target.closest("[data-act='prime-run']");
-    if (runRow) {
-      const opened = await openRun(runRow.dataset.id);
-      if (opened) store.set({ primePanelAgent: null });
-      return;
-    }
-    const sessionRow = e.target.closest("[data-act='prime-session']");
-    if (sessionRow) {
-      selectSession(sessionRow.dataset.pid, sessionRow.dataset.id, { showOperation: true });
-      store.set({ primePanelAgent: null });
-      return;
-    }
-    const cancelBtn = e.target.closest("[data-act='cancel-follow-up']");
-    if (cancelBtn) {
-      e.stopPropagation();
-      await this.runAction(`followup:${cancelBtn.dataset.id}`, async () => {
-        await cancelFollowUp(cancelBtn.dataset.agent, cancelBtn.dataset.id);
-      }, err => toast(`Could not cancel follow-up: ${err.message || err}`, "error"));
+      await Promise.all([this.load(agent), refreshPrimes({ force: true })]);
       return;
     }
     const workerBtn = e.target.closest("[data-act$='-worker']");
@@ -121,7 +104,7 @@ class PiPrimePanel extends HTMLElement {
       await this.runAction("run-now", async () => {
         await api.primeRunNow(agent);
         toast(`Started ${agent} check`);
-        await this.load(agent);
+        await Promise.all([this.load(agent), refreshPrimes({ force: true })]);
       }, err => toast(`Could not start ${agent}: ${err.message || err}`, "error"));
       return;
     }
@@ -145,7 +128,7 @@ class PiPrimePanel extends HTMLElement {
       await this.runAction(`wf:${workflow}`, async () => {
         await api.primeRunWorkflow(agent, workflow, input);
         toast(`Started ${workflow}`);
-        await this.load(agent);
+        await Promise.all([this.load(agent), refreshPrimes({ force: true })]);
       }, err => toast(`Could not start ${workflow}: ${err.message || err}`, "error"));
       return;
     }
@@ -157,8 +140,19 @@ class PiPrimePanel extends HTMLElement {
         if (approve) await api.primeApproveRun(runId);
         else await api.primeRejectRun(runId);
         toast(`${approve ? "Approved" : "Rejected"} ${runId}`);
-        await this.load(agent);
+        await Promise.all([this.load(agent), refreshPrimes({ force: true })]);
       }, err => toast(`Decision failed: ${err.message || err}`, "error"));
+      return;
+    }
+    const cancelBtn = e.target.closest("[data-act='prime-cancel-run']");
+    if (cancelBtn) {
+      e.stopPropagation();
+      const runId = cancelBtn.dataset.runId;
+      await this.runAction(`cancel:${runId}`, async () => {
+        await api.primeCancelRun(runId);
+        toast(`Cancelled ${runId}`);
+        await Promise.all([this.load(agent), refreshPrimes({ force: true })]);
+      }, err => toast(`Could not cancel run: ${err.message || err}`, "error"));
       return;
     }
     const topicBtn = e.target.closest("[data-act='prime-topic']");
@@ -191,97 +185,87 @@ class PiPrimePanel extends HTMLElement {
     }
   }
 
-  renderWorkflowsSection(agent) {
-    if (!this.overview?.configured) return "";
-    const meta = (this.overview.primes || []).find(p => p.name === agent) || {};
-    const workflows = meta.workflows || [];
-    const runs = this.overview.runs || [];
-    const runningNow = this.busyActions.has("run-now");
-    const wfHtml = workflows.length
-      ? workflows.map(w => {
-          const running = this.busyActions.has(`wf:${w.name}`);
-          return `<div class="prime-card">
-          <div class="prime-card-head"><strong>${esc(w.name)}</strong><button class="btn btn-secondary" data-act="prime-run-workflow" data-workflow="${esc(w.name)}" ${running ? `disabled aria-busy="true"` : ""}>${running ? "Starting…" : "Run"}</button></div>
-          ${w.description ? `<div class="prime-card-sub">${esc(w.description)}</div>` : ""}
-          <input class="prime-wf-input" type="text" data-wf-input="${esc(w.name)}" placeholder='Optional JSON input'>
-        </div>`;
-        }).join("")
-      : "";
-
-    const wfRunsHtml = runs.length
-      ? `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Workflow runs</span><span>${runs.length}</span></div>${runs.map(r => {
-          const pending = (r.approvals || []).find(a => a.status === "pending");
-          const deciding = this.busyActions.has(`decide:${r.run_id}`);
-          return `<div class="prime-card" data-run-status="${esc(r.status)}">
-            <div class="prime-card-head">
-              <strong>${esc(r.workflow === "__brief__" ? "Standing check" : r.workflow)}</strong>
-              <span class="prime-status">${esc(r.status)}</span>
-            </div>
-            <div class="prime-card-sub mono">${esc(r.run_id)}</div>
-            ${pending ? `<div class="prime-approval">
-              <div class="prime-approval-prompt">${esc(pending.prompt)}</div>
-              <div class="prime-approval-actions">
-                <button class="btn btn-primary" data-act="prime-approve" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>${deciding ? "Sending…" : "Approve"}</button>
-                <button class="btn btn-secondary" data-act="prime-reject" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>Reject</button>
-              </div>
-            </div>` : ""}
-            ${r.error ? `<div class="logs-error">${esc(r.error)}</div>` : ""}
-          </div>`;
-        }).join("")}</section>`
-      : "";
-
-    return `
-      <div class="prime-toolbar">
-        <div class="prime-schedule">${meta.schedule ? `<span class="mono">${esc(meta.schedule)}</span> <span>${esc(meta.timeZone || "UTC")}</span>` : "On-demand prime"}</div>
-        <button class="btn btn-primary" data-act="prime-run-now" ${runningNow ? `disabled aria-busy="true"` : ""}>${runningNow ? "Starting…" : "Run now"}</button>
-      </div>
-      ${wfHtml ? `<section class="session-history"><div class="session-context-heading"><span>Workflows</span></div>${wfHtml}</section>` : ""}
-      ${wfRunsHtml}`;
-  }
-
   renderActivityTab(agent) {
     const prime = this.prime(agent);
-    const runnerSection = this.renderWorkflowsSection(agent);
+    const meta = (this.overview?.primes || []).find(p => p.name === agent) || prime || {};
+    const configured = Boolean(this.overview?.configured);
+    const workflows = meta.workflows || [];
+    const runs = this.overview?.runs || [];
+    const runningNow = this.busyActions.has("run-now");
 
-    const followUps = prime?.followUps || [];
-    const followUpsSection = followUps.length
-      ? `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Follow-ups</span><span>${followUps.length}</span></div>
-        <div class="panel-rows">${followUps.map(f => {
-          const cancelling = this.busyActions.has(`followup:${f.id}`);
-          return `<div class="panel-row prime-follow-up" data-state="pending">
-            <div class="panel-row-text"><strong class="lbl">${esc(f.note)}</strong><small class="when" title="${esc(f.due)}">follow-up · ${esc(runWhen(f.due))}</small></div>
-            <button class="ghost-btn prime-cancel-btn" data-act="cancel-follow-up" data-agent="${esc(agent)}" data-id="${esc(f.id)}" title="Cancel this follow-up" aria-label="Cancel the follow-up due ${esc(runWhen(f.due))}" ${cancelling ? `disabled aria-busy="true"` : ""}>${icon("close")}</button>
+    let runnerSection = "";
+    if (!configured && !this.loading) {
+      runnerSection = `<div class="session-history-empty">Prime runner is not configured.</div>`;
+    } else if (configured) {
+      const wfHtml = workflows.length
+        ? workflows.map(w => {
+            const running = this.busyActions.has(`wf:${w.name}`);
+            return `<div class="prime-card">
+            <div class="prime-card-head"><strong>${esc(w.name)}</strong><button class="btn btn-secondary" data-act="prime-run-workflow" data-workflow="${esc(w.name)}" ${running ? `disabled aria-busy="true"` : ""}>${running ? "Starting…" : "Run"}</button></div>
+            ${w.description ? `<div class="prime-card-sub">${esc(w.description)}</div>` : ""}
+            <input class="prime-wf-input" type="text" data-wf-input="${esc(w.name)}" placeholder='Optional JSON input'>
           </div>`;
-        }).join("")}</div></section>`
-      : "";
+          }).join("")
+        : "";
 
-    const runs = prime?.runs || [];
-    const runsSection = `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Runs</span><span>${runs.length}</span></div>
-      ${runs.length
-        ? `<div class="history-list">${runs.map(r => {
-            const state = r.running ? "running" : r.failed ? "failed" : "done";
-            const active = store.state.view === "chat" && store.state.sessionId === r.id && !store.state.chatId;
-            const opening = openingRuns.has(r.id);
-            const label = r.name || `Run ${runWhen(r.started)}`;
-            return `<div class="history-entry"><button type="button" class="history-entry-head${active ? " active" : ""}${opening ? " busy" : ""}" data-act="prime-run" data-id="${esc(r.id)}" data-state="${state}" ${opening ? `disabled aria-busy="true"` : ""}>
-              <span class="history-main"><strong class="lbl">${esc(label)}</strong><small title="${esc(r.started || "")}">${esc(state)} · ${esc(runWhen(r.started))}</small></span>
-              <span class="history-status">${opening ? "Opening…" : `<span class="row-chev" aria-hidden="true">${icon("chevronRight")}</span>`}</span>
-            </button></div>`;
-          }).join("")}</div>`
-        : `<div class="session-history-empty">No runs yet.</div>`}
-    </section>`;
+      const followUps = runs.filter(r => r.workflow === "__follow_up__" && (r.status === "queued" || r.status === "running"));
+      const followUpsHtml = followUps.length
+        ? `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Scheduled follow-ups</span><span>${followUps.length}</span></div>
+          <div class="panel-rows">${followUps.map(r => {
+            const cancelling = this.busyActions.has(`cancel:${r.run_id}`);
+            const note = String(r.input?.note || "Scheduled follow-up");
+            const due = r.input?.due || r.created_at || "";
+            return `<div class="panel-row prime-follow-up" data-state="${esc(r.status)}">
+              <div class="panel-row-text"><strong class="lbl">${esc(note)}</strong><small class="when" title="${esc(due)}">follow-up · ${esc(runWhen(due) || r.status)}</small></div>
+              <button class="ghost-btn prime-cancel-btn" data-act="prime-cancel-run" data-run-id="${esc(r.run_id)}" title="Cancel this follow-up" aria-label="Cancel follow-up ${esc(r.run_id)}" ${cancelling ? `disabled aria-busy="true"` : ""}>${icon("close")}</button>
+            </div>`;
+          }).join("")}</div></section>`
+        : "";
 
-    const project = this.primeProject(prime);
-    const otherSessions = (project?.sessions || []).filter(n => !unlisted(n) && n.id !== prime?.conversation);
-    const otherSection = otherSessions.length
-      ? `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Other sessions</span><span>${otherSessions.length}</span></div>
-        <div class="history-list">${otherSessions.map(n => `<div class="history-entry"><button type="button" class="history-entry-head" data-act="prime-session" data-id="${esc(n.id)}" data-pid="${esc(project.id)}">
-          <span class="history-main"><strong>${esc(n.title)}</strong><small>${esc(n.when || "")}</small></span>
-          <span class="history-status"><span class="row-chev" aria-hidden="true">${icon("chevronRight")}</span></span>
-        </button></div>`).join("")}</div></section>`
-      : "";
+      const wfRunsHtml = `<section class="session-history"><div class="session-context-heading session-history-heading"><span>Runs</span><span>${runs.length}</span></div>${
+        runs.length
+          ? runs.map(r => {
+              const pending = (r.approvals || []).find(a => a.status === "pending");
+              const deciding = this.busyActions.has(`decide:${r.run_id}`);
+              const cancelling = this.busyActions.has(`cancel:${r.run_id}`);
+              const canCancel = ACTIVE_RUN_STATUSES.has(r.status);
+              const note = r.workflow === "__follow_up__" && r.input?.note ? String(r.input.note).slice(0, 180) : "";
+              return `<div class="prime-card" data-run-status="${esc(r.status)}">
+                <div class="prime-card-head">
+                  <strong>${esc(runLabel(r))}</strong>
+                  <div class="prime-card-head-right">
+                    <span class="prime-status">${esc(r.status)}</span>
+                    ${canCancel ? `<button class="ghost-btn prime-cancel-btn" data-act="prime-cancel-run" data-run-id="${esc(r.run_id)}" title="Cancel run" aria-label="Cancel run ${esc(r.run_id)}" ${cancelling ? `disabled aria-busy="true"` : ""}>${icon("close")}</button>` : ""}
+                  </div>
+                </div>
+                <div class="prime-card-sub mono">${esc(r.run_id)}${r.created_at ? ` · ${esc(runWhen(r.created_at))}` : ""}</div>
+                ${note ? `<div class="prime-card-sub">${esc(note)}</div>` : ""}
+                ${pending ? `<div class="prime-approval">
+                  <div class="prime-approval-prompt">${esc(pending.prompt)}</div>
+                  <div class="prime-approval-actions">
+                    <button class="btn btn-primary" data-act="prime-approve" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>${deciding ? "Sending…" : "Approve"}</button>
+                    <button class="btn btn-secondary" data-act="prime-reject" data-run-id="${esc(r.run_id)}" ${deciding ? `disabled aria-busy="true"` : ""}>Reject</button>
+                  </div>
+                </div>` : ""}
+                ${r.error ? `<div class="logs-error">${esc(r.error)}</div>` : ""}
+              </div>`;
+            }).join("")
+          : `<div class="session-history-empty">No runs yet.</div>`
+      }</section>`;
 
-    const workerName = project?.workspace || prime?.project || null;
+      runnerSection = `
+        <div class="prime-toolbar">
+          <div class="prime-schedule">${meta.schedule ? `<span class="mono">${esc(meta.schedule)}</span> <span>${esc(meta.timeZone || "UTC")}</span>` : "On-demand prime"}</div>
+          <button class="btn btn-primary" data-act="prime-run-now" ${runningNow ? `disabled aria-busy="true"` : ""}>${runningNow ? "Starting…" : "Run now"}</button>
+        </div>
+        ${meta.description ? `<div class="prime-card-sub">${esc(meta.description)}</div>` : ""}
+        ${wfHtml ? `<section class="session-history"><div class="session-context-heading"><span>Workflows</span></div>${wfHtml}</section>` : ""}
+        ${followUpsHtml}
+        ${wfRunsHtml}`;
+    }
+
+    const project = this.primeProject(agent);
+    const workerName = project?.workspace || agent;
     const worker = workerName && (store.state.workers?.workspaces || []).find(item => item.name === workerName);
     const workerState = worker ? workerStateLabel(worker.state) : project?.workspaceState ? workerStateLabel(project.workspaceState) : null;
     const workerSection = workerName
@@ -291,7 +275,7 @@ class PiPrimePanel extends HTMLElement {
         </details>`
       : "";
 
-    return `${runnerSection}${followUpsSection}${runsSection}${otherSection}${workerSection}`;
+    return `${runnerSection}${workerSection}`;
   }
 
   renderMemoryTab() {
@@ -345,19 +329,17 @@ class PiPrimePanel extends HTMLElement {
       this.tab = "workflows";
       queueMicrotask(() => void this.load(agent));
     }
-    const prime = this.prime(agent);
-    const inConversation = store.state.view === "chat" && !!prime?.conversation && store.state.sessionId === prime.conversation && !store.state.chatId;
-    const headActions = `<div class="panel-head-actions">${inConversation ? "" : `<button class="btn btn-secondary" data-act="prime-open-chat">Open chat</button>`}<button class="ghost-btn" data-act="refresh-prime-panel" title="Refresh" aria-label="Refresh" ${this.loading ? "disabled" : ""}>${icon("refresh")}</button></div>`;
+    const headActions = `<div class="panel-head-actions"><button class="ghost-btn" data-act="refresh-prime-panel" title="Refresh" aria-label="Refresh" ${this.loading ? "disabled" : ""}>${icon("refresh")}</button></div>`;
     const head = `<button class="ghost-btn session-picker-back" data-act="close-prime-panel" aria-label="Close" title="Close">${icon("chevronLeft")}</button><div class="panel-head-title"><div class="modal-title">${esc(agent)}</div><div class="session-picker-subtitle">Prime</div></div>${headActions}`;
     const tabs = `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Prime views">
-      <button role="tab" aria-selected="${this.tab === "workflows"}" aria-pressed="${this.tab === "workflows"}" data-act="prime-tab" data-tab="workflows">${this.overview?.configured ? "Workflows &amp; Runs" : "Activity"}</button>
+      <button role="tab" aria-selected="${this.tab === "workflows"}" aria-pressed="${this.tab === "workflows"}" data-act="prime-tab" data-tab="workflows">Workflows &amp; Runs</button>
       <button role="tab" aria-selected="${this.tab === "memory"}" aria-pressed="${this.tab === "memory"}" data-act="prime-tab" data-tab="memory">Memory</button>
     </div></div>`;
     const body = this.error
       ? `<div class="logs-error">${esc(this.error)}</div>`
       : this.tab === "memory"
         ? (this.loading && !this.memory ? `<div class="session-history-empty">Loading memory…</div>` : this.renderMemoryTab())
-        : this.renderActivityTab(agent);
+        : (this.loading && !this.overview ? `<div class="session-history-empty">Loading prime…</div>` : this.renderActivityTab(agent));
 
     if (!this.querySelector(".session-picker")) {
       this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker prime-panel-modal" role="dialog" aria-modal="true"><div class="session-picker-head"></div><div class="prime-tabs-host"></div><div class="session-picker-body"></div></section></div>`;

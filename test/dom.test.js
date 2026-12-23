@@ -1878,143 +1878,83 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     };
     const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
     store.state.projects.push(labratProj);
-    setPrimes([{ agent: "labrat", project: "labrat", conversation: null, runs: [
-      { id: "run2", name: null, started: "2026-11-23T08:00:00.000Z", running: true, failed: false },
-      { id: "run1", name: "labrat: 2026-11-22 08:00", started: "2026-11-22T08:00:00.000Z", running: false, failed: true },
-    ] }]);
+    setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
     assert.equal(section().hidden, false);
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
     const primeRow = section().querySelector("[data-act='prime-row'][data-agent='labrat']");
     assert.ok(primeRow.classList.contains("streaming"), "running prime run lights the prime row dot");
     assert.equal(section().querySelector("[data-act='prime-run']"), null, "prime runs are hidden from the sidebar");
 
-    primeRow.querySelector("[data-act='prime-panel']").click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    const dialogNode = panel().querySelector(".session-picker");
-    assert.ok(dialogNode, "prime panel opens in the shared sheet shell");
-    const runs = [...panel().querySelectorAll("[data-act='prime-run']")];
-    assert.deepEqual(runs.map(r => [r.dataset.id, r.dataset.state]), [["run2", "running"], ["run1", "failed"]]);
-    assert.match(runs[0].querySelector(".lbl").textContent, /^Run /, "a run with no name yet is named by its start");
-    assert.match(runs[1].textContent, /labrat: 2026-11-22 08:00[\s\S]*failed ·/);
-    assert.doesNotMatch(panel().textContent, /PI_WEB_PRIME_RUNNER_URL/, "internal env var error text is not shown");
-    panel().querySelector("[data-act='prime-tab'][data-tab='memory']").click();
-    assert.equal(panel().querySelector(".session-picker"), dialogNode, "switching tabs patches in place without recreating the modal");
-    panel().querySelector("[data-act='prime-tab'][data-tab='workflows']").click();
-    panel().querySelector("[data-act='prime-run'][data-id='run1']").click();
-    await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(store.state.sessionId, "run1");
-    assert.equal(store.state.primePanelAgent, null, "opening a run closes the prime panel");
-    assert.equal(root.querySelector("pi-header .workspace-trigger").textContent.trim(), "labrat·Run");
-    assert.equal(root.querySelector("pi-header [data-act='prime-panel']").dataset.agent, "labrat");
-
     const bootFetch = globalThis.fetch;
-    const opened = [];
-    globalThis.fetch = async (input, options) => {
-      if (String(input) === "/api/primes/labrat/conversation") { opened.push(options?.method); return new Response(JSON.stringify({ id: "conv1" }), { status: 200, headers: { "content-type": "application/json" } }); }
-      return bootFetch(input, options);
-    };
-    try {
-      section().querySelector("[data-act='prime-row']").click();
-      for (let i = 0; i < 50 && store.state.sessionId !== "conv1"; i++) await new Promise(resolve => setTimeout(resolve, 10));
-    } finally { globalThis.fetch = bootFetch; }
-    assert.deepEqual(opened, ["POST"]);
-    assert.equal(store.state.sessionId, "conv1");
-
-    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
-      { id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false },
-    ] }], { primePanelAgent: "labrat" });
-    await new Promise(resolve => setTimeout(resolve, 10));
-    const restored = [];
-    globalThis.fetch = async (input, options) => {
-      if (String(input) === "/api/sessions/run3/restore") {
-        restored.push(options?.method);
-        state.projects.find(p => p.id === "p1").sessions.push({ id: "run3", title: "labrat: closed", agent: "labrat", agentKind: "run", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] });
-        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-      }
-      return bootFetch(input, options);
-    };
-    try {
-      panel().querySelector("[data-act='prime-run'][data-id='run3']").click();
-      for (let i = 0; i < 50 && store.state.sessionId !== "run3"; i++) await new Promise(resolve => setTimeout(resolve, 10));
-    } finally {
-      globalThis.fetch = bootFetch;
-      const live = state.projects.find(p => p.id === "p1").sessions;
-      live.splice(live.findIndex(n => n.id === "run3"), 1);
-    }
-    assert.deepEqual(restored, ["POST"]);
-    assert.equal(store.state.sessionId, "run3");
-
-    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", runs: [
-      { id: "run4", name: "labrat: detached", started: "2026-11-20T08:00:00.000Z", running: false, failed: false },
-    ] }], { error: null, primePanelAgent: "labrat" });
-    await new Promise(resolve => setTimeout(resolve, 10));
-    globalThis.fetch = async (input, options) => {
-      if (String(input) !== "/api/sessions/run4/restore") return bootFetch(input, options);
-      state.projects.find(p => p.id === "p1").sessions.push({ id: "run4", title: "labrat: detached", agent: "labrat", agentKind: "run", contextId: "ctx-main", branch: "main", when: "now", streaming: false, children: [] });
-      return new Response(JSON.stringify({ ok: true, restored: false, syncError: "This conversation is not syncing: pi-sync is down. Try again." }), { status: 200, headers: { "content-type": "application/json" } });
-    };
-    try {
-      panel().querySelector("[data-act='prime-run'][data-id='run4']").click();
-      for (let i = 0; i < 50 && !store.state.error; i++) await new Promise(resolve => setTimeout(resolve, 10));
-      await new Promise(resolve => setTimeout(resolve, 30));
-    } finally {
-      globalThis.fetch = bootFetch;
-      const live = state.projects.find(p => p.id === "p1").sessions;
-      if (live.some(n => n.id === "run4")) live.splice(live.findIndex(n => n.id === "run4"), 1);
-    }
-    assert.match(store.state.error, /not syncing: pi-sync is down/);
-    assert.equal(store.state.sessionId, "run3", "the run that could not be opened is not selected");
-    assert.equal(panel().querySelector("[data-act='prime-run'][data-id='run4']").dataset.state, "done", "a finished run is done, not ended");
-    store.set({ error: null });
-
-    setPrimes([{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [
-      { id: "f1", due: "2026-11-24T18:00:00.000Z", note: "Check the <deploy> again" },
-      { id: "f2", due: "2026-11-25T08:00:00.000Z", note: "Look at the backup" },
-    ], runs: [{ id: "run3", name: "labrat: closed", started: "2026-11-21T08:00:00.000Z", running: false, failed: false }] }]);
-    const pending = () => [...panel().querySelectorAll(".prime-follow-up")];
-    assert.deepEqual(pending().map(r => [r.querySelector(".lbl").textContent, r.dataset.state]), [["Check the <deploy> again", "pending"], ["Look at the backup", "pending"]]);
-    assert.match(pending()[0].querySelector(".when").textContent, /^follow-up · /);
-    assert.equal(pending()[0].dataset.act, undefined, "a follow-up opens nothing");
-    const cancelButton = pending()[0].querySelector("button[data-act='cancel-follow-up']");
-    assert.deepEqual([cancelButton.dataset.agent, cancelButton.dataset.id], ["labrat", "f1"]);
-    assert.match(cancelButton.getAttribute("aria-label"), /^Cancel the follow-up due /);
-    const cancelled = [];
-    globalThis.fetch = async (input, options) => {
-      if (String(input).startsWith("/api/primes/")) { cancelled.push([options?.method, String(input)]); return new Response("{}", { status: 200, headers: { "content-type": "application/json" } }); }
-      if (String(input) === "/api/state") return new Response(JSON.stringify({ ...state, primes: [{ agent: "labrat", project: "labrat", conversation: "conv1", followUps: [{ id: "f2", due: "2026-11-25T08:00:00.000Z", note: "Look at the backup" }], runs: [] }] }), { status: 200, headers: { "content-type": "application/json" } });
-      return bootFetch(input, options);
-    };
-    try {
-      cancelButton.click();
-      for (let i = 0; i < 50 && pending().length !== 1; i++) await new Promise(resolve => setTimeout(resolve, 10));
-    } finally { globalThis.fetch = bootFetch; }
-    assert.deepEqual(cancelled, [["DELETE", "/api/primes/labrat/follow-ups/f1"]]);
-    assert.deepEqual(pending().map(r => r.querySelector("[data-act='cancel-follow-up']").dataset.id), ["f2"]);
-    assert.equal(store.state.sessionId, "run3", "cancelling opens nothing");
-
     const approved = [];
+    const cancelled = [];
+    let activeFollowUp = true;
     globalThis.fetch = async (input, options) => {
-      if (String(input).includes("/api/prime-runner/overview")) {
+      const url = String(input);
+      if (url.includes("/api/prime-runner/overview")) {
+        const runs = [
+          ...(activeFollowUp ? [{
+            run_id: "fu-1",
+            prime: "labrat",
+            workflow: "__follow_up__",
+            status: "queued",
+            created_at: "2026-11-24T17:00:00.000Z",
+            input: { due: "2026-11-24T18:00:00.000Z", note: "Check the <deploy> again" },
+            approvals: [],
+          }] : []),
+          {
+            run_id: "wf-1",
+            prime: "labrat",
+            workflow: "triage",
+            status: "waiting_approval",
+            created_at: "2026-11-24T16:00:00.000Z",
+            approvals: [{ status: "pending", prompt: "Restart pod?" }],
+          },
+        ];
         return new Response(JSON.stringify({
           configured: true,
           primes: [{ name: "labrat", schedule: "0 */12 * * *", timeZone: "UTC", workflows: [{ name: "triage", description: "Inspect failing pods" }] }],
-          runs: [{ run_id: "wf-1", workflow: "triage", status: "waiting_approval", approvals: [{ status: "pending", prompt: "Restart pod?" }] }],
+          runs,
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      if (String(input).includes("/api/prime-runner/runs/wf-1/approve")) {
+      if (url.includes("/api/prime-runner/primes/labrat/memory")) {
+        return new Response(JSON.stringify({ configured: true, core: "# Labrat Core", topics: [], inboxCount: 0 }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/api/prime-runner/runs/wf-1/approve")) {
         approved.push(options?.method);
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/api/prime-runner/runs/fu-1/cancel")) {
+        cancelled.push([options?.method, url]);
+        activeFollowUp = false;
+        return new Response(JSON.stringify({ ok: true, runId: "fu-1" }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return bootFetch(input, options);
     };
     try {
-      panel().querySelector("[data-act='refresh-prime-panel']").click();
+      // Clicking the prime row opens the prime panel directly (no legacy Open chat button).
+      primeRow.click();
       for (let i = 0; i < 50 && !panel().querySelector("[data-act='prime-approve']"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      const dialogNode = panel().querySelector(".session-picker");
+      assert.ok(dialogNode, "prime panel opens in the shared sheet shell");
+      assert.equal(panel().querySelector("[data-act='prime-open-chat']"), null, "legacy Open chat button is removed");
+      assert.doesNotMatch(panel().textContent, /PI_WEB_PRIME_RUNNER_URL/, "internal env var error text is not shown");
       assert.ok(panel().querySelector("[data-act='prime-run-now']"));
       assert.ok(panel().querySelector("[data-act='prime-run-workflow'][data-workflow='triage']"));
+
+      const pendingFollowUps = () => [...panel().querySelectorAll(".prime-follow-up")];
+      assert.deepEqual(pendingFollowUps().map(r => r.querySelector(".lbl").textContent), ["Check the <deploy> again"]);
+      pendingFollowUps()[0].querySelector("button[data-act='prime-cancel-run']").click();
+      for (let i = 0; i < 50 && pendingFollowUps().length !== 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.deepEqual(cancelled, [["POST", "/api/prime-runner/runs/fu-1/cancel"]]);
+
       panel().querySelector("[data-act='prime-approve'][data-run-id='wf-1']").click();
       for (let i = 0; i < 50 && !approved.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
       assert.deepEqual(approved, ["POST"]);
+
+      panel().querySelector("[data-act='prime-tab'][data-tab='memory']").click();
+      assert.equal(panel().querySelector(".session-picker"), dialogNode, "switching tabs patches in place without recreating the modal");
+      assert.match(panel().textContent, /Labrat Core/);
     } finally { globalThis.fetch = bootFetch; }
 
     setPrimes([], { primePanelAgent: null });

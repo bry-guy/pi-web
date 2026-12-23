@@ -81,8 +81,6 @@ export function register(api, deps) {
       endedChats: endedChats || [],
       remoteSessions: remoteSessions ? remoteSessions.list() : [],
       remoteMachines: remoteSessions ? remoteSessions.listMachines() : [],
-      // Run-door agents: each with its conversation (null until first opened) and its hidden runs.
-      primes: remote?.primes?.() || [],
     });
   });
 

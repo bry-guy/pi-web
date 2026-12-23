@@ -179,7 +179,7 @@ export function register(api, deps) {
       const name = typeof body.name === "string" ? body.name.trim() || null : null;
       const reporter = createOperationReporter({ id: operationRequestId(c, body), kind: "create-session", title: "Create session" });
       reporter.log({ type: "request", phase: "request", message: `POST /api/projects/${folder.name}/sessions` });
-      // A prime's run or conversation (run-door.js, prime-runner): the folder tells every session how it
+      // A prime's run or conversation (prime-runner): the folder tells every session how it
       // remembers (canonical memory when the worker has it, else notes.md).
       const prime = !!body.agent && ["run", "conversation"].includes(body.kind);
       if (prime) {
@@ -187,7 +187,7 @@ export function register(api, deps) {
         await importPrimeNotes(folder.path).catch(e => console.warn(`pi-web: could not import ${folder.name}/notes.md into memory: ${e.message}`));
       }
       const base = { projectId: folderId(folder.name), contextId: "folder", branch: null, workspacePath: folder.path, setup: null, setupNeeded: false };
-      // The follow-up tools only when web says it will collect their requests (run-door.js); a role run's web does not.
+      // Enable follow-up tools only when the caller (prime-runner) asks to collect them; role runs omit followUpDepth.
       const followUpDepth = prime && Number.isInteger(body.followUpDepth) && body.followUpDepth >= 0 ? body.followUpDepth : null;
       const { id: sessionId } = await sup.createSession({ cwd: folder.path, name, followUpDepth });
       hub.emit(sessionId, "session_created", { session: { id: sessionId, projectId: base.projectId, contextId: "folder", branch: null } });
