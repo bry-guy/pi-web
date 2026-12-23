@@ -56,19 +56,19 @@ spec:
             - name: WORKSPACE_IMAGE
               value: placeholder
             - name: WORKSPACE_ENV_CONFIGMAP
-              value: pi-ez-workspace-env
+              value: pi-web-workspace-env
             - name: WORKSPACE_IMAGE_PULL_SECRET
               value: ghcr-pull
             - name: WORKSPACE_STORAGE
               value: 20Gi
             - name: WORKSPACED_PROVIDER
               value: kubernetes
+            # Existing workers carry these labels and data directories; dropping them needs the
+            # worker migration, or the workers go unlisted and come back empty.
             - name: WORKSPACED_MANAGED_BY
               value: pi-ez-workspaced
             - name: WORKSPACED_LABEL_PREFIX
               value: pi-ez.dev
-            - name: WORKSPACED_SECRET_PREFIX
-              value: pi-ez
             - name: WORKSPACED_OPENSHELL_PREFIX
               value: pi-ez
             - name: WORKSPACED_HOME_DIR
@@ -86,10 +86,16 @@ spec:
               value: /etc/pi-workspaced/primes
             - name: WORKSPACED_AGENT_GRANTS_DIR
               value: /etc/pi-workspaced/agent-grants
-            # pi-web carries no Secrets by contract; network-policy.yaml admits
-            # only the pi-ez-web pod, which is the authentication boundary.
+            # workspaced owns OAuth refresh (persisted in pi-web-model-auth-oauth) and requires bearer auth.
+            - name: WORKSPACED_OWN_OAUTH
+              value: "1"
             - name: WORKSPACED_AUTH
-              value: network
+              value: token
+            - name: WORKSPACED_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: pi-workspaced-token
+                  key: WORKSPACED_TOKEN
             # One-way DMs from the dms relay on port 3151. No Secret = port closed.
             - name: WORKSPACED_DM_TOKEN
               valueFrom:
