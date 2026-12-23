@@ -167,6 +167,17 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.text === "ping"), true);
     assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/stop"), true);
 
+    // Slash commands ride the message route with an op, so the relay needs no new action.
+    const cList = await app.request("/sessions/r-1/commands");
+    assert.equal(cList.status, 200);
+    assert.deepEqual((await cList.json()).commands, []);
+    const cRun = await app.request("/sessions/r-1/command", { method: "POST", body: JSON.stringify({ text: "/reload", mode: "prompt" }) });
+    assert.equal(cRun.status, 200);
+    assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.op === "commands"), true);
+    assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.op === "command" && p.body.text === "/reload"), true);
+    const cBad = await app.request("/sessions/r-1/command", { method: "POST", body: JSON.stringify({ text: "reload" }) });
+    assert.equal(cBad.status, 400);
+
     // Streaming events flow onto the hub, including pi-summarize live working & summary lines.
     relay.emitEvent("r-1", { type: "turn_start" });
     relay.emitEvent("r-1", { type: "working_message", message: "Inspecting remote routes…" });
@@ -174,6 +185,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
       type: "summary",
       entry: { id: "sum-1", type: "custom", customType: "pi-summarize", data: { kind: "activity", text: "Inspecting remote routes…", toolCallIds: ["t1"] } },
     });
+    relay.emitEvent("r-1", { type: "notify", message: "engine: acp", level: "info" });
     relay.emitEvent("r-1", { type: "message_start", role: "assistant" });
     relay.emitEvent("r-1", { type: "text_delta", delta: "hi!" });
     relay.emitEvent("r-1", { type: "message_end", role: "assistant" });
@@ -182,6 +194,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     assert.equal(hubFrames.some(f => f.type === "extension_ui_working" && f.message === "Inspecting remote routes…"), true);
     assert.equal(hubFrames.some(f => f.type === "summary" && f.record?.text === "Inspecting remote routes…"), true);
     assert.equal(hubFrames.some(f => f.type === "text_delta" && f.delta === "hi!"), true);
+    assert.equal(hubFrames.some(f => f.type === "extension_ui_notify" && f.message === "engine: acp"), true);
 
     // Ask-user questionnaire stepper walks select + custom input, then submits rpiv answers.
     relay.emitEvent("r-1", {
