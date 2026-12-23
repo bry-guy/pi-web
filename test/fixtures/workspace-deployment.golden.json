@@ -87,10 +87,6 @@
                 "value": "/data/repos"
               },
               {
-                "name": "PI_WEB_GITHUB_AUTH_FILE",
-                "value": "/run/secrets/pi-ez-github/github-auth.json"
-              },
-              {
                 "name": "PI_WEB_MODEL_AUTH_FILE",
                 "value": "/run/secrets/pi-ez-model/auth.json"
               }
@@ -132,11 +128,6 @@
                 "mountPath": "/data"
               },
               {
-                "name": "github",
-                "mountPath": "/run/secrets/pi-ez-github",
-                "readOnly": true
-              },
-              {
                 "name": "model",
                 "mountPath": "/run/secrets/pi-ez-model",
                 "readOnly": true
@@ -149,14 +140,6 @@
             "name": "data",
             "persistentVolumeClaim": {
               "claimName": "ws-srvivor"
-            }
-          },
-          {
-            "name": "github",
-            "secret": {
-              "secretName": "pi-ez-github-auth",
-              "optional": true,
-              "defaultMode": 288
             }
           },
           {

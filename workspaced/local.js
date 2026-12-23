@@ -29,8 +29,8 @@ function writeAtomic(file, data) {
 export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, server = SERVER, maxRestarts = 3, restartWindowMs = 10 * 60_000, restartDelayMs = 1_000, log = console.log } = {}) {
   mkdirSync(root, { recursive: true });
   const registry = path.join(root, "workspaces.json");
-  const authFile = path.join(root, "github-auth.json");
   const modelAuthFile = path.join(root, "model-auth.json");
+  const modelAuthSourceFile = path.join(root, "model-auth-oauth.json");
   const procs = new Map();
   const crashes = new Map(); // name → { times: [ms], last: {reason, exitCode, signal, at}, fatal }
   const read = () => { try { return JSON.parse(readFileSync(registry, "utf8")); } catch { return {}; } };
@@ -73,7 +73,7 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
       stdio: "inherit",
       env: { ...process.env, PORT: String(port), PI_WEB_MODE: process.env.PI_WEB_MODE || "real",
         PI_WEB_HOME: path.join(dir, legacy ? "pi-ez-web" : "pi-web"), PI_CODING_AGENT_DIR: path.join(dir, legacy ? "pi-ez-agent" : "pi-agent"),
-        PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_GITHUB_AUTH_FILE: authFile, PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
+        PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
         WORKSPACED_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
         PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off",
         ...projectEnvironment(projectOf(repository), dir), ...extraEnv },
@@ -154,13 +154,16 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
       const child = procs.get(name);
       return child ? `http://127.0.0.1:${child.port}` : null;
     },
-    async setGitHubAuth(auth) {
-      if (auth) writeAtomic(authFile, JSON.stringify(auth));
-      else rmSync(authFile, { force: true });
-    },
     async setModelAuth(content) {
       if (content === null) rmSync(modelAuthFile, { force: true });
       else writeAtomic(modelAuthFile, content);
+    },
+    async getModelAuthSource() {
+      try { return readFileSync(modelAuthSourceFile, "utf8"); } catch { return null; }
+    },
+    async setModelAuthSource(content) {
+      if (content === null) rmSync(modelAuthSourceFile, { force: true });
+      else writeAtomic(modelAuthSourceFile, content);
     },
     stop() { const all = [...procs.values()]; procs.clear(); for (const child of all) child.kill("SIGTERM"); },
   };

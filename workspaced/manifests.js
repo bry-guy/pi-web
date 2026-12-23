@@ -20,9 +20,8 @@ export function workspaceNaming(env = {}) {
     pinAnnotation: `${labelPrefix}/keep-awake`,
     grantAnnotation: `${labelPrefix}/grant`,
     egressLabel: `${labelPrefix}/egress`,
-    githubSecret: `${secretPrefix}-github-auth`,
-    githubDir: `/run/secrets/${secretPrefix}-github`,
     modelSecret: `${secretPrefix}-model-auth`,
+    modelOAuthSecret: `${secretPrefix}-model-auth-oauth`,
     modelDir: `/run/secrets/${secretPrefix}-model`,
     openshellManagedLabel: `${openshellPrefix}-managed-by`,
     openshellNameLabel: `${openshellPrefix}-workspace`,
@@ -44,8 +43,8 @@ export const REPO_ANNOTATION = DEFAULT_NAMING.repoAnnotation;
 export const PIN_ANNOTATION = DEFAULT_NAMING.pinAnnotation;
 export const GRANT_ANNOTATION = DEFAULT_NAMING.grantAnnotation;
 export const EGRESS_LABEL = DEFAULT_NAMING.egressLabel;
-export const GITHUB_SECRET = DEFAULT_NAMING.githubSecret;
 export const MODEL_SECRET = DEFAULT_NAMING.modelSecret;
+export const MODEL_OAUTH_SECRET = DEFAULT_NAMING.modelOAuthSecret;
 
 // Kubernetes quantities ("250m", "512Mi", "123456789n") as base units: cores, bytes.
 const SUFFIX = { n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
@@ -105,7 +104,6 @@ export function workerEnv({ name, repository, naming = DEFAULT_NAMING }) {
     ["PI_SYNC_REMOTE_CONTROL", "off"],
     ["HOME", naming.homeDir], ["XDG_CONFIG_HOME", `${naming.homeDir}/.config`], ["XDG_DATA_HOME", `${naming.homeDir}/.local/share`], ["XDG_CACHE_HOME", `${naming.homeDir}/.cache`],
     ["PI_WEB_HOME", naming.webDir], ["PI_CODING_AGENT_DIR", naming.agentDir], ["PI_WEB_REPOS_ROOT", `${DATA}/repos`],
-    ["PI_WEB_GITHUB_AUTH_FILE", `${naming.githubDir}/github-auth.json`],
     ["PI_WEB_MODEL_AUTH_FILE", `${naming.modelDir}/auth.json`],
   ].map(([n, value]) => ({ name: n, value }));
   for (const [n, value] of Object.entries(projectEnvironment(projectOf(repository), DATA))) {
@@ -136,7 +134,7 @@ export function deploymentManifest({ name, repository, image, grant = { name: "d
     // liveness then restarts a worker that stops answering for a minute.
     startupProbe: { httpGet: { path: "/api/health", port: WORKSPACE_PORT }, periodSeconds: 1, failureThreshold: 300 },
     livenessProbe: { httpGet: { path: "/api/health", port: WORKSPACE_PORT }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 },
-    volumeMounts: [{ name: "data", mountPath: DATA }, { name: "github", mountPath: naming.githubDir, readOnly: true }, { name: "model", mountPath: naming.modelDir, readOnly: true }],
+    volumeMounts: [{ name: "data", mountPath: DATA }, { name: "model", mountPath: naming.modelDir, readOnly: true }],
   }];
   return {
     apiVersion: "apps/v1", kind: "Deployment",
@@ -156,8 +154,6 @@ export function deploymentManifest({ name, repository, image, grant = { name: "d
           containers,
           volumes: [
             { name: "data", persistentVolumeClaim: { claimName: `ws-${name}` } },
-            // Optional so workspaces start before the first web login; kubelet refreshes it after.
-            { name: "github", secret: { secretName: naming.githubSecret, optional: true, defaultMode: 0o440 } },
             { name: "model", secret: { secretName: naming.modelSecret, optional: true, defaultMode: 0o440 } },
           ],
         },

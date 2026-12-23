@@ -164,7 +164,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
   const naming = config?.naming || DEFAULT_NAMING;
   const env = [
     ...workerEnv({ name, repository, naming }), { name: "HOST", value: "127.0.0.1" },
-    // Every sandbox, with or without a model: the worker offers no role runner inside one (server/role-runner.js).
+    // Mark OpenShell workers so sandbox-specific paths can detect them.
     { name: "PI_WEB_SANDBOX", value: "1" },
     ...(model ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: naming.placeholderFile }] : []),
     ...(grant?.packages?.length ? [{ name: "PI_WEB_PACKAGES", value: JSON.stringify(grant.packages) }] : []),
@@ -530,8 +530,6 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
         ...(error ? { error: { code: "openshell_tls_unavailable", message: `OpenShell client certificate unusable: ${error}` } } : {}),
       };
     },
-    // shortcut: no GitHub login for sandbox workers; add one when a role needs it.
-    async setGitHubAuth() {},
     // Never waits on the CLI: the feed runs in the background and failures are retried by the next tick.
     async setModelAuth(content) {
       modelAuth = content;
@@ -651,7 +649,6 @@ export function withOpenShell(primary, openshell, { log = console.log, refreshMs
     },
     upstream: name => ownerOf(name).upstream(name),
     async consolidate(name, opts) { return openshell.consolidate(name, opts); },
-    async setGitHubAuth(auth) { await primary.setGitHubAuth(auth); await openshell.setGitHubAuth(auth); },
     async setModelAuth(content) {
       await primary.setModelAuth(content);
       try { await openshell.setModelAuth(content); } catch (e) { log(`workspaced: OpenShell model feed failed: ${e.message}`); }

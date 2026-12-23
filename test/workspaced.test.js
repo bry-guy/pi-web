@@ -36,12 +36,15 @@ test("workers run one unprivileged container and never ask for a runtime class",
   assert.equal(spec.serviceAccountName, "ws-x");
 });
 
-test("workers mount the shared GitHub login read-only and optionally", () => {
+test("workers mount only the shared model login read-only and optionally, never GitHub auth", () => {
   const spec = deploymentManifest({ name: "x", repository: "a/x", image: "img" }).spec.template.spec;
-  const vol = spec.volumes.find(v => v.name === "github");
-  assert.equal(vol.secret.secretName, "pi-web-github-auth");
+  assert.equal(spec.volumes.find(v => v.name === "github"), undefined);
+  assert.equal(spec.containers[0].volumeMounts.find(m => m.name === "github"), undefined);
+  assert.equal(spec.containers[0].env.find(e => e.name === "PI_WEB_GITHUB_AUTH_FILE"), undefined);
+  const vol = spec.volumes.find(v => v.name === "model");
+  assert.equal(vol.secret.secretName, "pi-web-model-auth");
   assert.equal(vol.secret.optional, true);
-  assert.ok(spec.containers[0].volumeMounts.find(m => m.name === "github").readOnly);
+  assert.ok(spec.containers[0].volumeMounts.find(m => m.name === "model").readOnly);
 });
 
 function fakeKube(routes = {}) {
@@ -81,13 +84,6 @@ test("kubernetes create is idempotent for chats, refuses retired repo workers, a
   assert.equal((await app.request("/v1/workspaces", json({ project: "../etc" }))).status, 400);
 });
 
-test("kubernetes GitHub auth goes to the shared Secret", async () => {
-  const kube = fakeKube({ "PUT /api/v1/namespaces/pi-workspaced/secrets/pi-web-github-auth": { status: 200, body: {} } });
-  const app = createWorkspaced({ provider: kubernetesProvider({ kube, config: kubernetesConfig({}) }), token: TOKEN });
-  assert.equal((await app.request("/v1/github-auth", { ...json({ accessToken: "t" }), method: "PUT" })).status, 200);
-  assert.ok(kube.calls.some(([m, p]) => m === "PUT" && p.endsWith("/pi-web-github-auth")));
-});
-
 test("local provider keeps a worker's existing pi-ez-web and pi-ez-agent dirs", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "workspaced-"));
   mkdirSync(path.join(root, "old", "pi-ez-web"), { recursive: true });
@@ -114,8 +110,9 @@ test("local provider persists workspaces, spawns workers, and writes auth 0600",
   assert.equal(spawned[0].PI_WEB_PRESTART_COMMAND, "", "extra worker env applies");
   assert.match(provider.upstream("srvivor"), /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.deepEqual(await provider.list(), [{ name: "srvivor", repository: "bry-guy/srvivor", grant: "default", ready: true, state: "running", problem: null, pinned: false }]);
-  await provider.setGitHubAuth({ accessToken: "t" });
-  assert.equal(statSync(path.join(root, "github-auth.json")).mode & 0o777, 0o600);
+  await provider.setModelAuthSource('{"anthropic":{"type":"oauth","refresh":"r"}}');
+  assert.equal(statSync(path.join(root, "model-auth-oauth.json")).mode & 0o777, 0o600);
+  assert.equal(await provider.getModelAuthSource(), '{"anthropic":{"type":"oauth","refresh":"r"}}');
   await assert.rejects(provider.create({ name: "srvivor", repository: "x/srvivor" }), { code: "workspace_name_taken" });
   const again = localProvider({ root, spawnImpl });
   await again.init();

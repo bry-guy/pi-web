@@ -103,6 +103,28 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     }
   }
 
+  async function getHomeSecretFile(name, key) {
+    const path = `${core("secrets", home)}/${name}`;
+    const res = await kube.request("GET", path);
+    if (res.status === 404) return null;
+    if (res.status >= 300) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
+    const raw = res.body?.data?.[key];
+    return typeof raw === "string" ? Buffer.from(raw, "base64").toString("utf8") : null;
+  }
+
+  async function putHomeSecretFile(name, key, content) {
+    const path = `${core("secrets", home)}/${name}`;
+    if (content === null) {
+      const res = await kube.request("DELETE", path);
+      if (res.status >= 300 && res.status !== 404) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
+      return;
+    }
+    const secret = { apiVersion: "v1", kind: "Secret", metadata: { name }, type: "Opaque", stringData: { [key]: content } };
+    let res = await kube.request("PUT", path, secret);
+    if (res.status === 404) res = await kube.request("POST", core("secrets", home), secret);
+    if (res.status >= 300) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
+  }
+
   async function create(path, manifest) {
     const res = await kube.request("POST", path, manifest);
     if (res.status === 409 || (res.status >= 200 && res.status < 300)) return;
@@ -272,7 +294,8 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
       await patch(name, { spec: { replicas: 1 } });
     },
     upstream: name => `http://ws-${name}.${located.get(name) || home}.svc.cluster.local:${WORKSPACE_PORT}`,
-    setGitHubAuth: auth => putSecretFile(naming.githubSecret, "github-auth.json", auth ? JSON.stringify(auth) : null),
     setModelAuth: content => putSecretFile(naming.modelSecret, "auth.json", content),
+    getModelAuthSource: () => getHomeSecretFile(naming.modelOAuthSecret, "auth.json"),
+    setModelAuthSource: content => putHomeSecretFile(naming.modelOAuthSecret, "auth.json", content),
   };
 }

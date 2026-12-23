@@ -7,6 +7,7 @@ import { CHATS_WORKSPACE, validName } from "./manifests.js";
 import { grantAllows, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
 import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createAgentGrantsLoader, mergeAgentGrants } from "./agent-grants.js";
+import { createModelAuthManager } from "./model-auth.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
@@ -21,7 +22,7 @@ function tokenMatches(header, token) {
 // workspaced: manages codeless chats, primes, and OpenShell role sandboxes,
 // holds grants, and routes API traffic to each workspace's worker.
 // auth "network" means a NetworkPolicy admits only web; otherwise a bearer token.
-export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
+export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, modelAuth = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
   if (auth !== "network" && !token) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
   const currentGrants = () => (typeof grants === "function" ? grants() : grants);
   const app = new Hono();
@@ -175,21 +176,22 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     return c.json({ ok: true, grant: grant.name });
   }));
 
-  app.put("/v1/github-auth", async c => {
-    const body = await c.req.json().catch(() => null);
-    await provider.setGitHubAuth(body?.accessToken ? body : null);
-    return c.json({ ok: true });
-  });
+  app.get("/v1/model-auth/status", c => c.json(modelAuth ? modelAuth.status() : { owned: false, providers: [] }));
 
-  // Body is web's Pi auth.json verbatim; workers link their auth.json to it.
-  app.put("/v1/model-auth", async c => {
+  const updateModelAuth = async (c, { merge = false } = {}) => {
     const content = await c.req.text();
     let parsed;
     try { parsed = JSON.parse(content); } catch { parsed = null; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return c.json({ error: "invalid_model_auth" }, 400);
+    if (modelAuth) {
+      const result = await modelAuth.put(content, { merge });
+      return c.json(result);
+    }
     await provider.setModelAuth(content);
-    return c.json({ ok: true });
-  });
+    return c.json({ ok: true, owned: false });
+  };
+  app.put("/v1/model-auth", c => updateModelAuth(c, { merge: false }));
+  app.patch("/v1/model-auth", c => updateModelAuth(c, { merge: true }));
 
   app.all("/v1/workspaces/:name/api/*", async c => {
     const name = c.req.param("name");
@@ -270,7 +272,17 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
   const lifecycle = createLifecycle({ provider, idleMs: idleMinutes * 60_000, maxAwake });
-  const app = createWorkspaced({ provider, grants: getGrants, primes, lifecycle, token, auth });
+  const ownOAuth = ["1", "true", "yes", "on"].includes(String(env.WORKSPACED_OWN_OAUTH || "").trim().toLowerCase());
+  const modelAuth = createModelAuthManager({
+    ownOAuth,
+    storage: {
+      read: () => raw.getModelAuthSource?.() ?? null,
+      write: content => raw.setModelAuthSource?.(content),
+    },
+    publish: content => provider.setModelAuth(content),
+  });
+  await modelAuth.init();
+  const app = createWorkspaced({ provider, grants: getGrants, primes, modelAuth, lifecycle, token, auth });
   // Existing workers keep the manifest they were created with; re-apply the current one (Kubernetes
   // only rolls a worker whose template actually changed, e.g. new env).
   const refreshGrants = async () => {
@@ -280,7 +292,7 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
       if (grant && !w.provider) await provider.setGrant(w.name, grant).catch(e => console.warn(`workspaced: could not refresh ${w.name}: ${e.message}`));
     }
   };
-  return { app, provider: raw, refreshGrants };
+  return { app, provider: raw, modelAuth, refreshGrants };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

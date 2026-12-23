@@ -92,7 +92,6 @@ function fakePrimary(names = ["plain"]) {
     remove: async name => { calls.push(["remove", name]); },
     setPinned: async name => { calls.push(["pin", name]); },
     upstream: name => `http://primary/${name}`,
-    setGitHubAuth: async () => { calls.push(["github"]); },
     setModelAuth: async () => { calls.push(["model"]); },
   };
 }
@@ -134,7 +133,7 @@ test("the deployed workspaced env keeps the legacy OpenShell labels, annotations
   const args = createArgs({ name: "agent", repository: "project:agent", grant: { name: "sandboxed" }, config, policyFile: "/p.yaml", model: true });
   for (const a of ["pi-ez-managed-by=pi-ez-workspaced", "pi-ez-workspace=agent", "pi-ez-grant=sandboxed", "pi-ez-image=img", "pi-ez-repository=project:agent",
     "HOME=/data/pi-ez-operator-home", "PI_WEB_HOME=/data/pi-ez-web", "PI_CODING_AGENT_DIR=/data/pi-ez-agent",
-    "PI_WEB_GITHUB_AUTH_FILE=/run/secrets/pi-ez-github/github-auth.json", "PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-ez-agent/openshell-placeholder"]) {
+    "PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-ez-agent/openshell-placeholder"]) {
     assert.ok(args.includes(a), a);
   }
   assert.ok(args.some(a => a.startsWith("pi-ez-spec=")));
@@ -256,7 +255,6 @@ test("openshell scale stops and starts, restart is stop + start, remove keeps th
   assert.deepEqual(acts(), ["stop ws-agent", "start ws-agent", "stop ws-agent", "start ws-agent"]);
   await provider.setPinned("agent", true);
   assert.equal((await provider.list())[0].pinned, true);
-  await provider.setGitHubAuth({ accessToken: "t" });
   await provider.setModelAuth("{}");
   assert.deepEqual(provider.upstream("agent"), { url: "http://127.0.0.1:8080", headers: { host: "default--ws-agent.openshell.localhost:8080" } });
   await provider.remove("agent", { purge: true });
@@ -295,8 +293,6 @@ test("workspaced routes each worker to its provider, merges lists, and keeps nam
   assert.equal((await app.request("/v1/workspaces/agent", { method: "DELETE", headers: auth })).status, 200);
   assert.ok(cli.calls.some(a => a.join(" ") === "sandbox delete ws-agent"));
   assert.ok(!primary.calls.some(c => c[0] === "remove"));
-  await provider.setGitHubAuth({ accessToken: "t" });
-  assert.ok(primary.calls.some(c => c[0] === "github"), "the primary still gets the GitHub login");
   lifecycle.stop();
 });
 
@@ -628,7 +624,7 @@ test("model feed failures stay out of logs' secrets, retry on the tick, and neve
   assert.ok(!cli.calls.some(a => a[1] === "exec"), "no reconcile without a stored login");
 
   // A provider that throws is logged; the primary has still stored the login.
-  const throwing = { list: async () => [], setModelAuth: async () => { throw new Error("boom"); }, setGitHubAuth: async () => {} };
+  const throwing = { list: async () => [], setModelAuth: async () => { throw new Error("boom"); } };
   const other = fakePrimary();
   await withOpenShell(other, throwing, { refreshMs: 0, log: m => logs.push(m) }).setModelAuth("{}");
   assert.deepEqual(other.calls, [["model"]]);

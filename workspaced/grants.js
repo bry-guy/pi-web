@@ -11,8 +11,7 @@
 //                   "providers": ["labrat-kube"], "environment": { "TZ": "UTC" },
 //                   "packages": ["npm:@gotgenes/pi-anthropic-auth@3.4.4"] } }
 //
-// A grant with "role": "<repo>/<role>" is that role's worker for role_agent (server/role-runs.js): an OpenShell
-// sandbox, locked to the projects in `repos` ("project:<calling project>-<grant name>").
+// A grant with "role": "<repo>/<role>" is an OpenShell sandbox locked to the projects in `repos`.
 import { workerEnv } from "./manifests.js";
 
 const K8S_NAME = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
