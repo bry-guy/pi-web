@@ -208,8 +208,9 @@ export function parsePin(entry) {
   return { name, digest };
 }
 
-function readPermissionFiles(dir) {
+export function readPermissionFiles(dir) {
   const catalog = new Map();
+  if (!dir || !existsSync(dir)) return catalog;
   const permsSubdir = path.join(dir, "permissions");
   if (existsSync(permsSubdir)) {
     for (const file of readdirSync(permsSubdir).sort()) {
@@ -231,6 +232,67 @@ function readPermissionFiles(dir) {
   return catalog;
 }
 
+export function compilePinnedPermissions(
+  pins,
+  catalog,
+  { label = "grant", serviceUrls, extraEnvironment = {}, extraPackages = [], extraMiddlewares = [] } = {},
+) {
+  if (!Array.isArray(pins)) throw new Error(`${label}: permissions must be a list of <name>@<sha256> pins`);
+  if (!(catalog instanceof Map)) throw new Error(`${label}: permission catalog is not loaded`);
+  const urlMap = serviceUrls ?? loadClusterServiceUrls();
+  const resolvedPerms = [];
+  for (const pin of pins) {
+    if (typeof pin !== "string") throw new Error(`${label}: invalid permission pin`);
+    const { name, digest } = parsePin(pin);
+    const def = catalog.get(name);
+    if (!def) throw new Error(`${label} references unknown permission "${name}"`);
+    const actual = permissionDigest(def);
+    if (actual !== digest) {
+      throw new Error(`${label} pin mismatch for "${name}" (pinned ${digest.slice(0, 12)}, actual ${actual.slice(0, 12)})`);
+    }
+    resolvedPerms.push(def);
+  }
+
+  const providers = [...new Set(resolvedPerms.flatMap((p) => p.providers))].sort();
+  const runnerServiceEnv = {};
+  for (const prov of providers) {
+    if (urlMap[prov]) Object.assign(runnerServiceEnv, urlMap[prov]);
+  }
+  const egress = resolvedPerms.flatMap((p) =>
+    p.egress.map((e) => ({
+      host: e.host,
+      port: e.port,
+      ...(e.rules?.length ? { rules: e.rules } : { access: e.access }),
+      ...(e.binaries?.length ? { binaries: e.binaries } : {}),
+      ...(e.allowEncodedSlash ? { allowEncodedSlash: true } : {}),
+    })),
+  );
+  const environment = Object.assign(
+    {},
+    runnerServiceEnv,
+    ...resolvedPerms.map((p) => p.environment || {}),
+    extraEnvironment && typeof extraEnvironment === "object" ? extraEnvironment : {},
+  );
+  const packages = [
+    ...new Set([
+      ...resolvedPerms.flatMap((p) => p.packages || []),
+      ...asArray(extraPackages).map((p) => String(p).trim()).filter(Boolean),
+    ]),
+  ];
+  const middlewares = [
+    ...resolvedPerms.flatMap((p) => p.middlewares || []),
+    ...asArray(extraMiddlewares),
+  ];
+
+  return {
+    providers,
+    egress,
+    environment,
+    packages,
+    ...(middlewares.length ? { middlewares } : {}),
+  };
+}
+
 function rolePermissions(entry) {
   if (Array.isArray(entry)) return entry;
   if (entry && typeof entry === "object" && Array.isArray(entry.permissions)) return entry.permissions;
@@ -243,7 +305,7 @@ function safeGrantName(project, roleId, explicitName) {
   return slug.slice(0, 63).replace(/-+$/, "");
 }
 
-export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
+export function loadAgentGrantsDir(dir, { serviceUrls, catalog: providedCatalog } = {}) {
   const grantsPath = path.join(dir, "grants.json");
   if (!existsSync(grantsPath)) return {};
   const raw = JSON.parse(readFileSync(grantsPath, "utf8"));
@@ -254,7 +316,7 @@ export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
     throw new Error(`agent-grants: projects must be an object in ${grantsPath}`);
   }
   const urlMap = serviceUrls ?? loadClusterServiceUrls();
-  const catalog = readPermissionFiles(dir);
+  const catalog = providedCatalog ?? readPermissionFiles(dir);
   const compiledRaw = { [DEFAULT_GRANT]: { anyProject: true } };
 
   for (const [project, pSpec] of Object.entries(raw.projects)) {
@@ -270,53 +332,19 @@ export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
         : {};
       if (webOpts.enabled === false) continue;
 
-      const resolvedPerms = [];
-      for (const pin of pins) {
-        const { name, digest } = parsePin(pin);
-        const def = catalog.get(name);
-        if (!def) throw new Error(`agent-grants: ${project}/${roleId} references unknown permission "${name}"`);
-        const actual = permissionDigest(def);
-        if (actual !== digest) {
-          throw new Error(`agent-grants: ${project}/${roleId} pin mismatch for "${name}" (pinned ${digest.slice(0, 12)}, actual ${actual.slice(0, 12)})`);
-        }
-        resolvedPerms.push(def);
-      }
+      const compiled = compilePinnedPermissions(pins, catalog, {
+        label: `agent-grants: ${project}/${roleId}`,
+        serviceUrls: urlMap,
+        extraEnvironment: webOpts.environment,
+        extraPackages: webOpts.packages,
+        extraMiddlewares: webOpts.middlewares,
+      });
 
       const grantName = safeGrantName(project, roleId, webOpts.grantName);
       if (!grantName || grantName === DEFAULT_GRANT) {
         throw new Error(`agent-grants: invalid grantName "${grantName}" for ${project}/${roleId}`);
       }
 
-      const providers = [...new Set(resolvedPerms.flatMap((p) => p.providers))].sort();
-      const runnerServiceEnv = {};
-      for (const prov of providers) {
-        if (urlMap[prov]) Object.assign(runnerServiceEnv, urlMap[prov]);
-      }
-      const egress = resolvedPerms.flatMap((p) =>
-        p.egress.map((e) => ({
-          host: e.host,
-          port: e.port,
-          ...(e.rules?.length ? { rules: e.rules } : { access: e.access }),
-          ...(e.binaries?.length ? { binaries: e.binaries } : {}),
-          ...(e.allowEncodedSlash ? { allowEncodedSlash: true } : {}),
-        })),
-      );
-      const environment = Object.assign(
-        {},
-        runnerServiceEnv,
-        ...resolvedPerms.map((p) => p.environment || {}),
-        webOpts.environment && typeof webOpts.environment === "object" ? webOpts.environment : {},
-      );
-      const packages = [
-        ...new Set([
-          ...resolvedPerms.flatMap((p) => p.packages || []),
-          ...asArray(webOpts.packages).map((p) => String(p).trim()).filter(Boolean),
-        ]),
-      ];
-      const middlewares = [
-        ...resolvedPerms.flatMap((p) => p.middlewares || []),
-        ...asArray(webOpts.middlewares),
-      ];
       const repoRef = `project:${project}-${grantName}`;
       const description =
         (roleSpec && typeof roleSpec === "object" && !Array.isArray(roleSpec) && typeof roleSpec.description === "string"
@@ -327,11 +355,7 @@ export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
         repos: [repoRef],
         role: roleId,
         provider: "openshell",
-        providers,
-        egress,
-        environment,
-        packages,
-        ...(middlewares.length ? { middlewares } : {}),
+        ...compiled,
         ...(webOpts.memory === true ? { memory: true } : {}),
         description,
       };
@@ -357,20 +381,21 @@ export function loadAgentGrantsDir(dir, { serviceUrls } = {}) {
 
 export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now, serviceUrls } = {}) {
   let checked = -Infinity;
-  let state = { sig: null, grants: {}, error: null };
+  let state = { sig: null, grants: {}, catalog: new Map(), error: null };
 
   function load() {
     if (!dir) return;
     try {
       if (!existsSync(dir)) {
-        if (state.sig !== "missing") state = { sig: "missing", grants: {}, error: null };
+        if (state.sig !== "missing") state = { sig: "missing", grants: {}, catalog: new Map(), error: null };
         return;
       }
       const sig = walkStats(dir).join("|");
       if (sig === state.sig) return;
-      const grants = loadAgentGrantsDir(dir, { serviceUrls });
+      const catalog = readPermissionFiles(dir);
+      const grants = loadAgentGrantsDir(dir, { serviceUrls, catalog });
       if (state.error) log(`workspaced: agent-grants directory ${dir} loaded cleanly (${Object.keys(grants).length} grant(s))`);
-      state = { sig, grants, error: null };
+      state = { sig, grants, catalog, error: null };
     } catch (error) {
       const message = error?.message || String(error);
       if (message !== state.error) log(`workspaced: could not load agent-grants from ${dir}: ${message}`);
@@ -382,13 +407,13 @@ export function createAgentGrantsLoader(dir, { log = console.log, checkMs = 15_0
     get() {
       const t = now();
       if (t - checked >= checkMs) { checked = t; load(); }
-      return { grants: state.grants, error: state.error };
+      return { sig: state.sig, grants: state.grants, catalog: state.catalog, error: state.error };
     },
     reload() {
       checked = now();
       state.sig = null;
       load();
-      return { grants: state.grants, error: state.error };
+      return { sig: state.sig, grants: state.grants, catalog: state.catalog, error: state.error };
     },
   };
 }

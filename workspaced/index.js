@@ -6,7 +6,7 @@ import { createLifecycle, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle
 import { CHATS_WORKSPACE, validName } from "./manifests.js";
 import { grantAllows, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
 import { createPrimesLoader, mergeGrants } from "./primes.js";
-import { createAgentGrantsLoader, mergeAgentGrants } from "./agent-grants.js";
+import { createAgentGrantsLoader, loadClusterServiceUrls, mergeAgentGrants } from "./agent-grants.js";
 import { createModelAuthManager } from "./model-auth.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 
@@ -261,8 +261,11 @@ async function providerFromEnv(grants, env = process.env, localOptions = {}) {
 // gateway below and the one web embeds (embedded.js).
 export async function workspacedFromEnv(env = process.env, { token = env.WORKSPACED_TOKEN, auth = env.WORKSPACED_AUTH, local = {} } = {}) {
   const staticGrants = parseGrants(env.WORKSPACED_GRANTS || "");
-  const primes = env.WORKSPACED_PRIMES_DIR ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR) : null;
-  const agentGrants = env.WORKSPACED_AGENT_GRANTS_DIR ? createAgentGrantsLoader(env.WORKSPACED_AGENT_GRANTS_DIR) : null;
+  const serviceUrls = loadClusterServiceUrls(env);
+  const agentGrants = env.WORKSPACED_AGENT_GRANTS_DIR ? createAgentGrantsLoader(env.WORKSPACED_AGENT_GRANTS_DIR, { serviceUrls }) : null;
+  const primes = env.WORKSPACED_PRIMES_DIR
+    ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR, { getPermissionCatalog: agentGrants ? () => agentGrants.get() : null, serviceUrls })
+    : null;
   const getGrants = () => mergeAgentGrants(mergeGrants(staticGrants, primes?.get().grants), agentGrants?.get().grants);
   const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.

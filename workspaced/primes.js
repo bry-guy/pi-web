@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
+import { compilePinnedPermissions, parsePin } from "./agent-grants.js";
 import { DEFAULT_GRANT, parseGrants } from "./grants.js";
 
 const K8S_NAME = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
@@ -44,7 +45,7 @@ function loadWorkflowMeta(primeDir) {
 }
 
 /** Parse one prime definition from raw text inputs into { prime, grant }. Throws on invalid schema. */
-export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, workflows = [] }) {
+export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, workflows = [] }, { permissionCatalog = null, serviceUrls = null } = {}) {
   const raw = YAML.parse(primeYamlText);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${folderName}/prime.yaml must be a YAML mapping`);
   const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : folderName;
@@ -53,12 +54,49 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
     throw new Error(`${name}.roles must be a list of <repo>/<role> names`);
   }
   if (raw.memory != null && typeof raw.memory !== "boolean") throw new Error(`${name}.memory must be true or false`);
+  if (raw.permissions != null && raw.grant != null) {
+    throw new Error(`${name}: cannot set both permissions and legacy inline grant`);
+  }
   if (raw.grant != null && (typeof raw.grant !== "object" || Array.isArray(raw.grant))) {
     throw new Error(`${name}.grant must be an object`);
   }
-  const grantSpec = raw.grant || {};
-  if (grantSpec.role != null) throw new Error(`${name}.grant cannot declare a role`);
-  if (grantSpec.anyProject) throw new Error(`${name}.grant cannot set anyProject`);
+
+  let grantSpec;
+  let permissionNames = null;
+  if (raw.permissions != null) {
+    if (!Array.isArray(raw.permissions) || !raw.permissions.every(p => typeof p === "string")) {
+      throw new Error(`${name}.permissions must be a list of <name>@<sha256> pins`);
+    }
+    if (!(permissionCatalog instanceof Map)) {
+      throw new Error(`${name}.permissions requires a loaded permission catalog (WORKSPACED_AGENT_GRANTS_DIR)`);
+    }
+    if (raw.packages != null && (!Array.isArray(raw.packages) || !raw.packages.every(p => typeof p === "string" && p.trim()))) {
+      throw new Error(`${name}.packages must be a list of strings`);
+    }
+    let extraEnvironment = {};
+    if (raw.environment != null) {
+      if (typeof raw.environment !== "object" || Array.isArray(raw.environment)) {
+        throw new Error(`${name}.environment must be a mapping`);
+      }
+      extraEnvironment = Object.fromEntries(Object.entries(raw.environment).map(([k, v]) => [k, String(v)]));
+    }
+    if (raw.middlewares != null && !Array.isArray(raw.middlewares)) {
+      throw new Error(`${name}.middlewares must be a list`);
+    }
+    grantSpec = compilePinnedPermissions(raw.permissions, permissionCatalog, {
+      label: `prime ${name}`,
+      serviceUrls: serviceUrls ?? undefined,
+      extraEnvironment,
+      extraPackages: raw.packages || [],
+      extraMiddlewares: raw.middlewares || [],
+    });
+    permissionNames = raw.permissions.map(p => parsePin(p).name);
+  } else {
+    grantSpec = raw.grant || {};
+    if (grantSpec.role != null) throw new Error(`${name}.grant cannot declare a role`);
+    if (grantSpec.anyProject) throw new Error(`${name}.grant cannot set anyProject`);
+  }
+
   const memory = raw.memory ?? grantSpec.memory ?? true;
   const parsed = parseGrants(JSON.stringify({
     [DEFAULT_GRANT]: { anyProject: true },
@@ -80,6 +118,7 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
       schedule: typeof raw.schedule === "string" && raw.schedule.trim() ? raw.schedule.trim() : null,
       timeZone: typeof raw.timeZone === "string" && raw.timeZone.trim() ? raw.timeZone.trim() : null,
       roles: raw.roles || [],
+      ...(permissionNames ? { permissions: permissionNames } : {}),
       memory,
       grant: name,
       hasBrief,
@@ -90,16 +129,16 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
 }
 
 /** Parse one prime folder into { prime, grant }. Throws on invalid schema. */
-export function loadPrimeDir(primeDir, folderName) {
+export function loadPrimeDir(primeDir, folderName, opts = {}) {
   return parsePrimeSpec(folderName, {
     primeYamlText: readFileSync(path.join(primeDir, "prime.yaml"), "utf8"),
     hasBrief: existsSync(path.join(primeDir, "brief.md")),
     workflows: loadWorkflowMeta(primeDir),
-  });
+  }, opts);
 }
 
 /** Loads all primes from `dir` with stat-based reload at most every `checkMs`. */
-export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now } = {}) {
+export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now, getPermissionCatalog = null, serviceUrls = null } = {}) {
   let checked = -Infinity;
   let state = { sig: null, primes: {}, grants: {}, error: null };
 
@@ -110,8 +149,14 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
         if (state.sig !== "missing") state = { sig: "missing", primes: {}, grants: {}, error: null };
         return;
       }
-      const sig = walkStats(dir).join("|");
+      const catalogState = typeof getPermissionCatalog === "function" ? getPermissionCatalog() : null;
+      const catalog = catalogState instanceof Map ? catalogState : (catalogState?.error ? null : catalogState?.catalog ?? null);
+      const catalogSig = catalogState instanceof Map
+        ? `map:${catalogState.size}`
+        : `${catalogState?.sig ?? ""}:${catalogState?.error ?? ""}`;
+      const sig = `${walkStats(dir).join("|")}||catalog:${catalogSig}`;
       if (sig === state.sig) return;
+      const parseOpts = { permissionCatalog: catalog, serviceUrls };
       const primes = {};
       const grants = {};
       const dirs = readdirSync(dir, { withFileTypes: true })
@@ -124,7 +169,7 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
         try { st = statSync(full); } catch { continue; }
         if (st.isDirectory()) {
           if (!existsSync(path.join(full, "prime.yaml"))) continue;
-          const loaded = loadPrimeDir(full, entry.name);
+          const loaded = loadPrimeDir(full, entry.name, parseOpts);
           primes[loaded.prime.name] = loaded.prime;
           grants[loaded.prime.name] = loaded.grant;
         } else if (st.isFile() && entry.name.includes("__")) {
@@ -148,7 +193,7 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
       }
       for (const [primeKey, bucket] of flat.entries()) {
         if (!bucket.primeYamlText || primes[primeKey]) continue;
-        const loaded = parsePrimeSpec(primeKey, bucket);
+        const loaded = parsePrimeSpec(primeKey, bucket, parseOpts);
         primes[loaded.prime.name] = loaded.prime;
         grants[loaded.prime.name] = loaded.grant;
       }
