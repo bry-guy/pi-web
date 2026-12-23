@@ -26,7 +26,7 @@ export function register(api, deps) {
     }
   });
 
-  // Deletes a session's file: web's retention sweep for a prime's old runs (run-door.js). Never a running one.
+  // Deletes a session's file (used by control-plane cleanup via workspaced). Never deletes a running session.
   api.post("/sessions/:id/delete", async c => {
     const id = c.req.param("id");
     try { await sup.deleteSession(id); }

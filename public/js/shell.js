@@ -139,11 +139,11 @@ export async function newPiProject() {
   }
 }
 
-const openingPrimes = new Set();
 function primeProjectNames(primes = store.state.primes) {
   const names = new Set();
   for (const p of primes || []) {
     if (p.project) names.add(p.project);
+    if (p.name) names.add(p.name);
     if (p.agent) names.add(p.agent);
   }
   return names;
@@ -151,65 +151,14 @@ function primeProjectNames(primes = store.state.primes) {
 
 export function activePrimeForSession(sessionId, project = null) {
   const primes = store.state.primes || [];
-  if (!primes.length) return null;
+  if (!primes.length || !project) return null;
   for (const prime of primes) {
-    if (sessionId && prime.conversation === sessionId) return { prime, kind: "conversation" };
-    if (sessionId && (prime.runs || []).some(r => r.id === sessionId)) return { prime, kind: "run" };
-  }
-  if (project) {
-    for (const prime of primes) {
-      if (prime.project && (project.group === prime.project || project.id === `pp-${prime.project}` || project.name === prime.project)) {
-        return { prime, kind: "session" };
-      }
+    const name = prime.project || prime.name || prime.agent;
+    if (name && (project.group === name || project.id === `pp-${name}` || project.name === name)) {
+      return { prime: { ...prime, agent: prime.agent || prime.name || name }, kind: "session" };
     }
   }
   return null;
-}
-
-export async function openPrime(agent) {
-  const prime = (store.state.primes || []).find(p => p.agent === agent);
-  if (!prime || openingPrimes.has(agent)) return false;
-  if (prime.conversation && selectSessionById(prime.conversation, { showOperation: true, expandTree: false })) return true;
-  openingPrimes.add(agent);
-  store.notify("state");
-  try {
-    const { id } = await api.primeConversation(agent);
-    await refreshState();
-    if (!selectSessionById(id, { expandTree: false })) selectSession(`pp-${prime.project}`, id);
-    return true;
-  } catch (err) {
-    store.setError(`Could not open ${agent}: ${err.error || err.message || err}`);
-    return false;
-  } finally {
-    openingPrimes.delete(agent);
-    store.notify("state");
-  }
-}
-
-export const openingRuns = new Set();
-export async function openRun(id) {
-  if (!id || openingRuns.has(id)) return false;
-  if (selectSessionById(id, { showOperation: true, expandTree: false })) return true;
-  openingRuns.add(id);
-  store.notify("state");
-  try {
-    const result = await api.restore(id);
-    if (result.syncError) { store.setError(result.syncError); return false; }
-    await refreshState();
-    return selectSessionById(id, { showOperation: true, expandTree: false });
-  } catch (err) {
-    store.setError(`Could not open the run: ${err.detail || err.error || err.message || err}`);
-    return false;
-  } finally {
-    openingRuns.delete(id);
-    store.notify("state");
-  }
-}
-
-export async function cancelFollowUp(agent, id) {
-  try { await api.cancelFollowUp(agent, id); }
-  catch (err) { store.setError(`Could not cancel the follow-up: ${err.error || err.message || err}`); }
-  await refreshState();
 }
 
 export const runWhen = iso => {
@@ -579,7 +528,6 @@ class PiSidebar extends HTMLElement {
       return;
     }
     if (act === "clear-search") { this.clearSearch(); return; }
-    if (act === "cancel-follow-up") { e.stopPropagation(); void cancelFollowUp(t.dataset.agent, t.dataset.id); return; }
     if (act === "close-row") {
       e.stopPropagation();
       if (t.dataset.kind === "remote") {
@@ -640,9 +588,7 @@ class PiSidebar extends HTMLElement {
     else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history" }, drawerOpen: false }); }
     else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn" }, drawerOpen: false }); }
     else if (act === "graduate-chat") { e.stopPropagation(); store.set({ graduateChat: { id: t.dataset.id, title: t.dataset.title || "Chat" }, drawerOpen: false }); }
-    else if (act === "prime-row") void openPrime(t.dataset.agent);
-    else if (act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
-    else if (act === "prime-run") void openRun(t.dataset.id);
+    else if (act === "prime-row" || act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
   }
 
   clearSearch() {
@@ -827,16 +773,16 @@ class PiSidebar extends HTMLElement {
     const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
     const primeRows = [];
     for (const p of s.primes || []) {
-      if (q && !fuzzyMatch(p.agent, q)) continue;
-      const sel = activePrime?.prime?.agent === p.agent;
-      const running = (p.runs || []).some(r => r.running) || (!!p.conversation && store.transcript(p.conversation).streaming);
-      const unread = !!p.conversation && !!s.unread[p.conversation];
-      const opening = openingPrimes.has(p.agent);
+      const name = p.name || p.agent;
+      if (!name || (q && !fuzzyMatch(name, q))) continue;
+      const sel = s.primePanelAgent === name || activePrime?.prime?.agent === name;
+      const running = !!p.running;
+      const unread = (p.pendingApprovals || 0) > 0;
       primeRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${unread ? "unread " : ""}${opening ? "busy" : ""}" role="button" tabindex="0" ${opening ? `aria-busy="true"` : ""} data-act="prime-row" data-agent="${esc(p.agent)}" title="Open conversation with ${esc(p.agent)}">
-          <span class="lbl">${esc(p.agent)}</span>
-          <span class="live-dot" aria-label="${running ? "Running" : "Unread reply"}"></span>
-          <button class="row-new row-more" data-act="prime-panel" data-agent="${esc(p.agent)}" data-tip="Runs &amp; memory" aria-label="Runs, workflows, and memory for ${esc(p.agent)}">${icon("more")}</button>
+        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="prime-row" data-agent="${esc(name)}" title="Open ${esc(name)} panel">
+          <span class="lbl">${esc(name)}</span>
+          <span class="live-dot" aria-label="${running ? "Running" : "Pending approval"}"></span>
+          <button class="row-new row-more" data-act="prime-panel" data-agent="${esc(name)}" data-tip="Runs &amp; memory" aria-label="Runs, workflows, and memory for ${esc(name)}">${icon("more")}</button>
         </div></div>`);
     }
     const primeSection = this.querySelector(".primes-section");

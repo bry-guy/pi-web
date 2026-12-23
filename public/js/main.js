@@ -9,7 +9,7 @@ import { settingsRoute } from "./settings.js";
 import "./files.js";
 import "./repo-picker.js";
 import "./app.js";
-import { connectSSE, openTranscript, paintCachedState, refreshState, resumeConnection } from "./api.js";
+import { connectSSE, openTranscript, paintCachedState, refreshPrimes, refreshState, resumeConnection } from "./api.js";
 import { store } from "./store.js";
 import { openSavedSelectionEarly, restoreLastSelection, selectChat, selectSession, selectSessionById, urlSessionId } from "./shell.js";
 
@@ -70,7 +70,7 @@ void registerServiceWorker();
 connectSSE();
 const earlyId = openSavedSelectionEarly();
 try {
-  await Promise.all([uiConfig, refreshState()]);
+  await Promise.all([uiConfig, refreshState(), refreshPrimes({ force: true })]);
 } catch {
   // PiApp renders the fatal restart prompt from store.state.fatalError.
 }
@@ -91,9 +91,11 @@ if (!s.fatalError && store.activeKey() && store.activeKey() !== earlyId) {
   store.set({ chatId: null, sessionId: null, projectId: null, model: s.effectiveDefaultModel || null, requestedModel: null, modelFallback: false, modelUnavailable: false });
   if (s.chats[0]) selectChat(s.chats[0].id, startup);
 } else if (!s.fatalError && !restoreLastSelection(startup) && s.chats[0]) selectChat(s.chats[0].id, startup);
-// A deep link such as #settings/workers opens after the startup selection above.
+// A deep link such as #settings/workers or ?prime=labrat opens after the startup selection above.
+const primeParam = new URLSearchParams(location.search).get("prime")?.trim() || "";
 const route = settingsRoute(location.hash);
 if (route) store.set(route);
+else if (!s.fatalError && primeParam) store.set({ primePanelAgent: primeParam });
 else if (!s.fatalError && !store.activeKey()) {
   const p = s.projects[0];
   if (p?.sessions[0]) { store.state.openTree[p.id] = true; selectSession(p.id, p.sessions[0].id, startup); }

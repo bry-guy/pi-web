@@ -46,7 +46,6 @@ import { register as registerMemory } from "./routes/memory.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
 import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-sessions.js";
 import { registerMockWorkers } from "./supervisor/mock.js";
-import { runDoorFromEnv } from "./run-door.js";
 import { primeRunnerClientFromEnv, registerPrimeRunnerRoutes } from "./prime-runner-client.js";
 
 export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null, primeRunner: injectedPrimeRunner = undefined } = {}) {
@@ -61,7 +60,6 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   const githubFlows = new GitHubDeviceFlowManager(github);
   const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, { hub });
   const remote = remoteWorkspacesFromEnv(process.env, { hub, sup });
-  if (remote) runDoorFromEnv(process.env, remote);
   const deps = {
     remote, remoteSessions, sup, extensionUi, hub, github, githubFlows, authFlows, guardedWorkspaceSessions,
     streamSSE, fs, execFile, path, ws, API_CAPABILITIES, API_CONTRACT_VERSION, BUILD_ID,

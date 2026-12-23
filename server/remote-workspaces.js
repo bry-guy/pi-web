@@ -10,7 +10,6 @@ import { readFileSync, renameSync, unwatchFile, watchFile, writeFileSync } from 
 import { homedir } from "node:os";
 import path from "node:path";
 import { hasRealOAuthRefresh, stripRefreshTokens, WORKSPACED_REFRESH_PLACEHOLDER } from "../workspaced/model-auth.js";
-import { createPrimes, runDoorConfig } from "./run-door.js";
 
 // workspaced's CHATS_WORKSPACE: the worker without a repository.
 const CHATS = "chats";
@@ -36,24 +35,7 @@ export function remoteWorkspacesFromEnv(env, deps) {
   const modelAuthPath = path.join(env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi", "agent"), "auth.json");
   const cachePath = env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "remote-projects.json") : null;
   const refreshModelAuth = !["0", "false", "off"].includes(String(env.PI_WEB_MODEL_AUTH_REFRESH || "").trim().toLowerCase());
-  let primes = null;
-  const onEvent = (...a) => { primes?.event(...a); };
-  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, refreshModelAuth, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
-  const { entries } = runDoorConfig(env);
-  primes = entries ? createPrimes({ entries, remote, wakePath: env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "wake-list.json") : null }) : null;
-  // Connecting to the workers' events checks for runs that ended while web was down.
-  if (primes) remote.refresh().catch(() => {});
-  remote.primes = () => primes?.list() || [];
-  remote.primeConversation = agent => primes ? primes.openConversation(agent) : Promise.resolve(null);
-  remote.cancelFollowUp = (agent, id) => primes ? primes.cancelFollowUp(agent, id) : Promise.resolve(false);
-  // Old runs are deleted once a day, and once shortly after start.
-  if (primes) {
-    const timers = [setTimeout(primes.sweep, 60_000), setInterval(primes.sweep, 24 * 3600_000)];
-    for (const timer of timers) timer.unref?.();
-    const stop = remote.stop;
-    remote.stop = () => { stop(); primes.stop(); for (const timer of timers) clearTimeout(timer); };
-  }
-  return remote;
+  return createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, refreshModelAuth, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
 }
 
 // workspaced with the local provider, answering web's calls in-process (no port, no network).
@@ -120,10 +102,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
   for (const chat of chatSnapshot) owners.session.set(chat.id, CHATS);
 
   // Agent sessions: sessionId → { agent, kind }. kind "agent": created with `agent: "<name>"` (older files hold
-  // the bare name); "run": a run-door run, hidden, reporting into its prime's one "conversation".
-  // A run also holds `started` (ISO time) and the `worker` it was created on, gets `reported: true` and its
-  // `outcome` once its report is in the conversation. A run a follow-up started holds
-  // its note as `followUp` and its place in a row of follow-up runs as `depth` (1 for the first).
+  // the bare name); "run": a hidden prime run; "conversation": a prime's conversation session.
   const agentsPath = cachePath ? path.join(path.dirname(cachePath), "agent-sessions.json") : null;
   let agents = {};
   try { agents = agentsPath ? JSON.parse(readFileSync(agentsPath, "utf8")) : {}; } catch { agents = {}; }
@@ -744,10 +723,9 @@ export function registerRemoteRoutes(api, remote) {
     const { status, body } = await remote.remove(c.req.param("name"), { purge: c.req.query("purge") === "1" });
     return c.json(body, status);
   });
-  // Only web's retention sweep deletes a worker's session (run-door.js calls the worker directly).
+  // Only prime-runner/workspaced control planes may delete sessions or drain worker follow-up queues.
+  // Browsers are never allowed to call these routes directly through pi-web.
   api.post("/sessions/:id/delete", c => c.json({ error: "forbidden" }, 403));
-  // Only web reads and acknowledges a worker's follow-up requests (run-door.js, through workspaced). No forwarded
-  // path reaches a worker's copy of these routes; without these, web's own in-process copy would answer a browser.
   api.get("/follow-ups", c => c.json({ error: "forbidden" }, 403));
   api.post("/follow-ups/ack", c => c.json({ error: "forbidden" }, 403));
   for (const [kind, pattern] of [["project", "/projects/:id/*"], ["session", "/sessions/:id/*"]]) {
@@ -791,19 +769,6 @@ export function registerRemoteRoutes(api, remote) {
     return c.json(out, status);
   });
   api.post("/chats", c => remote.createChat(c));
-  // A prime's conversation, created on its worker the first time it is opened.
-  api.post("/primes/:agent/conversation", async c => {
-    try {
-      const id = await remote.primeConversation?.(c.req.param("agent"));
-      return id ? c.json({ id }) : c.json({ error: "no_such_prime" }, 404);
-    } catch (e) { return c.json({ error: "prime_unavailable", message: e.message }, 502); }
-  });
-  // The owner cancels one of a prime's pending follow-ups (the Activity list).
-  api.delete("/primes/:agent/follow-ups/:id", async c => {
-    const result = await remote.cancelFollowUp?.(c.req.param("agent"), c.req.param("id"));
-    if (result === "cancelled") return c.json({ ok: true });
-    return result === "unsaved" ? c.json({ error: "not_saved", message: "pi-web could not save its wake-up list, so the follow-up is still pending" }, 500) : c.json({ error: "no_such_follow_up" }, 404);
-  });
   api.post("/projects", async c => {
     const body = await c.req.json().catch(() => ({}));
     return remote.createProject(c, body);

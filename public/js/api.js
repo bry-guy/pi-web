@@ -65,14 +65,13 @@ export const api = {
   providerLogout: providerId => fetch(`/api/providers/${encodeURIComponent(providerId)}/logout`, { method: "POST" }).then(j),
   fetchProject: (id, operationId = null, sessionId = null) => fetch(`/api/projects/${encodeURIComponent(id)}/fetch`, { method: "POST", headers: { ...JH, ...(operationId ? { "x-pi-operation-id": operationId } : {}) }, body: JSON.stringify({ ...(operationId ? { operationId } : {}), ...(sessionId ? { sessionId } : {}) }) }).then(j),
   newChat: () => fetch("/api/chats", { method: "POST" }).then(j),
-  primeConversation: agent => fetch(`/api/primes/${encodeURIComponent(agent)}/conversation`, { method: "POST" }).then(j),
-  cancelFollowUp: (agent, id) => fetch(`/api/primes/${encodeURIComponent(agent)}/follow-ups/${encodeURIComponent(id)}`, { method: "DELETE" }).then(j),
   primeRunnerOverview: (prime = "") => fetch(`/api/prime-runner/overview${prime ? `?prime=${encodeURIComponent(prime)}` : ""}`, { cache: "no-store" }).then(j),
   primeRunNow: (name, body = {}) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/run`, { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j),
   primeRunWorkflow: (name, workflow, input = {}) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/workflows/${encodeURIComponent(workflow)}/run`, { method: "POST", headers: JH, body: JSON.stringify({ input }) }).then(j),
   primeConsolidate: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/consolidate`, { method: "POST", headers: JH, body: "{}" }).then(j),
   primeApproveRun: (id, note = "") => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: JH, body: JSON.stringify({ note }) }).then(j),
   primeRejectRun: (id, note = "") => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/reject`, { method: "POST", headers: JH, body: JSON.stringify({ note }) }).then(j),
+  primeCancelRun: id => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", headers: JH, body: "{}" }).then(j),
   primeMemory: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory`, { cache: "no-store" }).then(j),
   primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
   newProject: body => fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
@@ -166,6 +165,50 @@ export function paintCachedState() {
 
 let stateRefreshPromise = null;
 let lastStateKey = null;
+let primesRefreshPromise = null;
+let lastPrimesFetchAt = 0;
+let lastPrimesKey = null;
+
+export async function refreshPrimes({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastPrimesFetchAt < 15_000) return;
+  if (primesRefreshPromise) return primesRefreshPromise;
+  const request = (async () => {
+    try {
+      const ov = await api.primeRunnerOverview();
+      lastPrimesFetchAt = Date.now();
+      if (!ov?.configured) {
+        if (lastPrimesKey !== "off") {
+          lastPrimesKey = "off";
+          if ((store.state.primes || []).length) store.set({ primes: [], primeRuns: [] });
+        }
+        return;
+      }
+      const runs = Array.isArray(ov.runs) ? ov.runs : [];
+      const primes = (Array.isArray(ov.primes) ? ov.primes : []).map(p => {
+        const mine = runs.filter(r => r.prime === p.name);
+        return {
+          ...p,
+          agent: p.name,
+          project: p.name,
+          running: mine.some(r => r.status === "running"),
+          pendingApprovals: mine.filter(r => r.status === "waiting_approval").length,
+        };
+      });
+      const key = JSON.stringify({ primes, runs });
+      if (key !== lastPrimesKey) {
+        lastPrimesKey = key;
+        store.set({ primes, primeRuns: runs });
+      }
+    } catch {
+      // Prime runner is optional; leave the last sidebar list intact on transient errors.
+    }
+  })();
+  primesRefreshPromise = request;
+  request.finally(() => { if (primesRefreshPromise === request) primesRefreshPromise = null; });
+  return request;
+}
+
 // Workers page data. A 404 means this server runs without workspaced.
 export async function refreshWorkers() {
   try {
@@ -178,6 +221,7 @@ export async function refreshWorkers() {
 export function refreshState() {
   if (stateRefreshPromise) return stateRefreshPromise;
   const request = (async () => {
+    void refreshPrimes();
     const s = await api.state();
     // Polled every few seconds: an unchanged answer must not re-render the sidebar and thread.
     const key = `${store.activeKey()}\n${JSON.stringify(s)}`;
@@ -204,7 +248,7 @@ function applyState(s) {
     endedChats: s.endedChats || [],
     remoteSessions: s.remoteSessions || [],
     remoteMachines: s.remoteMachines || [],
-    primes: s.primes || [],
+    ...(Array.isArray(s.primes) ? { primes: s.primes } : {}),
     buildId: s.buildId || null,
     startedAt: s.startedAt || null,
     reconnecting: false,

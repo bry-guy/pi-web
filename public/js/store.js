@@ -133,7 +133,8 @@ export const store = {
     archivedSession: null,   // { device, sessionId, title, cwd, cwdShort, project, model }
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
     graduateChat: null,      // { id, title }
-    primes: [],              // run-door agents: { agent, project, conversation, followUps: [{ id, due, note }], runs: [{ id, name, started, running, failed }] }
+    primes: [],              // prime-runner primes: { name, agent, project, description, model, schedule, timeZone, memory, workflows, running, pendingApprovals }
+    primeRuns: [],
     buildId: null,
     startedAt: null,
     reconnecting: false,
