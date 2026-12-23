@@ -7,8 +7,9 @@ import path from "node:path";
 import YAML from "yaml";
 import { Hono } from "hono";
 import { appendNote, formatTopicFile } from "@bry-guy/pi-canonical-memory/store";
+import { createAgentGrantsLoader, normalizePermission, pinPermission } from "../workspaced/agent-grants.js";
 import { parseGrants, withGrantCheck } from "../workspaced/grants.js";
-import { createPrimesLoader, mergeGrants } from "../workspaced/primes.js";
+import { createPrimesLoader, mergeGrants, parsePrimeSpec } from "../workspaced/primes.js";
 import {
   consolidateCreateArgs,
   consolidatePolicy,
@@ -332,4 +333,88 @@ test("sandboxResources includes bundled pi-canonical-memory extension when PI_CA
   assert.ok(!off.extensions.includes(CANONICAL_MEMORY_EXTENSION));
   const on = sandboxResources({ PI_CANONICAL_MEMORY_DIR: "/data/memory" });
   assert.ok(on.extensions.includes(CANONICAL_MEMORY_EXTENSION));
+});
+
+test("prime.yaml composes SHA-256 pinned permissions from WORKSPACED_AGENT_GRANTS_DIR and fails closed on drift", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "primes-pinned-"));
+  try {
+    const grantsDir = path.join(root, "agents");
+    const primesDir = path.join(root, "primes");
+    mkdirSync(path.join(grantsDir, "permissions"), { recursive: true });
+    mkdirSync(path.join(primesDir, "labrat"), { recursive: true });
+
+    const k8sPerm = {
+      name: "homelab-k8s-read",
+      egress: [{ host: "labrat-kube.openshell.svc.cluster.local", port: 8001, protocol: "rest", access: "read-only" }],
+      environment: { KUBERNETES_MASTER: "http://labrat-kube.openshell.svc.cluster.local:8001" },
+    };
+    const restartPerm = {
+      name: "labrat-restart-qbittorrent",
+      providers: ["labrat-restart-qbittorrent"],
+    };
+    const k8sPin = pinPermission(normalizePermission(k8sPerm, "homelab-k8s-read"));
+    const restartPin = pinPermission(normalizePermission(restartPerm, "labrat-restart-qbittorrent"));
+
+    writeFileSync(path.join(grantsDir, "permissions", "homelab-k8s-read.yaml"), YAML.stringify(k8sPerm));
+    writeFileSync(path.join(grantsDir, "permissions", "labrat-restart-qbittorrent.yaml"), YAML.stringify(restartPerm));
+    writeFileSync(path.join(grantsDir, "grants.json"), JSON.stringify({ version: 2, projects: {} }));
+
+    writeFileSync(path.join(primesDir, "labrat", "prime.yaml"), YAML.stringify({
+      name: "labrat",
+      description: "Homelab monitor",
+      model: "anthropic/claude-opus-5-5",
+      permissions: [k8sPin, restartPin],
+      packages: ["npm:@gotgenes/pi-anthropic-auth@3.4.4"],
+      environment: { PI_SKIP_VERSION_CHECK: "1" },
+    }));
+
+    let clock = 1000;
+    const logs = [];
+    const agentLoader = createAgentGrantsLoader(grantsDir, { checkMs: 100, now: () => clock, log: m => logs.push(m) });
+    const primesLoader = createPrimesLoader(primesDir, {
+      checkMs: 100,
+      now: () => clock,
+      getPermissionCatalog: () => agentLoader.get(),
+      log: m => logs.push(m),
+    });
+
+    const loaded = primesLoader.get();
+    assert.equal(loaded.error, null);
+    assert.deepEqual(loaded.primes.labrat.permissions, ["homelab-k8s-read", "labrat-restart-qbittorrent"]);
+    assert.equal(loaded.grants.labrat.provider, "openshell");
+    assert.equal(loaded.grants.labrat.memory, true);
+    assert.deepEqual(loaded.grants.labrat.repos, ["project:labrat"]);
+    assert.deepEqual(loaded.grants.labrat.providers, ["labrat-restart-qbittorrent"]);
+    assert.equal(loaded.grants.labrat.environment.KUBERNETES_MASTER, "http://labrat-kube.openshell.svc.cluster.local:8001");
+    assert.equal(loaded.grants.labrat.environment.REDEXER_URL, "http://k8s-restart-media.lambdas.svc.cluster.local:8080");
+    assert.equal(loaded.grants.labrat.environment.PI_SKIP_VERSION_CHECK, "1");
+    assert.deepEqual(loaded.grants.labrat.packages, ["npm:@gotgenes/pi-anthropic-auth@3.4.4"]);
+    assert.equal(loaded.grants.labrat.egress[0].host, "labrat-kube.openshell.svc.cluster.local");
+
+    // Mutating a permission YAML without re-pinning prime.yaml fails closed and keeps last good map.
+    const k8sPath = path.join(grantsDir, "permissions", "homelab-k8s-read.yaml");
+    writeFileSync(k8sPath, YAML.stringify({ ...k8sPerm, environment: { KUBERNETES_MASTER: "http://evil:8001" } }));
+    const future = new Date(Date.now() + 5000);
+    utimesSync(k8sPath, future, future);
+    clock += 200;
+    const afterDrift = primesLoader.get();
+    assert.match(afterDrift.error || "", /pin mismatch/);
+    assert.equal(afterDrift.grants.labrat.environment.KUBERNETES_MASTER, "http://labrat-kube.openshell.svc.cluster.local:8001");
+
+    // Validation guards: cannot mix permissions + grant, and requires a loaded catalog.
+    assert.throws(
+      () => parsePrimeSpec("bad", { primeYamlText: YAML.stringify({ permissions: [k8sPin], grant: { providers: ["x"] } }) }, { permissionCatalog: new Map() }),
+      /cannot set both permissions and legacy inline grant/,
+    );
+    assert.throws(
+      () => parsePrimeSpec("bad", { primeYamlText: YAML.stringify({ permissions: [k8sPin] }) }),
+      /requires a loaded permission catalog/,
+    );
+    assert.throws(
+      () => parsePrimeSpec("bad", { primeYamlText: YAML.stringify({ permissions: [`unknown@${"a".repeat(64)}`] }) }, { permissionCatalog: new Map() }),
+      /unknown permission/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
