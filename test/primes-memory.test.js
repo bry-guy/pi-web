@@ -222,10 +222,9 @@ test("workspaced exposes GET /v1/primes and POST /v1/workspaces/:name/consolidat
   const fakeOpenshell = {
     list: async () => [{ name: "labrat", repository: "project:labrat", grant: "labrat", provider: "openshell", state: "running" }],
     consolidate: async (name, opts) => { consolidated.push([name, opts]); return { consolidated: 1, committed: true }; },
-    setGitHubAuth: async () => {},
     setModelAuth: async () => {},
   };
-  const primary = { list: async () => [], setGitHubAuth: async () => {}, setModelAuth: async () => {} };
+  const primary = { list: async () => [], setModelAuth: async () => {} };
   const provider = withGrantCheck(withOpenShell(primary, fakeOpenshell, { refreshMs: 0 }), () => staticGrants);
   const primes = { get: () => ({ primes: { labrat: { name: "labrat", memory: true } }, grants: {}, error: null }) };
   const app = createWorkspaced({ provider, grants: () => staticGrants, primes, auth: "network" });

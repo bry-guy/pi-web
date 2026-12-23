@@ -6,11 +6,11 @@
 // PI_WEB_WORKSPACED_URL=local runs workspaced inside web, its workers as child processes.
 
 import { randomBytes } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { hasRealOAuthRefresh, stripRefreshTokens, WORKSPACED_REFRESH_PLACEHOLDER } from "../workspaced/model-auth.js";
 import { createPrimes, runDoorConfig } from "./run-door.js";
-import { createRoleRuns } from "./role-runs.js";
 
 // workspaced's CHATS_WORKSPACE: the worker without a repository.
 const CHATS = "chats";
@@ -27,7 +27,7 @@ const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade"
 export function remoteWorkspacesFromEnv(env, deps) {
   let url = env.PI_WEB_WORKSPACED_URL;
   if (!url) return null;
-  let token = env.WORKSPACED_TOKEN || null;
+  let token = String(env.PI_WEB_WORKSPACED_TOKEN || env.WORKSPACED_TOKEN || "").trim() || null;
   let fetchImpl;
   if (url === "local") {
     const embedded = embeddedWorkspaced(env);
@@ -35,12 +35,10 @@ export function remoteWorkspacesFromEnv(env, deps) {
   }
   const modelAuthPath = path.join(env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi", "agent"), "auth.json");
   const cachePath = env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "remote-projects.json") : null;
-  let primes = null, roleRuns = null;
-  const onEvent = (...a) => { primes?.event(...a); roleRuns?.event(...a); };
-  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
-  // role_agent calls from project sessions: the role runs hidden on its own worker and answers the caller.
-  roleRuns = createRoleRuns({ remote, path: cachePath ? path.join(path.dirname(cachePath), "role-runs.json") : null });
-  // The run door's agents are primes: each run reports into the agent's one conversation.
+  const refreshModelAuth = !["0", "false", "off"].includes(String(env.PI_WEB_MODEL_AUTH_REFRESH || "").trim().toLowerCase());
+  let primes = null;
+  const onEvent = (...a) => { primes?.event(...a); };
+  const remote = createRemoteWorkspaces({ url: url.replace(/\/+$/, ""), token, modelAuthPath, cachePath, refreshModelAuth, onEvent, ...(fetchImpl ? { fetchImpl } : {}), ...deps });
   const { entries } = runDoorConfig(env);
   primes = entries ? createPrimes({ entries, remote, wakePath: env.PI_WEB_HOME ? path.join(env.PI_WEB_HOME, "wake-list.json") : null }) : null;
   // Connecting to the workers' events checks for runs that ended while web was down.
@@ -90,7 +88,7 @@ export function workerModelAuth(content) {
   return JSON.stringify(auth, null, 2);
 }
 
-export function createRemoteWorkspaces({ url, token, hub, github, sup = null, modelAuthPath = null, cachePath = null, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, onEvent = null, log = console.log }) {
+export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthPath = null, cachePath = null, refreshModelAuth = true, fetchImpl = globalThis.fetch, readyTimeoutMs = 180_000, callTimeoutMs = 15_000, listTimeoutMs = 5_000, stateTimeoutMs = 400, stateLimitMs = 10_000, stateFreshMs = 60_000, retryMs = 5_000, modelAuthSyncMs = MODEL_AUTH_SYNC_MS, onEvent = null, log = console.log }) {
   const owners = { project: new Map(), session: new Map() };
   const streams = new Map();
   const auth = token ? { authorization: `Bearer ${token}` } : {};
@@ -360,7 +358,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   function ensureChats() {
     chatsStarting ??= (async () => {
       if (!(await list()).some(isChats)) {
-        await pushGitHubAuth();
         await pushModelAuth();
         const res = await call("/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chats: true }) });
         if (!res.ok) throw Object.assign(new Error("could not create the chats worker"), { code: "workspaced_unavailable", status: 502 });
@@ -585,33 +582,72 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     throw Object.assign(new Error("workspace did not become ready"), { code: "workspace_start_timeout" });
   }
 
-  async function pushGitHubAuth() {
-    const value = github?.effectiveAuth?.();
-    const body = value ? { version: 1, accessToken: value.accessToken, tokenType: value.tokenType || "bearer", scope: value.scope || "", account: value.account || null } : {};
-    const res = await call("/github-auth", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (!res.ok) throw Object.assign(new Error("could not share GitHub login"), { code: "workspaced_unavailable" });
-  }
-
   let publishedModelAuth = null;
   async function pushModelAuth() {
-    const runtime = await sup?._modelRuntime?.().catch(() => null);
-    if (runtime) {
-      for (const { providerId, type } of await runtime.listCredentials()) {
-        if (type === "oauth") await runtime.getAuth(providerId, { minOAuthValidityMs: MODEL_AUTH_MIN_VALIDITY_MS }).catch(() => {});
+    if (refreshModelAuth) {
+      const runtime = await sup?._modelRuntime?.().catch(() => null);
+      if (runtime) {
+        for (const { providerId, type } of await runtime.listCredentials()) {
+          if (type === "oauth") await runtime.getAuth(providerId, { minOAuthValidityMs: MODEL_AUTH_MIN_VALIDITY_MS }).catch(() => {});
+        }
+      }
+      let content;
+      try { content = workerModelAuth(modelAuthPath ? readFileSync(modelAuthPath, "utf8") : "{}"); } catch { content = "{}"; }
+      if (content === publishedModelAuth) return;
+      const res = await call("/model-auth", { method: "PUT", headers: { "content-type": "application/json" }, body: content });
+      if (!res.ok) throw Object.assign(new Error("could not share model logins"), { code: "workspaced_unavailable" });
+      publishedModelAuth = content;
+      return;
+    }
+
+    let raw = null;
+    if (modelAuthPath) {
+      try { raw = readFileSync(modelAuthPath, "utf8"); } catch { raw = null; }
+    }
+    if (raw === null) {
+      if (publishedModelAuth === null) publishedModelAuth = "";
+      return;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const needsSeed = hasRealOAuthRefresh(parsed);
+    if (publishedModelAuth === null && !needsSeed) {
+      // Already handed off to workspaced (or no OAuth credentials to seed): do not overwrite
+      // workspaced's persisted auth on startup.
+      publishedModelAuth = raw;
+      return;
+    }
+    if (!needsSeed && raw === publishedModelAuth) return;
+    let prevParsed = null;
+    if (publishedModelAuth) {
+      try { prevParsed = JSON.parse(publishedModelAuth); } catch { prevParsed = null; }
+    }
+    const removedKey = Boolean(prevParsed && Object.keys(prevParsed).some(k => !(k in parsed)));
+    const method = removedKey ? "PUT" : "PATCH";
+    const res = await call("/model-auth", { method, headers: { "content-type": "application/json" }, body: raw });
+    if (!res.ok) throw Object.assign(new Error("could not share model logins"), { code: "workspaced_unavailable" });
+    const body = await res.json().catch(() => ({}));
+    if (needsSeed && body?.owned === true && modelAuthPath) {
+      const scrubbed = JSON.stringify(stripRefreshTokens(parsed, WORKSPACED_REFRESH_PLACEHOLDER), null, 2);
+      try {
+        writeFileSync(`${modelAuthPath}.tmp`, scrubbed, { mode: 0o600 });
+        renameSync(`${modelAuthPath}.tmp`, modelAuthPath);
+        publishedModelAuth = scrubbed;
+        return;
+      } catch {
+        publishedModelAuth = raw;
+        return;
       }
     }
-    let content;
-    try { content = workerModelAuth(modelAuthPath ? readFileSync(modelAuthPath, "utf8") : "{}"); } catch { content = "{}"; }
-    if (content === publishedModelAuth) return;
-    const res = await call("/model-auth", { method: "PUT", headers: { "content-type": "application/json" }, body: content });
-    if (!res.ok) throw Object.assign(new Error("could not share model logins"), { code: "workspaced_unavailable" });
-    publishedModelAuth = content;
+    publishedModelAuth = raw;
   }
-  // workspaced keeps the GitHub login in memory only (to read score.yaml), so re-share it after a gateway restart.
-  const syncAuth = () => { pushModelAuth().catch(() => {}); pushGitHubAuth().catch(() => {}); };
+  const syncAuth = () => { pushModelAuth().catch(() => {}); };
   const modelAuthTimer = modelAuthSyncMs ? setInterval(syncAuth, modelAuthSyncMs) : null;
   modelAuthTimer?.unref?.();
   if (modelAuthTimer) syncAuth();
+  const watchingModelAuth = !refreshModelAuth && Boolean(modelAuthPath) && Boolean(modelAuthSyncMs);
+  if (watchingModelAuth) watchFile(modelAuthPath, { interval: 5_000 }, syncAuth).unref?.();
 
   // Adding a repository creates its workspace, then the worker connects it.
   const piProjectsByWorker = {};
@@ -633,7 +669,6 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
     const project = body.project.trim();
     const existing = await projectWorker(project);
     if (existing) return c.json({ project, workspace: existing }, 200);
-    await pushGitHubAuth();
     await pushModelAuth();
     const res = await call("/workspaces", {
       method: "POST",
@@ -692,8 +727,13 @@ export function createRemoteWorkspaces({ url, token, hub, github, sup = null, mo
   return {
     list, waitReady, createSession,
     wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
-    projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushGitHubAuth, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
-    stop() { stopped = true; clearInterval(modelAuthTimer); for (const c of streams.values()) c.abort(); },
+    projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
+    stop() {
+      stopped = true;
+      clearInterval(modelAuthTimer);
+      if (watchingModelAuth) unwatchFile(modelAuthPath, syncAuth);
+      for (const c of streams.values()) c.abort();
+    },
   };
 }
 
@@ -704,8 +744,6 @@ export function registerRemoteRoutes(api, remote) {
     const { status, body } = await remote.remove(c.req.param("name"), { purge: c.req.query("purge") === "1" });
     return c.json(body, status);
   });
-  // Only web answers a role_agent call (role-runs.js, through sessionPost): a browser must not forge a run's result.
-  api.post("/sessions/:id/role-run", c => c.json({ error: "forbidden" }, 403));
   // Only web's retention sweep deletes a worker's session (run-door.js calls the worker directly).
   api.post("/sessions/:id/delete", c => c.json({ error: "forbidden" }, 403));
   // Only web reads and acknowledges a worker's follow-up requests (run-door.js, through workspaced). No forwarded

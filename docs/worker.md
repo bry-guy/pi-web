@@ -10,7 +10,7 @@ A [pi project](https://github.com/bry-guy/pi-projects) (a named folder of reposi
 
 | From | What |
 | --- | --- |
-| workspaced | `PORT=3141`, `PI_WEB_HOME`, `PI_CODING_AGENT_DIR`, `PI_WEB_REPOS_ROOT` on its own volume; `PI_WEB_GITHUB_AUTH_FILE` and `PI_WEB_MODEL_AUTH_FILE` pointing at the logins web shared |
+| workspaced | `PORT=3141`, `PI_WEB_HOME`, `PI_CODING_AGENT_DIR`, `PI_WEB_REPOS_ROOT` on its own volume; `PI_WEB_MODEL_AUTH_FILE` pointing at the shared model login |
 | `WORKSPACE_ENV_CONFIGMAP` | Shared environment, typically `PI_WEB_PRESTART_COMMAND` (dotfiles, default setup hook) and `PI_SYNC_SERVER_URL` |
 | its grant | ServiceAccount, `envFrom` Secrets, namespace, egress label. See [grants](workspaced.md#grants) |
 | the repository | Its own tools: `mise.toml`, `script/bootstrap`, `gradlew`, whatever the project uses. The **setup** hook (e.g. `mise trust --yes && mise install`) installs them once after cloning |

@@ -5,14 +5,19 @@ const NAME_RE = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 const RUN_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
 
-export function createPrimeRunnerClient({ baseUrl = "", fetchImpl = globalThis.fetch } = {}) {
+export function createPrimeRunnerClient({ baseUrl = "", token = "", fetchImpl = globalThis.fetch } = {}) {
   const root = String(baseUrl || "").trim().replace(/\/+$/, "");
+  const bearer = String(token || "").trim();
   if (!root) return null;
 
   async function req(method, p, body = undefined) {
+    const headers = {
+      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    };
     const res = await fetchImpl(`${root}${p}`, {
       method,
-      headers: body !== undefined ? { "content-type": "application/json" } : {},
+      headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),
     });
@@ -26,7 +31,11 @@ export function createPrimeRunnerClient({ baseUrl = "", fetchImpl = globalThis.f
 }
 
 export function primeRunnerClientFromEnv(env = process.env, opts = {}) {
-  return createPrimeRunnerClient({ baseUrl: env.PI_WEB_PRIME_RUNNER_URL || "", ...opts });
+  return createPrimeRunnerClient({
+    baseUrl: env.PI_WEB_PRIME_RUNNER_URL || "",
+    token: env.PI_WEB_PRIME_RUNNER_TOKEN || env.PRIME_RUNNER_TOKEN || "",
+    ...opts,
+  });
 }
 
 export function registerPrimeRunnerRoutes(api, { primeRunner = null, remote = null } = {}) {
@@ -97,6 +106,14 @@ export function registerPrimeRunnerRoutes(api, { primeRunner = null, remote = nu
     if (!primeRunner) return unavailable(c);
     const body = await c.req.json().catch(() => ({}));
     const res = await primeRunner.req("POST", `/v1/runs/${encodeURIComponent(id)}/reject`, body);
+    return c.json(res.body, res.status);
+  });
+
+  api.post("/prime-runner/runs/:id/cancel", async c => {
+    const id = c.req.param("id");
+    if (!RUN_ID_RE.test(id)) return c.json({ error: "invalid_run_id" }, 400);
+    if (!primeRunner) return unavailable(c);
+    const res = await primeRunner.req("POST", `/v1/runs/${encodeURIComponent(id)}/cancel`);
     return c.json(res.body, res.status);
   });
 

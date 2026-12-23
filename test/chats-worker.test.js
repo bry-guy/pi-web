@@ -62,7 +62,7 @@ test("web lists chats from the chats worker, creates them there, and routes thei
     list: async () => workers,
     create: async ({ name, repository }) => { workers.push({ name, repository, ready: true, state: "running" }); },
     upstream: () => `http://127.0.0.1:${worker.address().port}`,
-    setGitHubAuth: async () => {}, setModelAuth: async () => {},
+    setModelAuth: async () => {},
   };
   const daemon = serve({ fetch: createWorkspaced({ provider, token: TOKEN }).fetch, port: 0, hostname: "127.0.0.1" });
   await new Promise(r => daemon.once("listening", r));

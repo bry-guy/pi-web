@@ -106,10 +106,10 @@ test("the extension registers the three tools, which write requests for the call
   const call = (name, params) => tools[name].execute("call", params, undefined, undefined, ctx).then(r => r.content[0].text);
 
   assert.equal(await call("list_follow_ups", {}), "No follow-ups are pending.");
-  assert.match(await call("follow_up", { in_minutes: 45, note: "Look at the\nbackup job again." }), /^Follow-up [0-9a-f-]{36} is requested for 20\d\d-.*pi-web schedules it when this turn ends/);
+  assert.match(await call("follow_up", { in_minutes: 45, note: "Look at the\nbackup job again." }), /^Follow-up [0-9a-f-]{36} is requested for 20\d\d-.*prime-runner schedules it when this turn ends/);
   const [request] = followUpRequests();
   assert.equal(request.session, "run7");
-  assert.equal(await call("list_follow_ups", {}), `${request.id} · due ${request.due} · pi-web takes it when this turn ends · Look at the backup job again.`);
+  assert.equal(await call("list_follow_ups", {}), `${request.id} · due ${request.due} · prime-runner takes it when this turn ends · Look at the backup job again.`);
   await assert.rejects(call("follow_up", { in_minutes: 5, note: "too soon" }), /at least 10 minutes away/);
   await assert.rejects(call("follow_up", { note: "no time" }), /Give either in_minutes or at/);
   await assert.rejects(call("cancel_follow_up", { id: "nope" }), /No pending follow-up/);
@@ -127,9 +127,9 @@ test("the extension registers the three tools, which write requests for the call
   // What web refused, and one whose run web is starting, read as such.
   acknowledgeFollowUps([mine.id], [{ id: "w1", due: "2020-01-01T00:00:00.000Z", note: "Old." }], [{ id: mine.id, reason: "its time or its note is outside pi-web's limits" }]);
   assert.equal(await call("list_follow_ups", {}), [
-    "w1 · due 2020-01-01T00:00:00.000Z · pi-web is starting its run · Old.",
-    `${mine.id} · due ${mine.due} · REFUSED by pi-web (its time or its note is outside pi-web's limits): it will not run, and cancel_follow_up clears this line · Mine.`,
+    "w1 · due 2020-01-01T00:00:00.000Z · prime-runner is starting its run · Old.",
+    `${mine.id} · due ${mine.due} · REFUSED by prime-runner (its time or its note is outside pi-web's limits): it will not run, and cancel_follow_up clears this line · Mine.`,
   ].join("\n"));
   assert.match(await call("cancel_follow_up", { id: mine.id }), /is cancelled/);
-  assert.equal(await call("list_follow_ups", {}), "w1 · due 2020-01-01T00:00:00.000Z · pi-web is starting its run · Old.");
+  assert.equal(await call("list_follow_ups", {}), "w1 · due 2020-01-01T00:00:00.000Z · prime-runner is starting its run · Old.");
 });
