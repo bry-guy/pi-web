@@ -318,7 +318,7 @@ class PiMachinePanel extends HTMLElement {
   renderGraduate(grad) {
     const spawnMachines = (store.state.remoteMachines || []).filter(m => m.capabilities?.spawn);
     if (!this.gradDevice || !spawnMachines.some(m => m.device === this.gradDevice)) {
-      const preferred = spawnMachines.find(m => m.device === "tau") || spawnMachines[0];
+      const preferred = spawnMachines.find(m => m.device === "tau" || m.device.startsWith("tau-")) || spawnMachines[0];
       this.gradDevice = preferred?.device || "";
       this.gradProject = preferred?.projects?.[0]?.name || "";
     }
