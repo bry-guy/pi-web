@@ -381,6 +381,9 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       case "working_message":
         emitEvent(sessionId, "extension_ui_working", { message: evt.message || null });
         break;
+      case "notify":
+        emitEvent(sessionId, "extension_ui_notify", { message: String(evt.message || ""), level: evt.level || "info" });
+        break;
       case "summary": {
         const record = evt.entry ? summaryRecord(evt.entry) : null;
         if (record) emitEvent(sessionId, "summary", { record });
@@ -635,6 +638,18 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     return { status: res.status, body };
   }
 
+  function withCommandSupport(sessionId, out) {
+    if (out.status !== 400 || out.body?.error !== "empty_message") return out;
+    const device = (live.get(sessionId) || known.get(sessionId))?.device || "the device";
+    return {
+      status: 409,
+      body: {
+        error: "commands_unsupported",
+        message: `Commands need a newer pi-sync on ${device}: run pi update there, then /reload in this session once.`,
+      },
+    };
+  }
+
   async function proxyPost(sessionId, subpath, body) {
     if (!live.has(sessionId)) {
       const prev = known.get(sessionId);
@@ -705,6 +720,10 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       return out;
     },
     message: (id, body) => proxyPost(id, "/message", body),
+    // Slash commands ride the message route with an `op`, so the relay needs no new action.
+    // A host whose pi-sync predates this answers empty_message.
+    commands: async id => withCommandSupport(id, await proxyPost(id, "/message", { op: "commands" })),
+    command: async (id, text, mode) => withCommandSupport(id, await proxyPost(id, "/message", { op: "command", text, mode })),
     stopTurn: id => proxyPost(id, "/stop", {}),
     close: async id => {
       const out = await proxyPost(id, "/close", {});
@@ -864,6 +883,23 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
     const body = await c.req.json().catch(() => ({}));
     const { status, body: out } = await remoteSessions.message(id, body);
+    return c.json(out, status);
+  });
+
+  api.get("/sessions/:id/commands", async (c, next) => {
+    const id = c.req.param("id");
+    if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
+    const { status, body: out } = await remoteSessions.commands(id);
+    return c.json(status === 200 ? { commands: Array.isArray(out?.commands) ? out.commands : [] } : out, status);
+  });
+
+  api.post("/sessions/:id/command", async (c, next) => {
+    const id = c.req.param("id");
+    if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
+    const body = await c.req.json().catch(() => ({}));
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text.startsWith("/")) return c.json({ error: "invalid_slash_command", message: "Commands start with /." }, 400);
+    const { status, body: out } = await remoteSessions.command(id, text, body.mode);
     return c.json(out, status);
   });
 
