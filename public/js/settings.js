@@ -22,7 +22,7 @@ const CATEGORY_IDS = new Set([...CATEGORIES.map(([id]) => id), ...Object.keys(SU
 const DEFAULT_CATEGORY = "providers";
 // A login whose redirect goes to localhost on the server: the browser can't reach it, so the user pastes the URL.
 const pastesLocalhostCallback = flow => flow.notification?.type === "auth_url" && /^https?:\/\/localhost[:/]/.test(flow.prompt?.placeholder || "");
-const SUBSCRIPTION_NAMES = { anthropic: "Claude", openai: "ChatGPT", "openai-codex": "ChatGPT (Codex)" };
+const SUBSCRIPTION_NAMES = { anthropic: "Claude", openai: "ChatGPT", "openai-codex": "ChatGPT (Codex)", "google-ai-ultra": "Google AI Ultra" };
 const WORKERS_POLL_MS = 5_000;
 
 // #settings is the category list; #settings/<category> is one page.

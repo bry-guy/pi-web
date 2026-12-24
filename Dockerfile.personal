@@ -45,9 +45,9 @@ RUN set -eu; \
     install -m 0755 "$tmp/yadm-3.5.0/yadm" /usr/local/bin/yadm; \
     rm -rf "$tmp"
 
-ARG AGY_BUILD=1.5.18-6386224290725888
-ARG AGY_SHA512_X64=ef379ec869719112f696e8c7cfddf776618712e58fc38e53df80801d6528abb4677782c7c8778f9c09c9123fa44c2c32675d228c06f2a8f7a8f4214e75f5bb26
-ARG AGY_SHA512_ARM64=6c59cbce5a7632083dd4ef594296e52ce0abdc12f8b4ecb55523e093748cf178f8f8383d7e51e9ed7859ea6e46c83a43a7b46364b0e033dd13afb24d6bfbe4c8
+ARG AGY_BUILD=1.6.3-6436761342181376
+ARG AGY_SHA512_X64=f54007ef7aaafea36535459780c4450f86bf37c402503a87d880363645400eab63fda19fcf2deb55e451bbf901968ece1590e648a91e43be3ac072314ce1104f
+ARG AGY_SHA512_ARM64=2dfabab22d081f94d9b6abfddd2a06dc2afacbd64fc13889d128f644c1cdc1742db510351c38925a12d1f5da2c7c9bab5ce88f938df62517d8205e4e25b741a6
 RUN set -eu; \
     arch="$([ "$(uname -m)" = x86_64 ] && echo x64 || echo arm64)"; \
     dir="$([ "$arch" = x64 ] && echo linux-x64 || echo linux-arm)"; \
