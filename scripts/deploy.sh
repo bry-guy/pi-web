@@ -15,6 +15,20 @@ esac
 [[ "${DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "DIGEST must be sha256:<64 hex>" >&2; exit 2; }
 [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA must be a 40-character commit SHA" >&2; exit 2; }
 
+# Bypass systemd-resolved / MagicDNS flakiness on CI runners by asking tailscaled
+# directly for platform-control-0's Tailscale IPv4 when tailscale is available.
+resolve_args=()
+if command -v tailscale >/dev/null 2>&1; then
+  caddy_ip="$(tailscale ip -4 platform-control-0 2>/dev/null | head -n1 || true)"
+  if [[ "$caddy_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    resolve_args=(
+      --resolve "argocd-hook.bry-guy.net:443:$caddy_ip"
+      --resolve "pi.bry-guy.net:443:$caddy_ip"
+      --resolve "pi.preview.bry-guy.net:443:$caddy_ip"
+    )
+  fi
+fi
+
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -32,7 +46,7 @@ for attempt in 1 2 3 4 5; do
   if git push --quiet origin HEAD:main; then
     echo "Pushed $env_name pin for ${SHA:0:7}"
     # Best-effort: Argo CD refreshes now instead of at its next 30s poll.
-    curl -fsS -m 10 -X POST https://argocd-hook.bry-guy.net/api/webhook -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' -d "{\"ref\":\"refs/heads/main\",\"after\":\"$(git rev-parse HEAD)\",\"repository\":{\"html_url\":\"https://github.com/$GITHUB_REPOSITORY\",\"default_branch\":\"main\"},\"commits\":[]}" >/dev/null || echo "argo webhook unavailable; Argo will poll"
+    curl ${resolve_args[@]+"${resolve_args[@]}"} -fsS -m 10 -X POST https://argocd-hook.bry-guy.net/api/webhook -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' -d "{\"ref\":\"refs/heads/main\",\"after\":\"$(git rev-parse HEAD)\",\"repository\":{\"html_url\":\"https://github.com/$GITHUB_REPOSITORY\",\"default_branch\":\"main\"},\"commits\":[]}" >/dev/null || echo "argo webhook unavailable; Argo will poll"
     break
   fi
   [ "$attempt" -lt 5 ] || { echo "could not push the $env_name pin" >&2; exit 1; }
@@ -41,7 +55,7 @@ done
 
 # The webhook above usually beats Argo's 30s Git poll; allow 10 minutes for pickup plus rollout.
 for _ in $(seq 1 200); do
-  build="$(curl --fail --silent --connect-timeout 5 --max-time 10 "$url" | jq -r '.buildId // empty' || true)"
+  build="$(curl ${resolve_args[@]+"${resolve_args[@]}"} --fail --silent --connect-timeout 5 --max-time 10 "$url" | jq -r '.buildId // empty' || true)"
   if [ "$build" = "$SHA" ]; then
     echo "$env_name is serving ${SHA:0:7}"
     exit 0
