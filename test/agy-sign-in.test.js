@@ -3,19 +3,29 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import agySignIn, { checkSignedIn, signIn, stripAnsi } from "../server/extensions/agy-sign-in.js";
+import agySignIn, { checkAuthStatus, checkSignedIn, loginWithInteraction, logout, signIn, stripAnsi } from "../server/extensions/agy-sign-in.js";
 
-// Like agy: `models` fails until signed in; `acp --login` prints a URL (in chunks) and reads the code from stdin.
+// Like agy: `models` fails until signed in; `acp --login` and `login --no-browser` print a URL (in chunks) and read the code from stdin.
 const FAKE_AGY = `#!/usr/bin/env node
 const fs = require("node:fs");
 const token = process.env.FAKE_AGY_TOKEN;
 const mode = process.env.FAKE_AGY_MODE || "";
-if (process.argv[2] === "models") {
+const args = process.argv.slice(2).join(" ");
+if (args === "models") {
   if (fs.existsSync(token)) { console.log("gemini-3-8-flash"); process.exit(0); }
   console.error("Authentication required: run agy and sign in"); process.exit(1);
 }
+if (args === "login --status") {
+  if (fs.existsSync(token)) { console.log("Signed in as user@example.test (Google OAuth)."); process.exit(0); }
+  console.error("Error: not signed in; run 'agy login' to sign in"); process.exit(1);
+}
+if (args === "logout") {
+  fs.rmSync(token, { force: true });
+  console.log("Signed out.");
+  process.exit(0);
+}
 if (mode === "app") { process.stdout.write("\\x1b[2JWelcome to Antigravity\\n> "); setInterval(() => {}, 1000); return; }
-if (process.argv.slice(2).join(" ") !== "acp --login") { console.error("needs a terminal"); process.exit(3); }
+if (args !== "acp --login" && args !== "login --no-browser") { console.error("needs a terminal"); process.exit(3); }
 const rl = require("node:readline").createInterface({ input: process.stdin });
 process.stdout.write("Open https://accounts.goo");
 setTimeout(() => process.stdout.write("gle.com/o/oauth2/auth?client_id=x\\nEnter code: "), 50);
@@ -111,4 +121,26 @@ test("the extension signs in once, before the first turn on a bridge model", asy
   assert.equal(checks, 1);
   assert.equal(runs.length, 1);
   assert.deepEqual(ui.notes, [["Antigravity is signed in.", "info"]]);
+});
+
+test("agy login --status, login --no-browser, and logout drive Settings OAuth flows", async t => {
+  const bin = fixture(t);
+  assert.deepEqual(await checkAuthStatus({ bin }), { installed: true, signedIn: false, account: null });
+  assert.deepEqual(await checkAuthStatus({ bin: path.join(path.dirname(bin), "missing") }), { installed: false, signedIn: false, account: null });
+
+  const notifications = [];
+  const prompts = [];
+  await loginWithInteraction({
+    notify: event => notifications.push(event),
+    prompt: async prompt => { prompts.push(prompt); return "good-code"; },
+  }, { bin });
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].type, "auth_url");
+  assert.equal(notifications[0].url, "https://accounts.google.com/o/oauth2/auth?client_id=x");
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].type, "manual_code");
+  assert.deepEqual(await checkAuthStatus({ bin }), { installed: true, signedIn: true, account: "user@example.test" });
+
+  await logout({ bin });
+  assert.deepEqual(await checkAuthStatus({ bin }), { installed: true, signedIn: false, account: null });
 });

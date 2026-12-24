@@ -140,6 +140,61 @@ test("Anthropic OAuth uses headless copy-code login", async () => {
   assert.equal(selected, "copy_code");
 });
 
+test("listProviders includes Google AI Ultra and exposes Antigravity bridge as a Subscription", async () => {
+  let signedIn = false;
+  let refreshed = 0;
+  let loggedOut = 0;
+  const runtime = {
+    getProviders: () => [
+      { id: "google-ai-ultra", name: "Google AI Ultra plan", auth: { oauth: { name: "Google AI Ultra plan", isSubscription: true } } },
+      { id: "antigravity", name: "Antigravity (agy)", auth: { apiKey: { name: "API key", login: async () => {} } } },
+    ],
+    getProviderAuthStatus: () => ({ configured: false }),
+    checkAuth: async () => undefined,
+    getAvailableSnapshot: () => [
+      { provider: "antigravity", id: "gemini-4-neon", name: "Gemini Neon" },
+    ],
+    getAvailable: async () => [
+      { provider: "antigravity", id: "gemini-4-neon", name: "Gemini Neon" },
+    ],
+  };
+  const supervisor = new RealSupervisor({});
+  supervisor.antigravityBridge = true;
+  supervisor._modelRuntime = async () => runtime;
+  supervisor._checkAgyAuth = async () => ({ installed: true, signedIn, account: signedIn ? "user@example.test" : null });
+  supervisor._loginAgy = async () => { signedIn = true; };
+  supervisor._logoutAgy = async () => { signedIn = false; loggedOut++; };
+  supervisor._refreshAntigravityProvider = async () => { refreshed++; };
+
+  const beforeProviders = await supervisor.listProviders();
+  const ultra = beforeProviders.find(p => p.id === "google-ai-ultra");
+  assert.ok(ultra, "google-ai-ultra should be listed");
+  assert.equal(ultra.authMethods[0].subscription, true);
+
+  const agyBefore = beforeProviders.find(p => p.id === "antigravity");
+  assert.ok(agyBefore, "antigravity should be listed");
+  assert.equal(agyBefore.configured, false);
+  assert.equal(agyBefore.availableModels, 0);
+  assert.deepEqual(agyBefore.authMethods, [{ id: "oauth", label: "Antigravity (Google)", subscription: true }]);
+  assert.deepEqual(await supervisor.listModels(), []);
+
+  await supervisor.loginProvider("antigravity", "oauth", {});
+  assert.equal(refreshed, 1);
+  const agyAfter = (await supervisor.listProviders()).find(p => p.id === "antigravity");
+  assert.equal(agyAfter.configured, true);
+  assert.equal(agyAfter.sourceLabel, "user@example.test");
+  assert.equal(agyAfter.canLogout, true);
+  assert.equal(agyAfter.availableModels, 1);
+  assert.deepEqual((await supervisor.listModels()).map(m => m.id), ["antigravity/gemini-4-neon"]);
+
+  await supervisor.logoutProvider("antigravity");
+  assert.equal(loggedOut, 1);
+  const agyLoggedOut = (await supervisor.listProviders()).find(p => p.id === "antigravity");
+  assert.equal(agyLoggedOut.configured, false);
+  assert.equal(agyLoggedOut.availableModels, 0);
+  assert.deepEqual(await supervisor.listModels(), []);
+});
+
 test("package command failures are eligible for package-free runtime fallback", () => {
   assert.equal(isPackageSetupFailure(new Error("/usr/local/bin/npm --include=dev install failed with code 1")), true);
   assert.equal(isPackageSetupFailure(new Error("git clone failed with signal SIGTERM")), true);

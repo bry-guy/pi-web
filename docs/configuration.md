@@ -12,7 +12,7 @@ In **Settings**, sign in to a provider or add an API key, then choose a default 
 
 Antigravity (`antigravity/...` models) runs through Google's `agy` CLI: add `npm:@estebanforge/pi-antigravity-bridge` to the worker's packages (the Pi profile's `packages`, or a sandbox grant's `packages`, `PI_WEB_PACKAGES`). Its model list comes from `agy models`, or the bridge's built-in list. The choice is made when the worker starts and again on **Save & reload**.
 
-The image ships a pinned `agy` (`/usr/local/bin/agy`; `AGY_BIN` overrides it). agy keeps its own Google login, separate from the **Settings** one. Before the first turn on a bridge model, pi-web checks it with `agy models`; when agy is not signed in, the chat shows a Google sign-in link and asks for the authorization code that page shows, then passes it to `agy acp --login`, which needs no terminal. Cancelling the question stops the sign-in, and the turn then fails with agy's sign-in error. agy's own tool steps (edits, commands) show as finished tool cards in the turn's steps; they ran inside agy, so they are display-only.
+The image ships a pinned `agy` (`/usr/local/bin/agy`; `AGY_BIN` overrides it). Sign in and out from **Settings → Providers** under **Subscriptions** (`agy login --no-browser` / `agy logout`), which refreshes the model list from `agy models` once connected. In sandboxed workers where `agy` is not yet signed in, the chat also falls back to showing a Google sign-in link and asking for the authorization code before the first turn (`agy acp --login`). agy's own tool steps (edits, commands) show as finished tool cards in the turn's steps; they ran inside agy, so they are display-only.
 
 ## Add repositories
 
