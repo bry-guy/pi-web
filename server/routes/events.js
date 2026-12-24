@@ -5,8 +5,12 @@ export function register(api, deps) {
 
 
   // ---------- SSE ----------
-  api.get("/events", c =>
-    streamSSE(c, async stream => {
+  api.get("/events", c => {
+    // Prevent reverse proxies (nginx, Cloudflare, Envoy) from buffering or
+    // gzip-batching incremental SSE frames such as text_delta.
+    c.header("X-Accel-Buffering", "no");
+    c.header("Cache-Control", "no-cache, no-transform");
+    return streamSSE(c, async stream => {
       let open = true;
       const remove = hub.addClient(frame => { if (open) stream.write(frame); });
       stream.onAbort(() => { open = false; remove(); });
@@ -17,6 +21,6 @@ export function register(api, deps) {
         try { await stream.write(`data: ${JSON.stringify({ v: CONTRACT_VERSION, type: "ping", seq: hub.currentSeq() })}\n\n`); } catch { break; }
       }
       remove();
-    })
-  );
+    });
+  });
 }

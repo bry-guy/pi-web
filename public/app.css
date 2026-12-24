@@ -110,7 +110,7 @@
 pi-app, pi-sidebar, pi-header, pi-thread, pi-composer, pi-files,
 pi-projects, pi-settings, pi-repo-picker, pi-session-picker, pi-logs, pi-confirm { display: contents; }
 html, body { height: 100%; }
-html { overflow-x: hidden; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html { overflow-x: hidden; overscroll-behavior-x: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text); overflow-x: hidden;
   font-family: var(--sans); font-feature-settings: "cv11";
@@ -468,7 +468,18 @@ header.bar {
 .extension-notice.warning, .extension-notice.error { color: var(--red); }
 
 /* ---------- composer ---------- */
-.composer-outer { background: var(--bg); }
+.composer-outer { position: relative; background: var(--bg); }
+.scroll-bottom-btn {
+  position: absolute; left: 50%; top: -10px; transform: translate(-50%, -100%); z-index: 20;
+  width: 34px; height: 34px; border-radius: var(--radius-pill);
+  display: grid; place-items: center; cursor: pointer;
+  background: var(--surface); color: var(--text); font-size: 16px; line-height: 1;
+  box-shadow: inset 0 0 0 1px var(--hairline), var(--elevation-2);
+  transition: transform .15s var(--ease), background .15s var(--ease), color .15s var(--ease);
+}
+.scroll-bottom-btn:hover { background: var(--surface-2); color: var(--accent); }
+.scroll-bottom-btn:active { transform: translate(-50%, calc(-100% + 1px)) scale(.96); }
+.scroll-bottom-btn.hidden { display: none; }
 .composer-pad { width: 80%; max-width: none; margin: 0 auto; padding: 14px 0 20px; }
 .composer {
   position: relative; background: var(--surface-2); border-radius: var(--radius-lg);
@@ -482,8 +493,8 @@ header.bar {
 .attachment-thumb button { position: absolute; top: -6px; right: -6px; width: 19px; height: 19px; border: 0; border-radius: 50%; background: var(--surface-3); color: var(--text); cursor: pointer; line-height: 1; }
 .composer textarea {
   width: 100%; outline: none; resize: none; background: transparent;
-  height: 50px; max-height: 120px; overflow-y: hidden;
-  padding: 13px 15px 5px; font-size: 14.5px; line-height: 1.55; font-family: inherit; display: block;
+  height: 36px; overflow-y: hidden;
+  padding: 11px 15px 4px; font-size: 14.5px; line-height: 1.5; font-family: inherit; display: block;
 }
 .composer, .composer textarea, .composer textarea:focus {
   outline: 0 !important; box-shadow: none !important; appearance: none;
@@ -1214,7 +1225,7 @@ header.bar { background: color-mix(in oklch, var(--bg) 82%, transparent); backdr
 .composer-pad { padding-top: 6px; padding-bottom: 18px; }
 .composer { background: var(--surface); border-radius: var(--radius-xl); box-shadow: inset 0 0 0 1px var(--hairline), var(--elevation-1) !important; transition: box-shadow .2s var(--ease); }
 .composer:focus-within { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 45%, var(--hairline)), 0 0 0 4px var(--accent-soft), var(--elevation-1) !important; }
-.composer textarea { padding: 16px 20px 6px; font-size: 15.5px; }
+.composer textarea { padding: 12px 18px 4px; font-size: 15.5px; }
 .composer-foot { padding: 4px 10px 10px 12px; }
 .attach-btn { border-radius: var(--radius-pill); width: 34px; height: 34px; }
 .model-chip, .thinking-chip { background: transparent; border-radius: var(--radius-pill); font-family: var(--sans); font-size: 13px; padding: 7px 11px; color: var(--muted); }
