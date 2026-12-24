@@ -18,6 +18,7 @@ import { resolveProjectEnvironment } from "../project-environment.js";
 import { activePiSyncExtensionPath } from "../pi-sync.js";
 import { ExtensionUiHost } from "../extension-ui.js";
 import { writeLog } from "../logging.js";
+import { checkAuthStatus as checkAgyAuthStatus, loginWithInteraction as loginAgy, logout as logoutAgy } from "../extensions/agy-sign-in.js";
 
 function errorDetails(error) {
   const parts = [];
@@ -127,6 +128,10 @@ export class RealSupervisor {
     this.packageSources = null;
     this.packageStatus = null;
     this.packagesUpdated = null; // one package update per start and per configuration reload
+    this.agyAuthCache = null;    // { at, status } short-lived cache for `agy login --status`
+    this._checkAgyAuth = checkAgyAuthStatus;
+    this._loginAgy = loginAgy;
+    this._logoutAgy = logoutAgy;
     this.piConfiguration = new PiConfiguration();
   }
 
@@ -156,6 +161,28 @@ export class RealSupervisor {
     const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
     const { extensions } = await new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }).resolve();
     return extensions.filter(extension => extension.enabled && isAntigravityBridgeSource(extension.metadata?.source)).map(extension => extension.path);
+  }
+
+  async _agyAuthStatus({ fresh = false } = {}) {
+    const now = Date.now();
+    if (!fresh && this.agyAuthCache && now - this.agyAuthCache.at < 5_000) return this.agyAuthCache.status;
+    const status = await this._checkAgyAuth().catch(() => ({ installed: false, signedIn: false, account: null }));
+    this.agyAuthCache = { at: now, status };
+    return status;
+  }
+
+  _clearAgyModelsCache(SDKModule) {
+    try {
+      fs.rmSync(path.join(SDKModule.getAgentDir(), "antigravity-bridge", "models-cache.json"), { force: true });
+    } catch { /* cache is optional */ }
+  }
+
+  async _refreshAntigravityProvider(runtime) {
+    const SDKModule = await SDK();
+    this._clearAgyModelsCache(SDKModule);
+    const extensionPaths = await this._providerExtensions(SDKModule);
+    if (extensionPaths.length) await registerExtensionProviders(SDKModule, runtime, extensionPaths);
+    if (globalThis.__piWebAgySignIn) globalThis.__piWebAgySignIn.signedIn = true;
   }
 
   async _modelRuntime() {
@@ -1232,6 +1259,7 @@ export class RealSupervisor {
     this.packageSources = null;
     this.packageStatus = null;
     this.packagesUpdated = null;
+    this.agyAuthCache = null;
     this.piConfiguration.invalidate();
     report?.({ type: "phase", phase: "runtime-load", message: "Reloading Pi profile settings and resources." });
     await this.piConfiguration.state({ force: true, report });
@@ -1381,6 +1409,12 @@ export class RealSupervisor {
       if (!models.length) {
         try { models = await runtime.getAvailable(); } catch { /* no configured provider/auth */ }
       }
+      if (this.antigravityBridge) {
+        const agyAuth = await this._agyAuthStatus();
+        if (agyAuth.installed && !agyAuth.signedIn) {
+          models = models.filter(model => model.provider !== "antigravity");
+        }
+      }
       this.modelError = runtime.getError?.()
         ? { code: "model_runtime_error", message: "Model discovery reported a provider configuration error." }
         : null;
@@ -1425,7 +1459,7 @@ export class RealSupervisor {
 
   async listProviders() {
     const runtime = await this._modelRuntime();
-    const supported = new Set(["anthropic", "openai-codex", "antigravity", "openai"]);
+    const supported = new Set(["anthropic", "openai-codex", "antigravity", "openai", "google-ai-ultra"]);
     const models = await this.listModels();
     const availableByProvider = new Map();
     for (const model of models) {
@@ -1434,6 +1468,24 @@ export class RealSupervisor {
     const providers = [];
     for (const provider of runtime.getProviders()) {
       if (!supported.has(provider.id)) continue;
+      if (provider.id === "antigravity" && this.antigravityBridge) {
+        const agyAuth = await this._agyAuthStatus();
+        providers.push({
+          id: provider.id,
+          name: provider.name,
+          configured: agyAuth.signedIn,
+          source: agyAuth.signedIn ? "stored" : null,
+          sourceLabel: agyAuth.signedIn ? (agyAuth.account || "Google OAuth") : null,
+          authType: agyAuth.signedIn ? "oauth" : null,
+          authMethods: [{ id: "oauth", label: "Antigravity (Google)", subscription: true }],
+          availableModels: agyAuth.signedIn ? (availableByProvider.get(provider.id) || 0) : 0,
+          canLogout: agyAuth.signedIn,
+          error: !agyAuth.installed
+            ? { code: "agy_not_installed", message: "agy CLI is not installed on this server." }
+            : (this.modelError && !availableByProvider.get(provider.id) ? this.modelError : null),
+        });
+        continue;
+      }
       const status = runtime.getProviderAuthStatus(provider.id) || {};
       const auth = await runtime.checkAuth(provider.id).catch(() => undefined);
       const authMethods = [];
@@ -1470,21 +1522,29 @@ export class RealSupervisor {
 
   async loginProvider(providerId, authType, interaction) {
     const runtime = await this._modelRuntime();
-    const headlessMethod = { "openai-codex": "device_code", anthropic: "copy_code" }[providerId];
-    const loginInteraction = headlessMethod && authType === "oauth"
-      ? {
-        ...interaction,
-        // The web app may be remote from the browser. Prefer the SDK's
-        // headless path so users do not need a localhost callback server.
-        prompt: prompt => {
-          const device = prompt?.type === "select" && prompt.options?.find(option => option.id === headlessMethod);
-          return device ? Promise.resolve(device.id) : interaction.prompt(prompt);
-        },
-      }
-      : interaction;
-    await runtime.login(providerId, authType, loginInteraction);
-    await runtime.refresh({ providers: [providerId], allowNetwork: true, force: true });
-    await runtime.getAvailable(providerId).catch(() => []);
+    if (providerId === "antigravity" && this.antigravityBridge) {
+      if (authType !== "oauth") throw Object.assign(new Error("unsupported_auth_type"), { code: "unsupported_auth_type" });
+      await this._loginAgy(interaction);
+      this.agyAuthCache = null;
+      await this._refreshAntigravityProvider(runtime);
+      await runtime.getAvailable(providerId).catch(() => []);
+    } else {
+      const headlessMethod = { "openai-codex": "device_code", anthropic: "copy_code" }[providerId];
+      const loginInteraction = headlessMethod && authType === "oauth"
+        ? {
+          ...interaction,
+          // The web app may be remote from the browser. Prefer the SDK's
+          // headless path so users do not need a localhost callback server.
+          prompt: prompt => {
+            const device = prompt?.type === "select" && prompt.options?.find(option => option.id === headlessMethod);
+            return device ? Promise.resolve(device.id) : interaction.prompt(prompt);
+          },
+        }
+        : interaction;
+      await runtime.login(providerId, authType, loginInteraction);
+      await runtime.refresh({ providers: [providerId], allowNetwork: true, force: true });
+      await runtime.getAvailable(providerId).catch(() => []);
+    }
     this.models = null;
     this.modelError = null;
     // A no-model session may have been attached once to render its metadata
@@ -1501,6 +1561,15 @@ export class RealSupervisor {
 
   async logoutProvider(providerId) {
     const runtime = await this._modelRuntime();
+    if (providerId === "antigravity" && this.antigravityBridge) {
+      await this._logoutAgy();
+      this.agyAuthCache = null;
+      this._clearAgyModelsCache(await SDK());
+      if (globalThis.__piWebAgySignIn) globalThis.__piWebAgySignIn.signedIn = false;
+      this.models = null;
+      this.modelError = null;
+      return;
+    }
     const credentials = await runtime.listCredentials();
     const stored = credentials.some(item => item.providerId === providerId);
     const status = runtime.getProviderAuthStatus(providerId) || {};
