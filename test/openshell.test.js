@@ -181,28 +181,12 @@ test("a grant's middlewares become the policy's network_middlewares, in order", 
 });
 
 // workspaced refuses to start on a grants file it cannot parse, so a bad one must fail here first.
-test("the committed grants.json parses, labrat only reads cluster egress, and developer/proposer static grants have no cluster egress", () => {
+test("the committed grants.json parses and carries no stale labrat or static role fallback grants", () => {
   const grants = parseGrants(readFileSync(new URL("../deploy/k8s/workspaced/grants.json", import.meta.url), "utf8"), { log: m => assert.fail(m) });
-  const labrat = grants.labrat;
-  assert.deepEqual(labrat.providers, ["labrat-seerr", "labrat-romarr", "labrat-questarr", "labrat-github", "labrat-restart-qbittorrent"]);
-  assert.equal(labrat.environment.INFRA_REPO, "bry-guy/infra");
-  assert.equal(labrat.environment.REDEXER_URL, "http://k8s-restart-media.lambdas.svc.cluster.local:8080");
-  assert.ok(!("GITHUB_TOKEN" in labrat.environment), "the token comes from the labrat-github provider");
-  assert.ok(labrat.egress.every(r => r.access === "read-only"));
-  assert.deepEqual(Object.values(sandboxPolicy(labrat).network_policies).map(p => p.endpoints[0].access), ["read-only", "read-only", "read-only", "read-write"]);
-  for (const name of ["pi-web-developer", "infra-proposer"]) {
-    const inCluster = grants[name].egress.filter(r => r.host.endsWith(".svc.cluster.local"));
-    assert.deepEqual(inCluster, []);
-    assert.ok(!("KUBERNETES_MASTER" in grants[name].environment));
-    assert.ok(!("PROMETHEUS_URL" in grants[name].environment));
-    assert.ok(!("LOKI_URL" in grants[name].environment));
+  assert.equal(grants.default.anyProject, true);
+  for (const retired of ["labrat", "pi-web-developer", "infra-proposer"]) {
+    assert.equal(grants[retired], undefined, `${retired} belongs in infra/primes or infra/agents, not static grants.json`);
   }
-  const proposer = grants["infra-proposer"];
-  assert.equal(proposer.role, "infra/infra-proposer");
-  assert.deepEqual(proposer.providers, ["infra-proposer-github"]);
-  assert.deepEqual(proposer.repos, ["project:homelab-infra-proposer", "project:labrat-infra-proposer"]);
-  assert.ok(!("OP_SERVICE_ACCOUNT_TOKEN" in proposer.environment) && !("GITHUB_TOKEN" in proposer.environment));
-  assert.ok(proposer.egress.every(r => r.access === "read-only"));
 });
 
 test("openshell create makes a labelled PVC, then a sandbox with the worker's env, disk, port and policy", async () => {
