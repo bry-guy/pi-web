@@ -62,16 +62,46 @@ class PiApp extends HTMLElement {
       </div></div>`;
     this.scrim = this.querySelector(".drawer-scrim");
     this.scrim.addEventListener("click", () => store.set({ drawerOpen: false }));
-    // Swipe left anywhere while the mobile drawer is open to close it.
+    // Mobile drawer gestures: swipe right from the left edge to open (blocking browser back-navigation),
+    // and swipe left on the drawer or scrim to close.
     let swipe = null;
+    const canEdgeOpen = e => {
+      if (!mobile() || store.state.drawerOpen || store.state.view !== "chat") return false;
+      if (store.state.logsOpen || store.state.sessionPicker || store.state.repoPickerOpen || store.state.confirm || store.state.stepsTurn) return false;
+      if (e.touches.length !== 1 || e.touches[0].clientX > 36) return false;
+      return !e.target.closest?.("input, textarea, select, pre, table, button, a, [data-act]");
+    };
     this.addEventListener("touchstart", e => {
       const onDrawer = e.target.closest?.("aside.rail, .drawer-scrim") && !e.target.closest("input, textarea, select");
-      swipe = mobile() && store.state.drawerOpen && onDrawer && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+      if (mobile() && store.state.drawerOpen && onDrawer && e.touches.length === 1) {
+        swipe = { mode: "close", x: e.touches[0].clientX, y: e.touches[0].clientY, locked: false };
+      } else if (canEdgeOpen(e)) {
+        swipe = { mode: "open", x: e.touches[0].clientX, y: e.touches[0].clientY, locked: false };
+      } else {
+        swipe = null;
+      }
     }, { passive: true });
+    this.addEventListener("touchmove", e => {
+      if (!swipe || swipe.mode !== "open" || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swipe.x;
+      const dy = Math.abs(e.touches[0].clientY - swipe.y);
+      if (!swipe.locked && dy > 30) { swipe = null; return; }
+      if (dx > 8 && dx > dy) {
+        swipe.locked = true;
+        if (e.cancelable) e.preventDefault();
+      }
+      if (swipe.locked && dx > 52) {
+        store.set({ drawerOpen: true });
+        swipe = null;
+      }
+    }, { passive: false });
     this.addEventListener("touchcancel", () => { swipe = null; }, { passive: true });
     this.addEventListener("touchend", e => {
       const touch = e.changedTouches[0];
-      if (swipe && touch && swipe.x - touch.clientX > 60 && Math.abs(touch.clientY - swipe.y) < 50) store.set({ drawerOpen: false });
+      if (swipe && touch) {
+        if (swipe.mode === "close" && swipe.x - touch.clientX > 60 && Math.abs(touch.clientY - swipe.y) < 50) store.set({ drawerOpen: false });
+        else if (swipe.mode === "open" && touch.clientX - swipe.x > 52 && Math.abs(touch.clientY - swipe.y) < 60) store.set({ drawerOpen: true });
+      }
       swipe = null;
     }, { passive: true });
     this.addEventListener("click", e => {

@@ -115,6 +115,7 @@ class PiThread extends HTMLElement {
       if (top < (this.lastTop ?? top) - 1) this.follow = false;
       else if (scroller.scrollHeight - top - scroller.clientHeight < 24) this.follow = true;
       this.lastTop = top;
+      this.syncScrollButton();
       if (this.inSteps) return;
       if (!this.scrollSaveFrame) this.scrollSaveFrame = requestAnimationFrame(() => {
         this.scrollSaveFrame = 0;
@@ -125,7 +126,7 @@ class PiThread extends HTMLElement {
       if (scroller.scrollTop > 360) return;
       this.loadEarlier();
     };
-    this.resizeObserver = globalThis.ResizeObserver ? new ResizeObserver(() => this.keepPlace()) : null;
+    this.resizeObserver = globalThis.ResizeObserver ? new ResizeObserver(() => { this.keepPlace(); this.syncScrollButton(); }) : null;
     this.bindScroller();
     this.onPopState = () => this.syncSteps();
     window.addEventListener("popstate", this.onPopState);
@@ -228,10 +229,11 @@ class PiThread extends HTMLElement {
 
   applyDeltaNow() {
     this.lastDeltaRender = globalThis.performance?.now?.() || Date.now();
-    const holder = this.querySelector("[data-live-text]");
     const recs = store.transcript().records;
     const last = [...recs].reverse().find(r => r.role === "assistant" && r.streaming);
-    if (!holder || !last) return this.render();
+    const holders = this.querySelectorAll("[data-live-text]");
+    const holder = holders[holders.length - 1];
+    if (!holder || !last || (holder.dataset.liveText && holder.dataset.liveText !== last.id)) return this.render();
     const body = holder.querySelector(".markdown-content");
     if (!body) return this.render();
     body.innerHTML = renderMarkdown(last.text);
@@ -239,15 +241,38 @@ class PiThread extends HTMLElement {
     this.autoscroll();
   }
 
+  syncScrollButton() {
+    const btn = this.closest("[data-screen='chat']")?.querySelector("[data-act='scroll-bottom']");
+    if (!btn) return;
+    const scroller = this.scroller;
+    const show = !!scroller && !this.inSteps && !!store.activeKey()
+      && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 240;
+    btn.classList.toggle("hidden", !show);
+  }
+
+  scrollToBottom({ smooth = true } = {}) {
+    const sc = this.scroller || this.closest(".scrollable") || this;
+    this.follow = true;
+    if (smooth && typeof sc.scrollTo === "function") {
+      try { sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); }
+      catch { sc.scrollTop = sc.scrollHeight; }
+    } else {
+      sc.scrollTop = sc.scrollHeight;
+    }
+    this.lastTop = sc.scrollHeight;
+    this.closest("[data-screen='chat']")?.querySelector("[data-act='scroll-bottom']")?.classList.add("hidden");
+  }
+
   autoscroll(force = false) {
     const sc = this.closest(".scrollable") || this;
-    if (!force && (!this.follow || this.touching)) return;
+    if (!force && (!this.follow || this.touching)) { this.syncScrollButton(); return; }
     this.follow = true;
     sc.scrollTop = sc.scrollHeight;
     this.lastTop = sc.scrollTop;
+    this.syncScrollButton();
     if (force) {
       const raf = globalThis.requestAnimationFrame || this.ownerDocument?.defaultView?.requestAnimationFrame?.bind(this.ownerDocument.defaultView);
-      raf?.(() => { if (this.isConnected) sc.scrollTop = sc.scrollHeight; });
+      raf?.(() => { if (this.isConnected) { sc.scrollTop = sc.scrollHeight; this.syncScrollButton(); } });
     }
   }
 
@@ -347,7 +372,7 @@ class PiThread extends HTMLElement {
       this.renderedTranscript = t;
       this.scrollOnNextRender = !background;
     }
-    if (!activeKey) { setHTML(this, EMPTY_STATE); return; }
+    if (!activeKey) { setHTML(this, EMPTY_STATE); this.syncScrollButton(); return; }
     const stepsId = store.state.stepsTurn?.sessionId === activeKey ? store.state.stepsTurn.turnId : null;
     const openTurn = stepsId ? turnsOf(t.records).find(turn => turnKey(turn) === stepsId) : null;
     if (openTurn) {
@@ -355,6 +380,7 @@ class PiThread extends HTMLElement {
       if (entering) { this.chatScrollTop = this.scroller?.scrollTop ?? 0; this.chatKey = activeKey; this.inSteps = true; }
       setHTML(this, this.renderSteps(openTurn));
       if (entering && this.scroller) this.scroller.scrollTop = 0;
+      this.syncScrollButton();
       return;
     }
     if (this.inSteps) {
@@ -737,7 +763,7 @@ class PiThread extends HTMLElement {
       // Thinking-only and tool-only messages have no chat text; the busy line and steps cover them.
       if (!m.text) return "";
       const final = !m.streaming && (reply?.final ?? true);
-      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? "data-live-text" : ""}><div class="markdown-content">${renderMarkdown(m.text)}</div>${m.streaming ? `<span class="caret-bar"></span>` : ""}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
+      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? `data-live-text="${esc(m.id || "")}"` : ""}><div class="markdown-content">${renderMarkdown(m.text)}</div>${m.streaming ? `<span class="caret-bar"></span>` : ""}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
     }
     // Tool calls, diffs, and summaries belong to the turn's steps view, not the chat.
     if (m.role === "tool" || m.role === "diff" || m.role === "summary") return "";
@@ -1167,10 +1193,12 @@ class PiThinkingPicker extends HTMLElement {
 /* ---------------- composer ---------------- */
 class PiComposer extends HTMLElement {
   connectedCallback() {
-    this.innerHTML = `<div class="composer-outer"><div class="composer-pad"><div class="composer">
+    this.innerHTML = `<div class="composer-outer">
+      <button class="scroll-bottom-btn hidden" type="button" data-act="scroll-bottom" aria-label="Scroll to bottom" title="Scroll to bottom">↓</button>
+      <div class="composer-pad"><div class="composer">
       <div class="command-popover hidden" role="listbox" aria-label="Pi commands"></div>
       <div class="composer-attachments"></div>
-      <textarea rows="2"></textarea>
+      <textarea rows="1"></textarea>
       <div class="composer-foot">
         <div class="attachment-picker">
           <span class="attach-btn" aria-hidden="true">＋</span>
@@ -1222,6 +1250,10 @@ class PiComposer extends HTMLElement {
       if (files.length) { e.preventDefault(); void this.addFiles(files); }
     });
     this.addEventListener("click", e => {
+      if (e.target.closest("[data-act='scroll-bottom']")) {
+        this.closest("[data-screen='chat']")?.querySelector("pi-thread")?.scrollToBottom?.();
+        return;
+      }
       const removeImage = e.target.closest("[data-remove-image]");
       if (removeImage) {
         const id = store.activeKey();
@@ -1303,11 +1335,15 @@ class PiComposer extends HTMLElement {
     return Number.isFinite(value) && value > 0 ? value : 22.5;
   }
 
-  collapsedEditorHeight() {
+  editorPadding() {
     const styles = this.ownerDocument?.defaultView?.getComputedStyle?.(this.ta);
-    const top = Number.parseFloat(styles?.paddingTop || "") || 13;
-    const bottom = Number.parseFloat(styles?.paddingBottom || "") || 5;
-    return Math.ceil(this.lineHeight() * 2 + top + bottom);
+    const top = Number.parseFloat(styles?.paddingTop || "") || 11;
+    const bottom = Number.parseFloat(styles?.paddingBottom || "") || 4;
+    return top + bottom;
+  }
+
+  collapsedEditorHeight() {
+    return Math.ceil(this.lineHeight() + this.editorPadding());
   }
 
   viewportHeight() {
@@ -1327,9 +1363,10 @@ class PiComposer extends HTMLElement {
     return Math.max(collapsed, available);
   }
 
-  /** Typing grows the editor up to 40% of the visible viewport (above the keyboard on phones), then it scrolls. */
+  /** Typing grows the editor from 1 line up to 3 lines at most, then it scrolls. */
   autoEditorHeight(collapsed, maxHeight) {
-    return Math.max(collapsed, Math.min(maxHeight, this.viewportHeight() * 0.4));
+    const threeLines = Math.ceil(this.lineHeight() * 3 + this.editorPadding());
+    return Math.max(collapsed, Math.min(maxHeight, threeLines));
   }
 
   resizeEditor() {

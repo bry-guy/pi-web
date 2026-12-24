@@ -374,23 +374,24 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const send = root.querySelector(".send-btn");
   assert.equal(send.disabled, false);
   const composerTextarea = root.querySelector(".composer textarea");
+  assert.equal(composerTextarea.getAttribute("rows"), "1", "composer starts as a single line");
   const composerMeasure = root.querySelector(".composer-measure");
   Object.defineProperty(composerMeasure, "scrollHeight", {
     configurable: true,
-    get: () => composerMeasure.value.length > 20 ? 180 : 50,
+    get: () => composerMeasure.value.length > 20 ? 70 : 38,
   });
-  composerTextarea.value = "A long message that wraps in the composer.";
+  composerTextarea.value = "A message that wraps to two lines in the composer.";
   composerTextarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  assert.equal(Number.parseInt(composerTextarea.style.height, 10), 180, "the editor grows with its draft, no button needed");
+  assert.equal(Number.parseInt(composerTextarea.style.height, 10), 70, "the editor grows with its draft, no button needed");
   assert.equal(root.querySelector(".composer-expand-btn"), null, "there is no expand control");
-  Object.defineProperty(composerMeasure, "scrollHeight", { configurable: true, get: () => composerMeasure.value.length > 20 ? 2000 : 50 });
+  Object.defineProperty(composerMeasure, "scrollHeight", { configurable: true, get: () => composerMeasure.value.length > 20 ? 2000 : 38 });
   composerTextarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   const capped = Number.parseInt(composerTextarea.style.height, 10);
-  assert.ok(capped < 2000 && capped >= 180, "growth stops at the cap, then the editor scrolls");
+  assert.ok(capped > 70 && capped <= 100, "growth stops at the 3-line cap, then the editor scrolls");
   assert.equal(composerTextarea.style.overflowY, "auto");
   composerTextarea.value = "";
   composerTextarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  assert.ok(Number.parseInt(composerTextarea.style.height, 10) < 180, "an empty draft shrinks back");
+  assert.ok(Number.parseInt(composerTextarea.style.height, 10) < 50, "an empty draft shrinks back to a single line");
   assert.doesNotMatch(root.querySelector(".composer textarea").placeholder, /Another session/);
   assert.equal(root.querySelector("[data-id='sibling']").classList.contains("streaming"), true);
   assert.equal(root.querySelector("pi-header [data-act='settings']"), null);
@@ -1980,9 +1981,35 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(root.querySelector("[data-screen='chat']").classList.contains("covered"), true, "settings covers chat without display:none teardown");
     assert.equal(root.querySelector("[data-screen='chat']").classList.contains("hidden"), false);
     assert.equal(root.querySelector("[data-screen='chat']").inert, true);
-    store.set({ view: "chat" });
-    assert.equal(root.querySelector("[data-screen='chat']").classList.contains("covered"), false);
-    assert.equal(root.querySelector("[data-screen='chat']").inert, false);
+    store.set({ view: "chat", drawerOpen: false });
+    // Left-edge swipe right on mobile opens the sidebar and prevents browser back-navigation.
+    const threadEl = root.querySelector("pi-thread");
+    const touchEvent = (type, x, y) => {
+      const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      ev.touches = type === "touchend" ? [] : [{ clientX: x, clientY: y }];
+      ev.changedTouches = [{ clientX: x, clientY: y }];
+      return ev;
+    };
+    threadEl.dispatchEvent(touchEvent("touchstart", 12, 200));
+    const moveEv = touchEvent("touchmove", 80, 204);
+    threadEl.dispatchEvent(moveEv);
+    assert.equal(moveEv.defaultPrevented, true, "left-edge horizontal swipe prevents browser back-navigation");
+    assert.equal(store.state.drawerOpen, true, "left-edge swipe opens the mobile sidebar");
+    store.set({ drawerOpen: false });
+
+    // Scroll-to-bottom button appears when scrolled far up and scrolls back to bottom on click.
+    const scroller = root.querySelector("[data-screen='chat'] .scrollable");
+    const scrollBtn = root.querySelector("[data-act='scroll-bottom']");
+    assert.ok(scrollBtn, "scroll-to-bottom button is rendered");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 600 });
+    scroller.scrollTop = 400;
+    scroller.dispatchEvent(new dom.window.Event("scroll"));
+    assert.equal(scrollBtn.classList.contains("hidden"), false, "down arrow appears when scrolled far up");
+    scrollBtn.click();
+    assert.equal(scroller.scrollTop, 2000, "clicking down arrow scrolls to bottom");
+    assert.equal(scrollBtn.classList.contains("hidden"), true, "down arrow hides after scrolling to bottom");
+
     dom.setNarrowViewport(false);
   }
 

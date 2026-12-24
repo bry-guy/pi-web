@@ -332,8 +332,8 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         break;
       case "text_delta":
       case "thinking_delta":
-        if (evt.delta && !st.msgId && evt.parentId) {
-          st.msgId = assistantRecordId(evt.parentId);
+        if (evt.delta && !st.msgId) {
+          st.msgId = evt.parentId ? assistantRecordId(evt.parentId) : `ra:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
           emitEvent(sessionId, "message_start", { messageId: st.msgId, role: "assistant" });
         }
         if (evt.delta && st.msgId) emitEvent(sessionId, evt.type, { messageId: st.msgId, delta: evt.delta });
