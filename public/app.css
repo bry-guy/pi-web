@@ -1893,6 +1893,7 @@ pi-prime-panel { display: contents; }
   opacity: 0.9; background: color-mix(in oklch, var(--surface) 75%, transparent);
   border-radius: var(--radius-md);
 }
+.sign-in-entry { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; }
 .archived-entry .history-entry-head { flex: 1; min-width: 0; }
 .panel-form { display: flex; flex-direction: column; gap: 12px; }
 .panel-form .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }

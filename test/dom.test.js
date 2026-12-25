@@ -1409,6 +1409,51 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     globalThis.fetch = machineFetch;
   }
 
+  // Sign-ins tab: shows agy's state on the machine and signs it in by passing the code to the flow.
+  {
+    const priorFetch = globalThis.fetch;
+    const sent = [];
+    let flow = { id: "f1", state: "waiting_input", notification: { type: "auth_url", url: "https://accounts.google.com/x", instructions: "Sign in." }, prompt: { id: "p1", type: "manual_code", message: "Paste the code" } };
+    let signedIn = false;
+    globalThis.fetch = async (input, options = {}) => {
+      const url = String(input);
+      if (url === "/api/machines/tau/sign-ins") return json({ antigravity: { installed: true, signedIn, account: signedIn ? "me@example.com" : null } });
+      if (url === "/api/machines/tau/sign-ins/antigravity") return json({ flow }, true, 202);
+      if (url.startsWith("/api/auth-flows/f1")) {
+        sent.push([options.method || "GET", options.body ? JSON.parse(options.body) : null]);
+        if (options.method === "POST") { signedIn = true; flow = { id: "f1", state: "complete" }; }
+        return json({ flow });
+      }
+      return priorFetch(input, options);
+    };
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+    try {
+      store.set({ machinePanel: { device: "tau", tab: "sign-ins" } });
+      await settle();
+      const panel = root.querySelector("pi-machine-panel");
+      assert.match(panel.textContent, /Not signed in/);
+      panel.querySelector("[data-act='sign-in']").click();
+      await settle();
+      assert.equal(panel.querySelector(".auth-note a").getAttribute("href"), "https://accounts.google.com/x");
+      panel.querySelector("[data-sign-in-form] [name='code']").value = "abc";
+      store.notify("state");
+      assert.equal(panel.querySelector("[data-sign-in-form] [name='code']").value, "abc", "a redraw keeps the typed code");
+      panel.querySelector("[data-sign-in-form]").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      assert.deepEqual(sent.find(([method]) => method === "POST"), ["POST", { promptId: "p1", value: "abc" }]);
+      assert.match(panel.textContent, /Signed in as me@example.com/);
+
+      flow = { id: "f1", state: "waiting_input", prompt: { id: "p2", type: "manual_code", message: "Paste the code" } };
+      panel.querySelector("[data-act='sign-in']").click();
+      await settle();
+      panel.querySelector("[data-act='close']").click();
+      await settle();
+      assert.equal(sent.at(-1)[0], "DELETE", "closing the panel cancels an unfinished sign-in");
+    } finally {
+      globalThis.fetch = priorFetch;
+    }
+  }
+
   // Machine spawn modal uses session-picker scrim, sets body.modal-open, toggles Directory only on custom dir, and preserves typed values on error.
   store.set({ machinePanel: { device: "tau", tab: "spawn" } });
   assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim .session-picker.machine-modal"), "Machine modal uses session-picker frame");
