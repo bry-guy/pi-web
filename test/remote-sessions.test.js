@@ -178,6 +178,13 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     const cBad = await app.request("/sessions/r-1/command", { method: "POST", body: JSON.stringify({ text: "reload" }) });
     assert.equal(cBad.status, 400);
 
+    // The model list rides the message route too; other sessions pass through.
+    const mList = await app.request("/sessions/r-1/models");
+    assert.equal(mList.status, 200);
+    assert.deepEqual((await mList.json()).models, []);
+    assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.op === "models"), true);
+    assert.equal((await app.request("/sessions/other/models")).status, 404);
+
     // Streaming events flow onto the hub, including pi-summarize live working & summary lines.
     relay.emitEvent("r-1", { type: "turn_start" });
     relay.emitEvent("r-1", { type: "working_message", message: "Inspecting remote routes…" });
@@ -376,6 +383,12 @@ test("remote sessions proxy GET /sessions/:id/file via read_file op with sandbox
     const dlRes = await app.request("/sessions/r-file/file?path=%2FUsers%2Fbrain%2Fdev%2Fdeck.html&download=1");
     assert.equal(dlRes.status, 200);
     assert.equal(dlRes.headers.get("content-disposition"), 'attachment; filename="deck.html"');
+
+    // An older pi-sync takes the models op for an empty prompt; it must not surface as one.
+    nextReply = { status: 400, body: { error: "empty_message" } };
+    const oldModels = await app.request("/sessions/r-file/models");
+    assert.equal(oldModels.status, 409);
+    assert.equal((await oldModels.json()).error, "models_unsupported");
 
     // Older pi-sync host answers 400 empty_message -> 409 file_access_unsupported with upgrade hint.
     nextReply = { status: 400, body: { error: "empty_message" } };

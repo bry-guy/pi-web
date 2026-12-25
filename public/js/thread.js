@@ -834,6 +834,25 @@ class PiModelPicker extends HTMLElement {
     window.removeEventListener("resize", this.onViewport);
     window.removeEventListener("scroll", this.onViewport, true);
   }
+  /** The remote session this picker chooses for; its machine, not pi-web, decides which models exist. */
+  remoteId() {
+    return this.mode === "session" && !store.state.archivedSession ? store.state.remoteSessionId : null;
+  }
+  /** Fetched once per opening. On failure the picker falls back to pi-web's own list and says so. */
+  async loadRemoteModels(id) {
+    const previous = this.remote?.id === id ? this.remote.models : null;
+    const request = this.remote = { id, models: previous, error: null, loading: true };
+    try {
+      request.models = (await api.sessionModels(id)).models || [];
+    } catch (err) {
+      request.error = err.message || "Could not load models from this device.";
+    }
+    request.loading = false;
+    if (this.remote !== request || this.remoteId() !== id) return;
+    const hadFocus = this.contains(document.activeElement);
+    this.render();
+    if (this.open && hadFocus) this.focusOption();
+  }
   current() {
     return this.mode === "default"
       ? store.state.defaultModel
@@ -968,14 +987,23 @@ class PiModelPicker extends HTMLElement {
   }
   render() {
     const current = this.current();
-    const model = store.state.models.find(m => m.id === current);
+    const remoteId = this.remoteId();
+    if (!this.open) this.remoteRequested = null;
+    else if (remoteId && this.remoteRequested !== remoteId) {
+      this.remoteRequested = remoteId;
+      void this.loadRemoteModels(remoteId);
+    }
+    const remote = remoteId && this.remote?.id === remoteId ? this.remote : null;
+    const loading = !!remote?.loading && !remote.models;
+    const available = loading ? [] : remote?.models || store.state.models;
+    const model = available.find(m => m.id === current) || store.state.models.find(m => m.id === current);
     const configuredUnavailable = this.mode === "default" && current && !model && store.state.defaultModelStatus === "unavailable";
     const chipLabel = this.mode === "default"
       ? (model?.label || (configuredUnavailable ? `${current} (unavailable)` : "Automatic"))
       : (model?.label || current || "Automatic");
     const variant = this.dataset.variant === "settings" ? "settings-chip" : "model-chip";
     const groups = new Map();
-    for (const m of store.state.models) {
+    for (const m of available) {
       const key = m.provider || m.id.split("/")[0] || "Other";
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(m);
@@ -1005,7 +1033,9 @@ class PiModelPicker extends HTMLElement {
         : "";
     const unavailable = configuredUnavailable ? `
       <div class="model-unavailable">Configured model unavailable:<br><span>${esc(current)}</span></div>` : sessionFallback;
-    const empty = !options && !unavailable
+    const remoteNote = remote?.error && !remote.models
+      ? `<div class="model-unavailable">${esc(remote.error)}<br>Showing pi-web's own models.</div>` : "";
+    const empty = loading ? `<div class="model-empty">Loading models…</div>` : !options && !unavailable
       ? `<div class="model-empty">No models available.<br><span>Connect a provider in Settings.</span></div>` : "";
     const popoverId = this._popoverId ||= `model-popover-${Math.random().toString(36).slice(2, 9)}`;
     setHTML(this, `<div class="model-picker">
@@ -1013,7 +1043,7 @@ class PiModelPicker extends HTMLElement {
         title="Choose model">${esc(chipLabel)}</button>
       ${this.open ? `<div id="${popoverId}" class="model-popover" role="dialog" aria-label="Choose model">
         <div class="model-popover-head">Choose model</div>
-        <div class="model-list" role="listbox">${automatic}${unavailable}${options || empty}</div>
+        <div class="model-list" role="listbox">${automatic}${remoteNote}${unavailable}${options || empty}</div>
       </div>` : ""}
     </div>`);
     if (this.open) this.positionPopover();
