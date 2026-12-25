@@ -8,4 +8,4 @@ resources:
   - service.yaml
 images:
   - name: ghcr.io/bry-guy/pi-ez-web
-    digest: sha256:1fe4dd10570e391ca60287858906634d5d28b84f0948339d6784ca81e82f5a58
+    digest: sha256:4933ce7a2e75a6856bf0888a3c544cf11d9d64c50421203fa90436ffca4f00c0
