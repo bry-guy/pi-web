@@ -833,7 +833,7 @@ class PiSidebar extends HTMLElement {
     const closing = closesInFlight.has(item.id);
     const state = item.waiting ? "waiting" : item.unread ? "unread" : item.streaming ? "streaming" : "";
     const dot = { waiting: "Waiting for your answer", unread: "Unread reply", streaming: "Running" }[state];
-    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag, item.cwd].filter(Boolean).join(" · "))}">
+    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag].filter(Boolean).join(" · "))}">
       <span class="lbl">${esc(item.title)}</span>${dot ? `<span class="live-dot" role="img" aria-label="${dot}"></span>` : ""}
       <button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
     </div></div>`;
@@ -1030,19 +1030,18 @@ class PiHeader extends HTMLElement {
       : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
       : node ? runTitle(node.title, role) : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
     const archivedLine = archived ? (() => {
-      const sub = [archived.project, archived.cwdShort].filter(Boolean).join(" · ");
+      const sub = archived.project || "";
       return `<span class="workspace-trigger"><span class="workspace-branch">${esc(archived.device)}</span>${sub ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(sub)}</span>` : ""}<span class="workspace-divider">·</span><span class="archived-badge">History · read-only</span></span>`;
     })() : "";
     const remoteLine = !archived && s.remoteSessionId ? (() => {
       const dev = remoteMeta?.device || "Device";
-      const subText = remoteMeta?.project || remoteMeta?.cwdShort || "";
-      const cwd = subText ? `<span class="workspace-divider">·</span><span class="workspace-commit" title="${esc(remoteMeta?.cwd || subText)}">${esc(subText)}</span>` : "";
+      const proj = remoteMeta?.project ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(remoteMeta.project)}</span>` : "";
       const state = !liveRemote
         ? `<span class="workspace-divider">·</span><span class="sync-label error">Offline</span>`
         : liveRemote.waitingDialog
           ? `<span class="workspace-divider">·</span><span class="sync-label busy" title="${esc(liveRemote.waitingDialog)}">Waiting on ${esc(dev)}</span>`
           : `<span class="workspace-divider">·</span><span class="workspace-state">Live</span>`;
-      return `<span class="workspace-trigger"><span class="workspace-branch">${esc(dev)}</span>${cwd}${state}</span>`;
+      return `<span class="workspace-trigger"><span class="workspace-branch">${esc(dev)}</span>${proj}${state}</span>`;
     })() : "";
     const workspace = inProject ? this.sessionContext() : null;
     const branch = workspace ? this.contextLabel(workspace, p) : null;

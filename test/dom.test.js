@@ -1360,7 +1360,23 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.deepEqual(labels(), ["demo", "eco", "extra-proj", "pi-web-ecosystem", "No project", "1 project with nothing open"], "each project once, busy ones first");
   assert.equal(work().querySelectorAll("button:not(.row-close)").length, 0, "rows carry no controls");
   work().querySelector("[data-key='work:pi-web-ecosystem']").click();
-  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"));
+  const ecoRow = work().querySelector("[data-act='remote-row'][data-id='rs-eco']");
+  assert.ok(ecoRow);
+  assert.doesNotMatch(ecoRow.getAttribute("title") || "", /\/|~/, "remote row tooltip omits filepath");
+  // Remote/archived headers and machine panel rows omit filepaths.
+  store.set({ view: "chat", remoteSessionId: "rs-home", remoteSessionMeta: null, archivedSession: null, chatId: null, sessionId: null, projectId: null });
+  assert.doesNotMatch(root.querySelector("pi-header .workspace-trigger").textContent, /~/, "remote chat header omits filepath");
+  store.set({
+    archivedSession: { device: "tau", sessionId: "arch-1", title: "Old triage", cwd: "/home/brain/scratch", cwdShort: "~/scratch", project: null },
+    remoteSessionId: null,
+  });
+  assert.doesNotMatch(root.querySelector("pi-header .workspace-trigger").textContent, /scratch/, "archived chat header omits filepath");
+  store.set({ archivedSession: null, machinePanel: { device: "tau", tab: "history" } });
+  const activePanelText = [...root.querySelectorAll("pi-machine-panel .history-entry .history-main")].map(el => el.textContent).join(" | ");
+  assert.match(activePanelText, /Eco task/);
+  assert.match(activePanelText, /Shell triage/);
+  assert.doesNotMatch(activePanelText, /~/, "machine panel active rows omit filepaths");
+  store.set({ machinePanel: null });
   work().querySelector("[data-act='project-history'][data-device='tau'][data-project='pi-web-ecosystem']").click();
   assert.deepEqual(store.state.machinePanel, { device: "tau", tab: "history", project: "pi-web-ecosystem" });
   store.set({ machinePanel: null });

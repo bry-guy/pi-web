@@ -371,6 +371,7 @@ test("remote sessions proxy GET /sessions/:id/file via read_file op with sandbox
   try {
     for (let i = 0; i < 60 && !rs.owns("r-file"); i++) await new Promise(r => setTimeout(r, 15));
     assert.equal(rs.owns("r-file"), true);
+    assert.equal(rs.list()[0].title, "New session");
 
     const inlineRes = await app.request("/sessions/r-file/file?path=%2FUsers%2Fbrain%2Fdev%2Fdeck.html");
     assert.equal(inlineRes.status, 200);
