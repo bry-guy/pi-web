@@ -91,6 +91,8 @@ function safeLoginError(error) {
   if (error?.code === "auth_flow_cancelled" || error?.name === "AbortError") {
     return { code: "auth_flow_cancelled", message: "Provider login was cancelled." };
   }
+  // machine-login.js words these for the user; other errors may hold provider details.
+  if (error?.code === "machine_login_failed") return { code: error.code, message: clipped(error.message) };
   return { code: "provider_login_failed", message: "Provider login did not complete. Try again." };
 }
 
@@ -261,10 +263,15 @@ export class AuthFlowManager {
     if (!provider.authMethods?.some(method => method.id === authType)) {
       throw coded("unsupported_auth_type");
     }
+    return this.startWith(providerId, authType, interaction => this.supervisor.loginProvider(providerId, authType, interaction));
+  }
+
+  startWith(providerId, authType, login) {
+    if (this.activeId) throw coded("auth_flow_active");
     const flow = new AuthFlow(this, providerId, authType);
     this.flows.set(flow.id, flow);
     this.activeId = flow.id;
-    void flow.run(interaction => this.supervisor.loginProvider(providerId, authType, interaction));
+    void flow.run(login);
     return flow;
   }
 }

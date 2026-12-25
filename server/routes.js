@@ -44,6 +44,7 @@ import { register as registerBranches } from "./routes/branches.js";
 import { register as registerSettings } from "./routes/settings.js";
 import { register as registerMemory } from "./routes/memory.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
+import { registerMachineLoginRoutes } from "./machine-login.js";
 import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-sessions.js";
 import { registerMockWorkers } from "./supervisor/mock.js";
 import { primeRunnerClientFromEnv, registerPrimeRunnerRoutes } from "./prime-runner-client.js";
@@ -76,7 +77,10 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     bindSessionToContext, bindRehomedSession, boundProject, branchContext, branchContextAsync,
     primaryBranch, ensureBranchContext, sessionBelongsToProject,
   };
-  if (remoteSessions) registerRemoteSessionRoutes(api, remoteSessions, { sup, remote });
+  if (remoteSessions) {
+    registerRemoteSessionRoutes(api, remoteSessions, { sup, remote });
+    registerMachineLoginRoutes(api, remoteSessions, authFlows);
+  }
   if (remote) registerRemoteRoutes(api, remote);
   else if (process.env.PI_WEB_MODE === "mock") registerMockWorkers(api);
   registerState(api, deps);

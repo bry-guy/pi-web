@@ -18,6 +18,8 @@ class PiMachinePanel extends HTMLElement {
     this.error = null;
     this.gradDevice = "";
     this.gradProject = "";
+    this.signIns = { device: null, loading: false, error: null, status: null };
+    this.flow = null;
     this.unsub = store.subscribe(w => { if (w === "state") this.render(); });
     this.addEventListener("click", e => { void this.onClick(e); });
     this.addEventListener("input", e => this.onInput(e));
@@ -28,6 +30,7 @@ class PiMachinePanel extends HTMLElement {
 
   disconnectedCallback() {
     clearTimeout(this.searchTimer);
+    this.cancelSignIn();
     this.unsub?.();
   }
 
@@ -36,6 +39,65 @@ class PiMachinePanel extends HTMLElement {
     this.error = null;
     this.busy = false;
     store.set({ machinePanel: null, graduateChat: null });
+  }
+
+  async loadSignIns(device) {
+    const request = this.signIns = { device, loading: true, error: null, status: null };
+    try {
+      request.status = (await api.machineSignIns(device)).antigravity;
+    } catch (err) {
+      request.error = err.message || "Could not read this machine's sign-ins.";
+    }
+    request.loading = false;
+    if (this.signIns === request) this.render();
+  }
+
+  async startSignIn(device) {
+    if (this.busy || this.flow) return;
+    this.busy = true;
+    this.error = null;
+    this.render();
+    try {
+      const { flow } = await api.machineSignIn(device);
+      if (store.state.machinePanel?.device !== device) { void api.authCancel(flow.id).catch(() => {}); return; }
+      this.flow = { ...flow, device };
+      void this.pollSignIn(flow.id);
+    } catch (err) {
+      this.error = err.message || "Could not start the sign-in.";
+    } finally {
+      this.busy = false;
+      this.render();
+    }
+  }
+
+  async pollSignIn(id) {
+    clearTimeout(this.flowTimer);
+    let flow;
+    try {
+      flow = (await api.authFlow(id)).flow;
+    } catch (err) {
+      flow = { state: "error", error: { message: err.message || "Lost track of the sign-in." } };
+    }
+    if (this.flow?.id !== id) return;
+    const { device } = this.flow;
+    if (["complete", "error", "cancelled"].includes(flow.state)) {
+      this.flow = null;
+      if (flow.state === "complete") {
+        toast(`Antigravity is signed in on ${device}`);
+        void this.loadSignIns(device);
+      } else this.error = flow.error?.message || "The sign-in did not complete.";
+    } else {
+      this.flow = { ...flow, device };
+      this.flowTimer = setTimeout(() => { void this.pollSignIn(id); }, 1000);
+    }
+    this.render();
+  }
+
+  cancelSignIn() {
+    clearTimeout(this.flowTimer);
+    const id = this.flow?.id;
+    this.flow = null;
+    if (id) void api.authCancel(id).catch(() => {});
   }
 
   async loadHistory(device, { q = this.historyState.q, project = this.historyState.project, key = this.historyState.key } = {}) {
@@ -95,6 +157,19 @@ class PiMachinePanel extends HTMLElement {
     e.preventDefault();
     if (this.busy) return;
     const form = e.target;
+    if (form.matches("[data-sign-in-form]")) {
+      const { id, prompt } = this.flow || {};
+      const code = form.querySelector("[name='code']").value.trim();
+      if (!prompt || !code) return;
+      try {
+        await api.authInput(id, prompt.id, code);
+        if (this.flow?.id === id) this.flow = { ...this.flow, state: "pending", prompt: null };
+      } catch (err) {
+        this.error = err.message || "Could not send the code.";
+      }
+      this.render();
+      return;
+    }
     if (form.matches("[data-spawn-form]")) {
       const panel = store.state.machinePanel;
       if (!panel) return;
@@ -166,7 +241,10 @@ class PiMachinePanel extends HTMLElement {
     if (!t) return;
     const act = t.dataset.act;
     if (act === "close") { this.close(); return; }
+    if (act === "sign-in") { void this.startSignIn(store.state.machinePanel?.device); return; }
+    if (act === "sign-in-cancel") { this.cancelSignIn(); this.render(); return; }
     if (act === "tab") {
+      this.cancelSignIn();
       const panel = store.state.machinePanel;
       if (panel) {
         this.error = null;
@@ -247,6 +325,9 @@ class PiMachinePanel extends HTMLElement {
     if (active.matches("[data-spawn-form] [name]")) {
       return { selector: `[data-spawn-form] [name='${active.name}']`, start: active.selectionStart, end: active.selectionEnd };
     }
+    if (active.matches("[data-sign-in-form] [name]")) {
+      return { selector: `[data-sign-in-form] [name='${active.name}']`, start: active.selectionStart, end: active.selectionEnd };
+    }
     if (active.matches("[data-graduate-form] [name]")) {
       return { selector: `[data-graduate-form] [name='${active.name}']`, start: active.selectionStart, end: active.selectionEnd };
     }
@@ -270,6 +351,9 @@ class PiMachinePanel extends HTMLElement {
       return;
     }
     if (!machinePanel) {
+      // Esc closes the panel by clearing the state, without close().
+      this.cancelSignIn();
+      this.signIns = { device: null, loading: false, error: null, status: null };
       this.historyState.key = null;
       this.historyState.device = null;
       this.spawnState.key = null;
@@ -281,7 +365,10 @@ class PiMachinePanel extends HTMLElement {
     const machine = store.machine(device);
     const projects = machine?.projects || [];
     const canSpawn = !!machine?.capabilities?.spawn;
-    const activeTab = tab === "spawn" && canSpawn ? "spawn" : "history";
+    const hasHistory = !!machine?.capabilities?.history;
+    const activeTab = tab === "spawn" && canSpawn ? "spawn" : tab === "sign-ins" || !hasHistory ? "sign-ins" : "history";
+    if (this.flow && this.flow.device !== device) this.cancelSignIn();
+    if (activeTab === "sign-ins" && this.signIns.device !== device) void this.loadSignIns(device);
 
     const panelKey = `${device}::${initialProject}`;
     if (this.spawnState.key !== panelKey) {
@@ -302,11 +389,10 @@ class PiMachinePanel extends HTMLElement {
     setHTML(head, `<button type="button" class="ghost-btn session-picker-back" data-act="close" aria-label="Close" title="Close">${icon("chevronLeft")}</button>
       <div class="panel-head-title"><div class="modal-title">${esc(device)}</div><div class="session-picker-subtitle">Machine</div></div>`);
 
-    if (canSpawn) {
+    if (hasHistory || canSpawn) {
       tabsHost.hidden = false;
       setHTML(tabsHost, `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Machine views">
-        <button type="button" role="tab" aria-selected="${activeTab === "history"}" aria-pressed="${activeTab === "history"}" data-act="tab" data-tab="history">History</button>
-        <button type="button" role="tab" aria-selected="${activeTab === "spawn"}" aria-pressed="${activeTab === "spawn"}" data-act="tab" data-tab="spawn">+ New session</button>
+        ${[hasHistory && ["history", "History"], canSpawn && ["spawn", "+ New session"], ["sign-ins", "Sign-ins"]].filter(Boolean).map(([id, label]) => `<button type="button" role="tab" aria-selected="${activeTab === id}" aria-pressed="${activeTab === id}" data-act="tab" data-tab="${id}">${label}</button>`).join("")}
       </div></div>`);
     } else {
       tabsHost.hidden = true;
@@ -316,7 +402,9 @@ class PiMachinePanel extends HTMLElement {
     const errBanner = this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : "";
     let bodyHtml = "";
 
-    if (activeTab === "spawn") {
+    if (activeTab === "sign-ins") {
+      bodyHtml = `${errBanner}${this.signInsHtml(device)}`;
+    } else if (activeTab === "spawn") {
       const selectedProject = this.spawnState.project;
       const showCwd = projects.length === 0 || !selectedProject;
       const projOpts = projects.map(p => `<option value="${esc(p.name)}" ${selectedProject === p.name ? "selected" : ""}>${esc(p.name)}</option>`).join("");
@@ -375,6 +463,26 @@ class PiMachinePanel extends HTMLElement {
     setHTML(body, bodyHtml);
     body.scrollTop = scrollTop;
     this.restoreFocus(focus);
+  }
+
+  signInsHtml(device) {
+    const { loading, error, status } = this.signIns;
+    if (loading) return `<div class="panel-empty">Checking ${esc(device)}…</div>`;
+    if (error) return `<div class="panel-error">${esc(error)}</div>`;
+    if (!status) return "";
+    const detail = !status.installed ? `agy is not installed on ${device}.`
+      : status.signedIn ? `Signed in${status.account ? ` as ${status.account}` : ""}` : "Not signed in";
+    const flow = this.flow;
+    const url = flow?.notification?.type === "auth_url" ? flow.notification.url : null;
+    const steps = !flow ? "" : `<div class="auth-flow-card">
+      <div class="auth-flow-head"><strong>Sign in on ${esc(device)}</strong><button type="button" class="ghost-btn" data-act="sign-in-cancel" aria-label="Cancel sign-in">×</button></div>
+      ${url ? `<div class="auth-note">${esc(flow.notification.instructions)} <a href="${esc(url)}" target="_blank" rel="noopener">Open authorization page</a></div>` : ""}
+      ${flow.prompt ? `<form class="panel-form" data-sign-in-form><label class="field"><span>${esc(flow.prompt.message)}</span><input type="text" name="code" autocomplete="off" placeholder="${esc(flow.prompt.placeholder || "")}" required></label><div class="panel-actions"><button type="submit" class="btn btn-primary">Submit</button></div></form>`
+        : `<div class="auth-note">Waiting for ${esc(device)}…</div>`}
+    </div>`;
+    const button = status.installed && !flow
+      ? `<button type="button" class="btn ${status.signedIn ? "btn-secondary" : "btn-primary"} btn-sm" data-act="sign-in" ${this.busy ? "disabled" : ""}>${status.signedIn ? "Sign in again" : "Sign in"}</button>` : "";
+    return `<section class="panel-section"><div class="history-entry sign-in-entry"><span class="history-main"><strong>Antigravity</strong><small>${esc(detail)}</small></span>${button}</div>${steps}</section>`;
   }
 
   renderGraduate(grad) {

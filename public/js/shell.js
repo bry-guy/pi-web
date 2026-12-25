@@ -896,9 +896,8 @@ class PiSidebar extends HTMLElement {
       const machineKey = `machine:${device}`;
       const machineOpen = s.openTree[machineKey] !== false || !!q;
       const machineActive = s.view === "chat" && allSessions.some(r => r.id === s.remoteSessionId);
-      const histBtn = mach?.capabilities?.history
-        ? `<button class="row-new row-more" data-act="machine-history" data-device="${esc(device)}" data-tip="History on ${esc(device)}" aria-label="History on ${esc(device)}">${icon("more")}</button>`
-        : "";
+      const machineMenu = mach?.capabilities?.history ? "History and sign-ins" : "Sign-ins";
+      const histBtn = `<button class="row-new row-more" data-act="machine-history" data-device="${esc(device)}" data-tip="${machineMenu} on ${esc(device)}" aria-label="${machineMenu} on ${esc(device)}">${icon("more")}</button>`;
       const spawnBtn = mach?.capabilities?.spawn
         ? `<button class="row-new" data-act="machine-spawn" data-device="${esc(device)}" data-tip="New session on ${esc(device)}" aria-label="New session on ${esc(device)}">${icon("plus")}</button>`
         : "";
