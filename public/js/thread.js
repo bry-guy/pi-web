@@ -3,6 +3,9 @@ import { extractFileAttachments, renderMarkdown } from "./markdown.js";
 import { setHTML, store } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
 
+// A role's worker is named after its role too; people know the project.
+const projectLabel = p => (store.state.roles || []).find(r => r.workspace && r.workspace === p.workspace)?.project || p.name;
+
 function renderFileAttachments(text, sessionId) {
   const files = extractFileAttachments(text, { sessionId, base: BASE });
   if (!files.length) return "";
@@ -1727,7 +1730,7 @@ class PiComposer extends HTMLElement {
     const t = store.transcript();
     const p = store.project();
     const compacting = !!t.compacting;
-    this.ta.placeholder = store.inProject() && p ? `Ask about ${p.name}…` : "Send a message…";
+    this.ta.placeholder = store.inProject() && p ? `Ask about ${projectLabel(p)}…` : "Send a message…";
     const activeId = store.activeKey();
     const draft = store.draft(activeId);
     if (activeId !== this.draftSessionId) {
@@ -1759,7 +1762,7 @@ class PiComposer extends HTMLElement {
         ? "Compacting context…"
         : t.watch ? `Running on ${t.watch}…`
           : t.streaming ? "Enter a steering message, alt+enter a follow-up…"
-          : store.inProject() && p ? `Ask about ${p.name}…` : "Send a message…");
+          : store.inProject() && p ? `Ask about ${projectLabel(p)}…` : "Send a message…");
     const watching = !!t.watch;
     const activeRunning = runningHere(t);
     if (!activeRunning && activeId) this.stoppingIds.delete(activeId);

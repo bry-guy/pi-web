@@ -1,3 +1,4 @@
+import { installGestures } from "./gestures.js";
 import { api, refreshState } from "./api.js";
 import { setHTML, store, toastActions } from "./store.js";
 import { esc, mobile } from "./shell.js";
@@ -18,7 +19,8 @@ class PiApp extends HTMLElement {
       const s = store.state;
       if (s.confirm) {
         if (!this.querySelector("pi-confirm")?.busy) store.set({ confirm: null });
-      } else if (s.rolePanel) store.set({ rolePanel: null });
+      } else if (s.newPanel) store.set({ newPanel: null });
+      else if (s.rolePanel) store.set({ rolePanel: null });
       else if (s.machinePanel || s.graduateChat) store.set({ machinePanel: null, graduateChat: null });
       else if (s.projectMenu) store.set({ projectMenu: null });
       else if (s.sessionPicker) {
@@ -54,6 +56,7 @@ class PiApp extends HTMLElement {
         <pi-session-picker></pi-session-picker>
         <pi-project-menu></pi-project-menu>
         <pi-machine-panel></pi-machine-panel>
+        <pi-new-panel></pi-new-panel>
         <pi-role-panel></pi-role-panel>
         <pi-prime-panel></pi-prime-panel>
         <pi-logs></pi-logs>
@@ -64,48 +67,7 @@ class PiApp extends HTMLElement {
       </div></div>`;
     this.scrim = this.querySelector(".drawer-scrim");
     this.scrim.addEventListener("click", () => store.set({ drawerOpen: false }));
-    // Mobile drawer gestures: swipe right from the left edge to open (blocking browser back-navigation),
-    // and swipe left on the drawer or scrim to close.
-    let swipe = null;
-    const canEdgeOpen = e => {
-      if (!mobile() || store.state.drawerOpen || store.state.view !== "chat") return false;
-      if (store.state.logsOpen || store.state.sessionPicker || store.state.repoPickerOpen || store.state.confirm || store.state.stepsTurn || store.state.rolePanel || store.state.machinePanel || store.state.graduateChat || store.state.projectMenu || store.state.primePanelAgent) return false;
-      if (e.touches.length !== 1 || e.touches[0].clientX > 36) return false;
-      return !e.target.closest?.("input, textarea, select, pre, table, button, a, [data-act]");
-    };
-    this.addEventListener("touchstart", e => {
-      const onDrawer = e.target.closest?.("aside.rail, .drawer-scrim") && !e.target.closest("input, textarea, select");
-      if (mobile() && store.state.drawerOpen && onDrawer && e.touches.length === 1) {
-        swipe = { mode: "close", x: e.touches[0].clientX, y: e.touches[0].clientY, locked: false };
-      } else if (canEdgeOpen(e)) {
-        swipe = { mode: "open", x: e.touches[0].clientX, y: e.touches[0].clientY, locked: false };
-      } else {
-        swipe = null;
-      }
-    }, { passive: true });
-    this.addEventListener("touchmove", e => {
-      if (!swipe || swipe.mode !== "open" || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - swipe.x;
-      const dy = Math.abs(e.touches[0].clientY - swipe.y);
-      if (!swipe.locked && dy > 30) { swipe = null; return; }
-      if (dx > 8 && dx > dy) {
-        swipe.locked = true;
-        if (e.cancelable) e.preventDefault();
-      }
-      if (swipe.locked && dx > 52) {
-        store.set({ drawerOpen: true });
-        swipe = null;
-      }
-    }, { passive: false });
-    this.addEventListener("touchcancel", () => { swipe = null; }, { passive: true });
-    this.addEventListener("touchend", e => {
-      const touch = e.changedTouches[0];
-      if (swipe && touch) {
-        if (swipe.mode === "close" && swipe.x - touch.clientX > 60 && Math.abs(touch.clientY - swipe.y) < 50) store.set({ drawerOpen: false });
-        else if (swipe.mode === "open" && touch.clientX - swipe.x > 52 && Math.abs(touch.clientY - swipe.y) < 60) store.set({ drawerOpen: true });
-      }
-      swipe = null;
-    }, { passive: true });
+    installGestures(this, () => this.querySelector("aside.rail"));
     this.addEventListener("click", e => {
       if (e.target.closest("[data-act='reload']")) location.reload();
       const toastButton = e.target.closest("[data-act='toast-action']");
@@ -250,7 +212,7 @@ class PiApp extends HTMLElement {
 
   sync() {
     const v = store.state.view;
-    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.rolePanel || store.state.machinePanel || store.state.graduateChat || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
+    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.newPanel || store.state.rolePanel || store.state.machinePanel || store.state.graduateChat || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
     document.body?.classList.toggle("modal-open", modalOpen);
     const previewBanner = this.querySelector("[data-preview-banner]");
     const preview = store.state.uiConfig?.preview === true;

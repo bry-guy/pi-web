@@ -1,6 +1,8 @@
 import { api, openTranscript, primeTranscriptLoading, refreshState, transcriptLoading } from "./api.js";
 import { activeOperations, beginOperation, completeOperation, operationForScope, operationHint } from "./operations.js";
 import { setHTML, store, toast } from "./store.js";
+import { hasChoices, openNew } from "./new-panel.js";
+import { chatGroups, roleName, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
 
@@ -15,6 +17,8 @@ function saveActiveSession(value) {
 // The open conversation is in the URL (?s=<id>), so Back and Forward move between sessions.
 export const urlSessionId = () => new URL(location.href).searchParams.get("s");
 // "push" adds a Back step when switching from another conversation; "replace" (startup, server-driven moves) does not; "none" (popstate) leaves the URL.
+// On a phone a switch never adds one: the sidebar is how to move between conversations there, and the system's edge
+// swipe is Back, so with steps to go back to, opening the sidebar would jump to another conversation instead.
 function showInUrl(id, mode = "push") {
   if (mode === "none") return;
   const url = new URL(location.href);
@@ -23,8 +27,14 @@ function showInUrl(id, mode = "push") {
   url.searchParams.set("s", id);
   if (current && mode === "push") {
     url.hash = ""; // a file, steps or settings view belongs to the conversation being left
-    history.pushState({ piSession: id }, "", url);
+    if (mobile()) history.replaceState({ piSession: id }, "", url);
+    else history.pushState({ piSession: id }, "", url);
   } else history.replaceState(history.state, "", url);
+}
+/** Names the open conversation in the URL again, after a Back step that did not move to another one. */
+export function restoreUrl() {
+  const id = store.activeKey();
+  if (id) showInUrl(id, "replace");
 }
 function savedActiveSession() {
   try {
@@ -184,7 +194,7 @@ export function selectSession(projectId, sessionId, { showOperation = false, his
   const needsOperation = showOperation && !skipTranscript && !transcriptLoading(sessionId);
   if (!skipTranscript) primeTranscriptLoading(sessionId);
   store.set({
-    view: "chat", projectId, sessionId, chatId: null, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
+    view: "chat", sideTab: "work", projectId, sessionId, chatId: null, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: store.state.filesOpen, files: [], fileError: null, filePath: null, fileView: null,
     fileTarget: "origin", fileTargets: ["origin", "primary"], fileLoading: false, filesLoading: false, filesLoadedKey: null,
     model: node?.model || store.state.effectiveDefaultModel || null,
@@ -230,7 +240,7 @@ export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript
   showInUrl(remoteId, urlMode);
   if (!skipTranscript) primeTranscriptLoading(remoteId);
   store.set({
-    view: "chat", remoteSessionId: remoteId, remoteSessionMeta: remote || store.state.remoteSessionMeta || null,
+    view: "chat", sideTab: "work", remoteSessionId: remoteId, remoteSessionMeta: remote || store.state.remoteSessionMeta || null,
     archivedSession: null,
     chatId: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: false, files: [], fileError: null, filePath: null, fileView: null,
@@ -275,39 +285,11 @@ export function openSpawnedRemoteSession({ sessionId, device, cwd = "", cwdShort
     filePath: null,
     fileView: null,
     view: "chat",
+    sideTab: "work",
     ...(model ? { model } : {}),
   });
   saveActiveSession({ kind: "remote", id: sessionId });
   store.markRead(sessionId);
-}
-
-const spawningMachineProjects = new Set();
-export async function spawnMachineProject(device, project) {
-  if (!device || !project) return;
-  const key = `${device}:${project}`;
-  if (spawningMachineProjects.has(key)) return;
-  spawningMachineProjects.add(key);
-  store.notify("state");
-  try {
-    const res = await api.spawnOnMachine(device, { project });
-    store.state.openTree[`machine:${device}`] = true;
-    store.state.openTree[`machine-project:${device}:${project}`] = true;
-    toast(`Started new session in ${project} on ${device}`);
-    if (res?.sessionId) {
-      openSpawnedRemoteSession({
-        sessionId: res.sessionId,
-        device,
-        cwd: res.cwd || "",
-        project: res.project || project,
-        title: res.project || project,
-      });
-    }
-  } catch (err) {
-    store.setError(`Could not start session in ${project} on ${device}: ${err.message || err.error || err}`);
-  } finally {
-    spawningMachineProjects.delete(key);
-    store.notify("state");
-  }
 }
 
 export async function selectArchivedSession(device, item) {
@@ -360,7 +342,7 @@ export function selectChat(chatId, { history: urlMode, skipTranscript = false } 
   showInUrl(chatId, urlMode);
   if (!skipTranscript) primeTranscriptLoading(chatId);
   store.set({
-    view: "chat", chatId, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
+    view: "chat", sideTab: "chats", chatId, remoteSessionId: null, remoteSessionMeta: null, archivedSession: null, sessionId: null, projectId: null, drawerOpen: false, sessionPicker: null, sessionPickerError: null,
     filesOpen: false, files: [], fileError: null, filePath: null, fileView: null,
     fileTarget: "origin", fileTargets: ["origin", "primary"], fileLoading: false, filesLoading: false, filesLoadedKey: null,
     model: chat?.model || store.state.effectiveDefaultModel || null,
@@ -420,6 +402,7 @@ export async function newChat() {
     // the wrong transcript.
     selectChat(id);
     await refreshState();
+    return id;
   } finally {
     creatingChat = false;
     store.notify("state");
@@ -627,6 +610,12 @@ class PiSidebar extends HTMLElement {
       requestAnimationFrame(() => this.querySelector(".rail-search")?.focus());
     }
     else if (act === "chats-menu") openChatsMenu();
+    else if (act === "side") store.set({ sideTab: t.dataset.side });
+    else if (act === "work-toggle") {
+      store.state.openTree[t.dataset.key] = t.dataset.open !== "1";
+      store.notify("state");
+    }
+    else if (act === "new-chat" && hasChoices()) openNew();
     else if (act === "new-chat") newChat().catch(err => store.setError(`Could not create chat: ${err.message || err}`));
     else if (act === "repo-picker") {
       if (store.state.piProjectsEnabled) void newPiProject();
@@ -655,30 +644,8 @@ class PiSidebar extends HTMLElement {
       selectSession(t.dataset.pid, t.dataset.id, { showOperation: true });
     } else if (act === "chat-row") selectChat(t.dataset.id);
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
-    else if (act === "machine-toggle") {
-      e.stopPropagation();
-      const key = `machine:${t.dataset.device}`;
-      store.state.openTree[key] = t.dataset.open !== "1";
-      store.notify("state");
-    } else if (act === "machine-project-toggle") {
-      e.stopPropagation();
-      const key = `machine-project:${t.dataset.device}:${t.dataset.project}`;
-      store.state.openTree[key] = t.dataset.open !== "1";
-      store.notify("state");
-    } else if (act === "machine-project-history") {
-      e.stopPropagation();
-      store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: t.dataset.project || "" }, drawerOpen: false });
-    } else if (act === "machine-project-spawn") {
-      e.stopPropagation();
-      void spawnMachineProject(t.dataset.device, t.dataset.project);
-    } else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false }); }
-    else if (act === "role-toggle") {
-      e.stopPropagation();
-      store.state.openTree[`role:${t.dataset.id}`] = t.dataset.open !== "1";
-      store.notify("state");
-    } else if (act === "role-panel") { e.stopPropagation(); store.set({ rolePanel: t.dataset.id, drawerOpen: false }); }
-    else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn", project: "" }, drawerOpen: false }); }
-    else if (act === "graduate-chat") { e.stopPropagation(); store.set({ graduateChat: { id: t.dataset.id, title: t.dataset.title || "Chat" }, drawerOpen: false }); }
+    else if (act === "project-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: t.dataset.project }, drawerOpen: false });
+    else if (act === "machine-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false });
     else if (act === "prime-row" || act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
   }
 
@@ -690,29 +657,6 @@ class PiSidebar extends HTMLElement {
   }
 
   count(nodes) { return nodes.reduce((n, x) => n + (unlisted(x) ? 0 : 1) + this.count(x.children), 0); }
-
-  /** Granted roles, with their runs. A role shows whether or not it has a worker, and looking never wakes one. */
-  roleRows(q) {
-    const s = store.state;
-    const out = [];
-    for (const role of s.roles || []) {
-      const label = `${role.project} / ${role.role.split("/").pop()}`;
-      // Runs that a prime started are hidden elsewhere, but this is where a role's runs belong.
-      const listed = nodes => (nodes || []).map(n => ({ ...n, agentKind: null, children: listed(n.children) }));
-      const projects = role.workspace ? s.projects.filter(p => p.workspace === role.workspace) : [];
-      const runs = projects.flatMap(p => listed(p.sessions).map(n => ({ ...n, pid: p.id })));
-      const match = !q || fuzzyMatch(label, q);
-      if (!match && !runs.some(n => nodeMatches(n, q))) continue;
-      const open = runs.length > 0 && (!!s.openTree[`role:${role.id}`] || !!q);
-      const active = s.view === "chat" && !s.chatId && !s.remoteSessionId && projects.some(p => p.id === s.projectId);
-      const act = runs.length ? `data-act="role-toggle" data-open="${open ? 1 : 0}" aria-expanded="${open}"` : `data-act="role-panel"`;
-      out.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono ${active && !open ? "active" : ""}" role="button" tabindex="0" ${act} data-id="${esc(role.id)}" title="${esc(role.problem || roleStateLabel(role))}" aria-label="Role ${esc(label)}">
-        <span class="caret ${runs.length ? "" : "caret-spacer"}" ${runs.length ? "" : `aria-hidden="true"`}>${icon("chevronRight")}</span><span class="lbl">${esc(label)}</span>${runs.length ? `<span class="count">${runs.length}</span>` : ""}
-        <button class="row-new" data-act="role-panel" data-id="${esc(role.id)}" data-tip="Run ${esc(label)}" aria-label="Run ${esc(label)}">${icon("plus")}</button></div></div>`);
-      if (open) this.sessionRows(projects[0], runs, 0, match ? "" : q, out);
-    }
-    return out;
-  }
 
   sessionRows(p, nodes, depth, q, out, forceAll = false) {
     for (const n of nodes) {
@@ -749,7 +693,7 @@ class PiSidebar extends HTMLElement {
         setHTML(this, `<aside class="mini">
           <button class="mini-logo" data-act="collapse" title="Expand sidebar">π</button>
           <div class="mini-gap"></div>
-          <button class="mini-btn cta-plus" data-act="new-chat" title="New chat" aria-label="New chat">${icon("plus")}</button>
+          <button class="mini-btn cta-plus" data-act="new-chat" title="New" aria-label="New">${icon("plus")}</button>
           <button class="mini-btn quiet" data-act="search" title="Search sessions" aria-label="Search sessions">${icon("search")}</button>
           <div class="mini-flex"></div>
           <button class="mini-btn quiet" data-act="settings" title="Settings">${icon("settings")}</button>
@@ -762,29 +706,30 @@ class PiSidebar extends HTMLElement {
           <button class="ghost-btn rail-mobile-close" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">${icon("close")}</button>
         </div>
         <div class="rail-actions">
-          <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New chat</span></button>
+          <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New</span></button>
           <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
         </div>
-        <div class="rail-scroll">
-          <div class="primes-section" hidden>
-            <div class="sec-head"><div class="sec-label">Primes</div></div>
-            <div class="primes-list"></div>
-          </div>
-          <div class="devices-section" hidden>
-            <div class="sec-head"><div class="sec-label">Machines</div></div>
-            <div class="devices-list"></div>
-          </div>
-          <div class="roles-section" hidden>
-            <div class="sec-head"><div class="sec-label">Roles</div></div>
-            <div class="roles-list"></div>
-          </div>
-          <div class="projects-section">
-            <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
-            <div class="projects-list"></div>
-          </div>
-          <div class="sec-head chats-head"><button class="sec-label sec-menu" data-act="chats-menu" title="Closed chats and worker">Chats</button><button class="sec-act" data-act="chats-menu" title="Closed chats and worker" aria-label="Chats menu">${icon("more")}</button></div>
-          <div class="chats-list"></div>
+        <div class="side-switch segmented" role="group" aria-label="Show">
+          <button type="button" data-act="side" data-side="work">Work</button><button type="button" data-act="side" data-side="chats">Chats</button>
         </div>
+        <div class="rail-scroll">
+          <div class="side-work">
+            <div class="work-list"></div>
+            <div class="projects-section">
+              <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
+              <div class="projects-list"></div>
+            </div>
+            <div class="primes-section" hidden>
+              <div class="sec-head"><div class="sec-label">Primes</div></div>
+              <div class="primes-list"></div>
+            </div>
+          </div>
+          <div class="side-chats">
+            <div class="chats-list"></div>
+            <div class="row-wrap chats-head"><div class="row quiet" role="button" tabindex="0" data-act="chats-menu"><span class="lbl">Closed chats</span></div></div>
+          </div>
+        </div>
+        <div class="machines-foot" hidden></div>
         <button class="rail-foot" data-act="settings" title="Settings" aria-label="Settings">
           <span class="rail-foot-icon" aria-hidden="true">${icon("settings")}</span><span class="rail-foot-label">Settings</span>
         </button>
@@ -809,7 +754,7 @@ class PiSidebar extends HTMLElement {
         newChatBtn.disabled = creatingChat;
         newChatBtn.setAttribute("aria-busy", String(creatingChat));
         const lbl = newChatBtn.querySelector("span");
-        if (lbl) lbl.textContent = creatingChat ? "Creating chat…" : "New chat";
+        if (lbl) lbl.textContent = creatingChat ? "Creating chat…" : "New";
       }
       this.renderResults();
     }
@@ -837,19 +782,6 @@ class PiSidebar extends HTMLElement {
     return true;
   }
 
-  renderRemoteSessionRow(r, { indent }) {
-    const s = store.state;
-    const streaming = r.streaming || store.transcript(r.id).streaming;
-    const unread = !!s.unread[r.id];
-    const sel = s.remoteSessionId === r.id && s.view === "chat";
-    return `<div class="row-wrap nested" style="margin-left:${indent}px">
-      <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}" title="${esc(r.cwd || "")}">
-        <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>
-        <button class="row-close" data-act="close-row" data-kind="remote" data-id="${esc(r.id)}"
-          data-label="${esc(r.title)}" data-device="${esc(r.device)}" title="Close on ${esc(r.device)}" aria-label="Close ${esc(r.title)} on ${esc(r.device)}">${icon("close")}</button>
-      </div></div>`;
-  }
-
   renderResults() {
     if (this.dataset.layout !== "rail") return;
     const s = store.state;
@@ -866,128 +798,8 @@ class PiSidebar extends HTMLElement {
         this.renderProjectRow(p, { q, out: projRows });
       }
     }
-    const hasSpawnMachine = (s.remoteMachines || []).some(m => m.capabilities?.spawn);
-    const chatRows = s.chats
-      .filter(cRow => !q || fuzzyMatch(cRow.title, q))
-      .map(cRow => {
-        const streaming = cRow.streaming || store.transcript(cRow.id).streaming;
-        const unread = !!s.unread[cRow.id];
-        const closing = closesInFlight.has(cRow.id);
-        const gradBtn = hasSpawnMachine
-          ? `<button class="row-new" data-act="graduate-chat" data-id="${esc(cRow.id)}" data-title="${esc(cRow.title)}" title="Continue in project…" aria-label="Continue ${esc(cRow.title)} in project">${icon("chevronRight")}</button>`
-          : "";
-        return `<div class="row ${s.chatId === cRow.id ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} data-act="chat-row" data-id="${esc(cRow.id)}">
-        <span class="lbl">${esc(cRow.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span><span class="when">${esc(cRow.when)}</span>${gradBtn}
-        <button class="row-close" data-act="close-row" data-kind="chat" data-id="${esc(cRow.id)}"
-          data-label="${esc(cRow.title)}" data-branch="" title="${closing ? "Closing…" : "Close"}" aria-label="Close ${esc(cRow.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
-      </div>`;
-      }).join("");
-    const machineMap = new Map();
-    const deviceGroups = new Map();
-    for (const m of s.remoteMachines || []) {
-      machineMap.set(m.device, m);
-      deviceGroups.set(m.device, []);
-    }
-    for (const r of s.remoteSessions || []) {
-      if (!deviceGroups.has(r.device)) deviceGroups.set(r.device, []);
-      deviceGroups.get(r.device).push(r);
-    }
-    const remoteMatches = r => !q || fuzzyMatch(r.title, q) || fuzzyMatch(r.device, q) || fuzzyMatch(r.project || "", q) || fuzzyMatch(r.cwdShort || r.cwd, q);
-    const devRows = [];
-    for (const [device, allSessions] of deviceGroups) {
-      const mach = machineMap.get(device);
-      const deviceMatch = !q || fuzzyMatch(device, q);
-      const sessionsByProject = new Map();
-      const ungrouped = [];
-      for (const r of allSessions) {
-        if (r.project) {
-          if (!sessionsByProject.has(r.project)) sessionsByProject.set(r.project, []);
-          sessionsByProject.get(r.project).push(r);
-        } else {
-          ungrouped.push(r);
-        }
-      }
-      const projectNames = new Set();
-      for (const p of mach?.projects || []) {
-        if (p?.name) projectNames.add(p.name);
-      }
-      for (const name of sessionsByProject.keys()) projectNames.add(name);
-      const sortedProjects = [...projectNames].sort((a, b) => a.localeCompare(b));
-
-      const matchedProjects = [];
-      for (const name of sortedProjects) {
-        const list = sessionsByProject.get(name) || [];
-        const projMatch = deviceMatch || fuzzyMatch(name, q);
-        const shownSessions = projMatch ? list : list.filter(remoteMatches);
-        if (projMatch || shownSessions.length > 0) {
-          matchedProjects.push({ name, sessions: shownSessions, allCount: list.length });
-        }
-      }
-      const shownUngrouped = deviceMatch ? ungrouped : ungrouped.filter(remoteMatches);
-      if (q && !deviceMatch && matchedProjects.length === 0 && shownUngrouped.length === 0) continue;
-
-      const machineKey = `machine:${device}`;
-      const machineOpen = s.openTree[machineKey] !== false || !!q;
-      const machineActive = s.view === "chat" && allSessions.some(r => r.id === s.remoteSessionId);
-      const machineMenu = mach?.capabilities?.history ? "History and sign-ins" : "Sign-ins";
-      const histBtn = `<button class="row-new row-more" data-act="machine-history" data-device="${esc(device)}" data-tip="${machineMenu} on ${esc(device)}" aria-label="${machineMenu} on ${esc(device)}">${icon("more")}</button>`;
-      const spawnBtn = mach?.capabilities?.spawn
-        ? `<button class="row-new" data-act="machine-spawn" data-device="${esc(device)}" data-tip="New session on ${esc(device)}" aria-label="New session on ${esc(device)}">${icon("plus")}</button>`
-        : "";
-      const countBadge = allSessions.length ? `<span class="count">${allSessions.length}</span>` : "";
-      devRows.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono ${machineActive && !machineOpen ? "active" : ""}" role="button" tabindex="0" aria-expanded="${machineOpen}" data-act="machine-toggle" data-device="${esc(device)}" data-open="${machineOpen ? "1" : "0"}" aria-label="Machine ${esc(device)}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(device)}</span>${countBadge}${histBtn}${spawnBtn}</div></div>`);
-
-      if (machineOpen) {
-        for (const proj of matchedProjects) {
-          const projKey = `machine-project:${device}:${proj.name}`;
-          const hasSessions = proj.sessions.length > 0;
-          const explicitOpen = s.openTree[projKey];
-          const projOpen = hasSessions && (explicitOpen !== undefined ? !!explicitOpen : true || !!q);
-          const effectiveOpen = !!q ? hasSessions : projOpen;
-          const projActive = s.view === "chat" && proj.sessions.some(r => r.id === s.remoteSessionId);
-          const spawning = spawningMachineProjects.has(`${device}:${proj.name}`);
-          const pHistBtn = mach?.capabilities?.history
-            ? `<button class="row-new row-more" data-act="machine-project-history" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-tip="History for ${esc(proj.name)} on ${esc(device)}" aria-label="History for ${esc(proj.name)} on ${esc(device)}">${icon("more")}</button>`
-            : "";
-          const pSpawnBtn = mach?.capabilities?.spawn
-            ? `<button class="row-new" data-act="machine-project-spawn" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-tip="${spawning ? "Starting session…" : `New session in ${proj.name}`}" aria-label="New session in ${esc(proj.name)} on ${esc(device)}" ${spawning ? `disabled aria-busy="true"` : ""}>${icon("plus")}</button>`
-            : "";
-          const pCount = proj.sessions.length ? `<span class="count">${proj.sessions.length}</span>` : "";
-          const rowAct = hasSessions
-            ? `data-act="machine-project-toggle" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-open="${effectiveOpen ? "1" : "0"}" aria-expanded="${effectiveOpen}"`
-            : mach?.capabilities?.history
-              ? `data-act="machine-project-history" data-device="${esc(device)}" data-project="${esc(proj.name)}"`
-              : "";
-          const caret = hasSessions
-            ? `<span class="caret">${icon("chevronRight")}</span>`
-            : `<span class="caret caret-spacer" aria-hidden="true">${icon("chevronRight")}</span>`;
-          devRows.push(`<div class="row-wrap nested" style="margin-left:14px"><div class="row mono ${projActive && !effectiveOpen ? "active" : ""}" role="button" tabindex="0" ${rowAct} aria-label="Project ${esc(proj.name)} on ${esc(device)}">${caret}<span class="lbl">${esc(proj.name)}</span>${pCount}${pHistBtn}${pSpawnBtn}</div></div>`);
-          if (effectiveOpen) {
-            for (const r of proj.sessions) {
-              devRows.push(this.renderRemoteSessionRow(r, { indent: 28 }));
-            }
-          }
-        }
-        for (const r of shownUngrouped) {
-          devRows.push(this.renderRemoteSessionRow(r, { indent: 14 }));
-        }
-      }
-    }
-
-    if (machinesMode && nonPrimeProjects.length > 0) {
-      const legacyOut = [];
-      for (const p of nonPrimeProjects) {
-        this.renderProjectRow(p, { q, indent: 14, sessionDepth: 1, allowNew: false, out: legacyOut });
-      }
-      if (!q || legacyOut.length > 0) {
-        const legacyOpen = !!s.openTree["legacy-workers"] || (!!q && legacyOut.length > 0);
-        const legacyActive = s.view === "chat" && !s.chatId && !s.remoteSessionId && nonPrimeProjects.some(p => s.projectId === p.id || (p.members || []).some(m => m.id === s.projectId));
-        const legacySessionCount = nonPrimeProjects.reduce((sum, p) => sum + this.count(p.sessions), 0);
-        const legacyBadge = legacySessionCount ? `<span class="count">${legacySessionCount}</span>` : "";
-        devRows.push(`<div class="row-wrap" style="margin-top:4px"><div class="row mono machine-legacy-head ${legacyActive && !legacyOpen ? "active" : ""}" role="button" tabindex="0" aria-expanded="${legacyOpen}" data-act="toggle-tree" data-tree-id="legacy-workers" aria-label="Cloud workers (legacy)"><span class="caret">${icon("chevronRight")}</span><span class="lbl">Cloud workers (legacy)</span>${legacyBadge}</div></div>`);
-        if (legacyOpen) devRows.push(...legacyOut);
-      }
-    }
+    this.renderWork(q, machinesMode ? nonPrimeProjects : []);
+    this.renderChats(q);
     const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
     const primeRows = [];
     for (const p of s.primes || []) {
@@ -1007,25 +819,96 @@ class PiSidebar extends HTMLElement {
     if (primeSection) primeSection.hidden = primeRows.length === 0;
     const primeList = this.querySelector(".primes-list");
     if (primeList) setHTML(primeList, primeRows.join(""));
-    const roleRows = this.roleRows(q);
-    const rolesSection = this.querySelector(".roles-section");
-    if (rolesSection) rolesSection.hidden = roleRows.length === 0;
-    const rolesList = this.querySelector(".roles-list");
-    if (rolesList) setHTML(rolesList, roleRows.join(""));
-    const devSection = this.querySelector(".devices-section");
-    if (devSection) devSection.hidden = !machinesMode && devRows.length === 0;
-    const devList = this.querySelector(".devices-list");
-    if (devList) setHTML(devList, devRows.length ? devRows.join("") : (machinesMode ? `<div class="devices-empty">No machines online</div>` : ""));
     const projectsSection = this.querySelector(".projects-section");
     if (projectsSection) projectsSection.hidden = machinesMode;
     setHTML(this.querySelector(".projects-list"), projRows.join(""));
-    setHTML(this.querySelector(".chats-list"), chatRows);
+    this.renderSides(q);
+  }
+
+  /** One conversation, by name only: the title bar says which machine or role runs it. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
+  conversationRow(item, { nested = false } = {}) {
+    const s = store.state;
+    const act = { remote: "remote-row", session: "session-row", chat: "chat-row" }[item.kind];
+    const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
+    const closing = closesInFlight.has(item.id);
+    const state = item.waiting ? "waiting" : item.unread ? "unread" : item.streaming ? "streaming" : "";
+    const dot = { waiting: "Waiting for your answer", unread: "Unread reply", streaming: "Running" }[state];
+    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag, item.cwd].filter(Boolean).join(" · "))}">
+      <span class="lbl">${esc(item.title)}</span>${dot ? `<span class="live-dot" role="img" aria-label="${dot}"></span>` : ""}
+      <button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
+    </div></div>`;
+  }
+
+  renderWork(q, legacyProjects) {
+    const s = store.state;
+    const { projects, active } = workModel(s, { legacyProjects, hidden: unlisted, streaming: id => store.transcript(id).streaming });
+    this.workNeedsYou = active.some(item => item.waiting || item.unread);
+    const out = [];
+    if (active.length && !q) out.push(`<div class="sec-head"><div class="sec-label">Active</div></div>`, ...active.map(item => this.conversationRow(item)));
+    const shown = projects.map(p => {
+      const direct = !q || fuzzyMatch(p.name || "No project", q);
+      return { ...p, items: direct ? p.items : p.items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q)), direct };
+    }).filter(p => p.items.length || (p.name && p.direct));
+    const busy = shown.filter(p => p.items.length);
+    const idle = shown.filter(p => !p.items.length);
+    if (shown.length) out.push(`<div class="sec-head"><div class="sec-label">Projects</div></div>`);
+    const row = p => {
+      const key = `work:${p.name || ""}`;
+      const holdsActive = p.items.some(item => item.id === store.activeKey());
+      // The open conversation's project starts expanded; the user's own choice then wins.
+      const open = !!q || (s.openTree[key] ?? holdsActive);
+      out.push(`<div class="row-wrap"><div class="row project" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
+        <span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(p.name || "No project")}</span>${p.items.length ? `<span class="count">${p.items.length}</span>` : ""}</div></div>`);
+      if (!open) return;
+      out.push(...p.items.map(item => this.conversationRow(item, { nested: true })));
+      const past = p.name && (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
+      if (past && !q) out.push(`<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>`);
+    };
+    busy.forEach(row);
+    if (idle.length) {
+      const open = !!q || !!s.openTree["work-idle"];
+      if (!q) out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="work-idle" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">${idle.length} project${idle.length === 1 ? "" : "s"} with nothing open</span></div></div>`);
+      if (open) idle.forEach(row);
+    }
+    setHTML(this.querySelector(".work-list"), out.join(""));
+
+    const devices = new Set([...(s.remoteMachines || []).map(m => m.device), ...(s.remoteSessions || []).map(r => r.device)]);
+    const foot = this.querySelector(".machines-foot");
+    foot.hidden = devices.size === 0;
+    setHTML(foot, [...devices].sort().map(device => `<button class="machine-chip" data-act="machine-history" data-device="${esc(device)}" title="Past sessions and sign-ins on ${esc(device)}"><i aria-hidden="true"></i>${esc(device)}</button>`).join(""));
+  }
+
+  renderChats(q) {
+    const s = store.state;
+    const chats = s.chats.filter(chat => !q || fuzzyMatch(chat.title, q)).map(chat => ({ ...chat, kind: "chat", streaming: !!store.transcript(chat.id).streaming, unread: !!s.unread[chat.id] }));
+    this.chatsNeedYou = chats.some(chat => chat.unread);
+    const out = [];
+    for (const [heading, list] of chatGroups(chats)) {
+      const more = heading === "Older" && !q && !s.openTree["chats-older"];
+      if (more) out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="work-toggle" data-key="chats-older" data-open="0"><span class="lbl">${list.length} older chat${list.length === 1 ? "" : "s"}</span></div></div>`);
+      else out.push(`<div class="sec-head"><div class="sec-label">${heading}</div></div>`, ...list.map(chat => this.conversationRow(chat)));
+    }
+    setHTML(this.querySelector(".chats-list"), out.join(""));
+  }
+
+  // Both sides stay rendered; the switch only shows one. A search looks through both.
+  renderSides(q) {
+    const side = store.state.sideTab === "chats" ? "chats" : "work";
+    for (const name of ["work", "chats"]) this.querySelector(`.side-${name}`).hidden = !q && side !== name;
+    this.querySelector(".side-switch").hidden = !!q;
+    for (const button of this.querySelectorAll("[data-side]")) {
+      const on = button.dataset.side === side;
+      button.setAttribute("aria-pressed", String(on));
+      button.classList.toggle("needs-you", !on && (button.dataset.side === "work" ? this.workNeedsYou : this.chatsNeedYou));
+    }
   }
 }
 
 /* ---------------- header ---------------- */
 class PiHeader extends HTMLElement {
   connectedCallback() {
+    this.onOutside = e => { if (this.menuOpen && !e.target.closest?.(".bar-menu")) { this.menuOpen = false; this.render(); } };
+    document.addEventListener("pointerdown", this.onOutside);
     this.unsub = store.subscribe(w => { if (w === "state" || w === "transcript") this.render(); });
     this.addEventListener("click", e => this.onClick(e));
     this.addEventListener("keydown", e => {
@@ -1038,6 +921,7 @@ class PiHeader extends HTMLElement {
   }
   disconnectedCallback() {
     this.unsub?.();
+    document.removeEventListener("pointerdown", this.onOutside);
   }
 
   async onClick(e) {
@@ -1048,7 +932,23 @@ class PiHeader extends HTMLElement {
     const primeInfo = store.inProject() ? activePrimeForSession(store.state.sessionId, store.project()) : null;
     const act = t ? t.dataset.act : primeInfo ? "prime-panel" : store.inProject() && store.project() ? "session-panel" : null;
     if (!act) return;
-    if (act === "sidebar-toggle") {
+    if (act !== "conversation-menu" && this.menuOpen) { this.menuOpen = false; this.render(); }
+    if (act === "conversation-menu") {
+      e.stopPropagation();
+      this.menuOpen = !this.menuOpen;
+      this.render();
+    } else if (act === "close-conversation") {
+      e.stopPropagation();
+      const { kind, id, label, device } = t.dataset;
+      if (kind === "remote") store.set({ confirm: { type: "closeRemote", id, label, device, error: null } });
+      else void closeConversation(id, kind);
+    } else if (act === "machine-details") {
+      e.stopPropagation();
+      store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" } });
+    } else if (act === "role-details") {
+      e.stopPropagation();
+      store.set({ rolePanel: t.dataset.id });
+    } else if (act === "sidebar-toggle") {
       e.preventDefault();
       e.stopPropagation();
       store.set(mobile()
@@ -1122,12 +1022,13 @@ class PiHeader extends HTMLElement {
     const archived = s.archivedSession;
     const node = inProject ? store.findSession(s.sessionId) : null;
     const primeInfo = inProject ? activePrimeForSession(s.sessionId, p) : null;
+    const role = inProject ? (s.roles || []).find(r => r.workspace && r.workspace === p.workspace) : null;
     const title = s.view === "settings" ? "Settings"
       : archived ? archived.title
       : remoteMeta ? remoteMeta.title
       : chat ? chat.title
       : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
-      : node ? node.title : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
+      : node ? runTitle(node.title, role) : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
     const archivedLine = archived ? (() => {
       const sub = [archived.project, archived.cwdShort].filter(Boolean).join(" · ");
       return `<span class="workspace-trigger"><span class="workspace-branch">${esc(archived.device)}</span>${sub ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(sub)}</span>` : ""}<span class="workspace-divider">·</span><span class="archived-badge">History · read-only</span></span>`;
@@ -1155,6 +1056,7 @@ class PiHeader extends HTMLElement {
     const workspaceTrigger = archivedLine
       || remoteLine
       || primeSub
+      || (role ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(roleName(role))}</span><span class="workspace-divider">·</span><span class="workspace-state">${esc(role.project)}</span></span>` : "")
       || (inProject && workspace?.kind === "folder" ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(p.group || p.name)}</span></span>`
       : inProject && workspace ? `
         <span class="workspace-trigger">
@@ -1198,13 +1100,19 @@ class PiHeader extends HTMLElement {
       ? `<button class="btn btn-primary btn-sm header-action-btn" data-act="resume-archived">Resume on ${esc(archived.device)}</button>`
       : "";
     const canGraduateChat = !archived && !!chat && (s.remoteMachines || []).some(m => m.capabilities?.spawn);
-    const graduateBtn = canGraduateChat
-      ? `<button class="btn btn-secondary btn-sm header-action-btn" data-act="graduate-chat">Continue in project…</button>`
-      : "";
+    const item = (menuAct, label, data = "") => `<button type="button" role="menuitem" data-act="${menuAct}" ${data}>${label}</button>`;
+    const close = (kind, id, device = "") => item("close-conversation", kind === "chat" ? "Close chat" : "Close session", `data-kind="${kind}" data-id="${esc(id)}" data-label="${esc(title)}" data-device="${esc(device)}"`);
+    // Repository sessions have their own panel behind the title; the others get this menu.
+    const menuItems = s.view !== "chat" || archived ? []
+      : liveRemote ? [item("machine-details", `More on ${esc(liveRemote.device)}`, `data-device="${esc(liveRemote.device)}"`), close("remote", liveRemote.id, liveRemote.device)]
+      : chat ? [canGraduateChat ? item("graduate-chat", "Continue in project…") : "", close("chat", chat.id)]
+      : role && node ? [item("role-details", `About ${esc(roleName(role))}`, `data-id="${esc(role.id)}"`), close("session", node.id)]
+      : [];
+    const menu = !menuItems.length ? "" : `<div class="bar-menu"><button class="ghost-btn" data-act="conversation-menu" title="More" aria-label="More for ${esc(title)}" aria-haspopup="menu" aria-expanded="${!!this.menuOpen}">${icon("more")}</button>${this.menuOpen ? `<div class="bar-menu-list" role="menu">${menuItems.join("")}</div>` : ""}</div>`;
     setHTML(this, `<header class="bar${panelAct ? " bar-session" : ""}">
       <button class="hamburger" data-act="sidebar-toggle" title="${sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${sidebarOpen}">${sidebarControl}</button>
       <div class="bar-main"${panelAct}><div class="bar-title"><span>${esc(title)}</span>${titleCaret}</div>${subArea}${operationArea}</div>
-      ${resumeBtn}${graduateBtn}${filesBtn}
+      ${resumeBtn}${filesBtn}${menu}
     </header>`);
   }
 

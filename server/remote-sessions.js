@@ -82,7 +82,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   }
 
   function list() {
-    return [...live.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return [...live.values()].map(meta => ({ ...meta, waiting: !!meta.waitingDialog || steppers.has(meta.id) })).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   }
 
   function listMachines() {
@@ -108,6 +108,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     if (notifyResolved && cur.requestId) {
       emitEvent(sessionId, "extension_ui_resolved", { requestId: cur.requestId });
     }
+    emitSessions();
   }
 
   function emitCurrentQuestion(sessionId, stepper) {
@@ -148,6 +149,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     const stepper = { toolCallId, questions, index: 0, answers: [], awaitingCustom: false, requestId: null, currentEvent: null };
     steppers.set(sessionId, stepper);
     emitCurrentQuestion(sessionId, stepper);
+    emitSessions();
   }
 
   function replayPendingQuestion(sessionId) {
@@ -205,6 +207,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       return { status: 200, body: { ok: true } };
     }
     steppers.delete(sessionId);
+    emitSessions();
     return postAnswerToHost(sessionId, stepper.toolCallId, { answers: stepper.answers });
   }
 
