@@ -36,8 +36,6 @@ class PiMachinePanel extends HTMLElement {
 
   close() {
     clearTimeout(this.searchTimer);
-    this.cancelSignIn();
-    this.signIns = { device: null, loading: false, error: null, status: null };
     this.error = null;
     this.busy = false;
     store.set({ machinePanel: null, graduateChat: null });
@@ -353,6 +351,9 @@ class PiMachinePanel extends HTMLElement {
       return;
     }
     if (!machinePanel) {
+      // Esc closes the panel by clearing the state, without close().
+      this.cancelSignIn();
+      this.signIns = { device: null, loading: false, error: null, status: null };
       this.historyState.key = null;
       this.historyState.device = null;
       this.spawnState.key = null;

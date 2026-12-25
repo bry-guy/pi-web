@@ -1446,9 +1446,10 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       flow = { id: "f1", state: "waiting_input", prompt: { id: "p2", type: "manual_code", message: "Paste the code" } };
       panel.querySelector("[data-act='sign-in']").click();
       await settle();
-      panel.querySelector("[data-act='close']").click();
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await settle();
-      assert.equal(sent.at(-1)[0], "DELETE", "closing the panel cancels an unfinished sign-in");
+      assert.equal(store.state.machinePanel, null);
+      assert.equal(sent.at(-1)[0], "DELETE", "closing the panel, by Esc too, cancels an unfinished sign-in");
     } finally {
       globalThis.fetch = priorFetch;
     }
