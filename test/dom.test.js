@@ -1409,6 +1409,16 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     globalThis.fetch = machineFetch;
   }
 
+  // Sidebar rows name a session, never its directory, in a project or not.
+  {
+    const { remoteSessions } = store.state;
+    store.set({ remoteSessions: [{ id: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null }] });
+    const row = root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-loose']");
+    assert.match(row.textContent, /Scratch/);
+    assert.doesNotMatch(row.textContent, /dev\/thing/);
+    store.set({ remoteSessions });
+  }
+
   // Sign-ins tab: shows agy's state on the machine and signs it in by passing the code to the flow.
   {
     const priorFetch = globalThis.fetch;

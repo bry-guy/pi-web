@@ -837,16 +837,14 @@ class PiSidebar extends HTMLElement {
     return true;
   }
 
-  renderRemoteSessionRow(r, { indent, showSub }) {
+  renderRemoteSessionRow(r, { indent }) {
     const s = store.state;
     const streaming = r.streaming || store.transcript(r.id).streaming;
     const unread = !!s.unread[r.id];
     const sel = s.remoteSessionId === r.id && s.view === "chat";
-    const subText = showSub ? (r.cwdShort || r.project || "") : "";
-    const sub = subText ? `<span class="when" title="${esc(r.cwd || subText)}">${esc(subText)}</span>` : "";
     return `<div class="row-wrap nested" style="margin-left:${indent}px">
-      <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}">
-        <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>${sub}
+      <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}" title="${esc(r.cwd || "")}">
+        <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>
         <button class="row-close" data-act="close-row" data-kind="remote" data-id="${esc(r.id)}"
           data-label="${esc(r.title)}" data-device="${esc(r.device)}" title="Close on ${esc(r.device)}" aria-label="Close ${esc(r.title)} on ${esc(r.device)}">${icon("close")}</button>
       </div></div>`;
@@ -966,12 +964,12 @@ class PiSidebar extends HTMLElement {
           devRows.push(`<div class="row-wrap nested" style="margin-left:14px"><div class="row mono ${projActive && !effectiveOpen ? "active" : ""}" role="button" tabindex="0" ${rowAct} aria-label="Project ${esc(proj.name)} on ${esc(device)}">${caret}<span class="lbl">${esc(proj.name)}</span>${pCount}${pHistBtn}${pSpawnBtn}</div></div>`);
           if (effectiveOpen) {
             for (const r of proj.sessions) {
-              devRows.push(this.renderRemoteSessionRow(r, { indent: 28, showSub: false }));
+              devRows.push(this.renderRemoteSessionRow(r, { indent: 28 }));
             }
           }
         }
         for (const r of shownUngrouped) {
-          devRows.push(this.renderRemoteSessionRow(r, { indent: 14, showSub: true }));
+          devRows.push(this.renderRemoteSessionRow(r, { indent: 14 }));
         }
       }
     }
