@@ -1433,7 +1433,7 @@ aside.files { background: var(--rail-bg); box-shadow: inset 1px 0 0 var(--hairli
 @media (max-width: 760px) {
   /* Full-screen on a phone: no blur or scale-in, which made the whole screen flash and jump. */
   .session-picker-scrim { backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; }
-  .session-picker { padding-top: 0; animation: piFade var(--duration) ease both; box-shadow: none; }
+  .session-picker { padding-top: 0; border-radius: 0; animation: piFade var(--duration) ease both; box-shadow: none; }
   .session-picker-head { padding-top: max(var(--space-4), env(safe-area-inset-top)); }
   .session-picker-body { padding-bottom: max(var(--space-5), env(safe-area-inset-bottom)); }
 }
