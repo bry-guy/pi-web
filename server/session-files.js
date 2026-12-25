@@ -115,7 +115,7 @@ function isWithinRoot(target, root) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-export function readSessionFile(rawPath, { cwd = "", allowedRoots = null, homeDir = os.homedir(), maxBytes = DEFAULT_MAX_SESSION_FILE_BYTES } = {}) {
+export function readSessionFile(rawPath, { cwd = "", allowedRoots = null, symlinkRoots = null, homeDir = os.homedir(), maxBytes = DEFAULT_MAX_SESSION_FILE_BYTES } = {}) {
   if (typeof rawPath !== "string" || !rawPath.trim() || rawPath.includes("\0")) {
     throw Object.assign(new Error("A valid file path is required."), { code: "invalid_file_path", status: 400 });
   }
@@ -139,12 +139,23 @@ export function readSessionFile(rawPath, { cwd = "", allowedRoots = null, homeDi
     path.join(homeDir, ".agents"),
     path.join(homeDir, ".pi", "agent", "pi-projects"),
   ];
-  const realRoots = rawRoots
+  const lexicalRoots = rawRoots
+    .filter(root => typeof root === "string" && root.trim().length > 0)
+    .map(root => path.resolve(root));
+  const realRoots = lexicalRoots.map(safeRealpath).filter(Boolean);
+
+  const rawSymlinkRoots = symlinkRoots ?? (allowedRoots ? allowedRoots : [homeDir, os.tmpdir(), "/tmp", ...rawRoots]);
+  const realSymlinkRoots = rawSymlinkRoots
     .filter(root => typeof root === "string" && root.trim().length > 0)
     .map(safeRealpath)
     .filter(Boolean);
 
-  if (!realRoots.some(root => isWithinRoot(realTarget, root)) || isSensitivePath(realTarget)) {
+  const inAllowedReal = realRoots.some(root => isWithinRoot(realTarget, root));
+  const inAllowedSymlink =
+    lexicalRoots.some(root => isWithinRoot(candidate, root))
+    && realSymlinkRoots.some(root => isWithinRoot(realTarget, root));
+
+  if ((!inAllowedReal && !inAllowedSymlink) || isSensitivePath(candidate) || isSensitivePath(realTarget)) {
     throw Object.assign(new Error("Access to this path is not allowed."), { code: "file_forbidden", status: 403 });
   }
 
