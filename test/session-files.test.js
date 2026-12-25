@@ -46,6 +46,19 @@ test("readSessionFile enforces allowed roots, blocks secrets, and builds sandbox
     assert.throws(() => readSessionFile("fnox.toml", { cwd, allowedRoots: [cwd] }), { code: "file_forbidden" });
     assert.throws(() => readSessionFile(".ssh/id_rsa", { cwd, allowedRoots: [cwd] }), { code: "file_forbidden" });
     assert.throws(() => readSessionFile("missing.html", { cwd, allowedRoots: [cwd] }), { code: "file_not_found" });
+
+    // Intentional symlink inside cwd targeting user's home is allowed; symlink to secret in home stays blocked.
+    const fakeHome = path.join(root, "fakehome");
+    fs.mkdirSync(path.join(fakeHome, ".local", "share", "facts"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, ".local", "share", "facts", "linked.html"), html, "utf8");
+    fs.writeFileSync(path.join(fakeHome, ".ssh", "id_rsa"), "SECRET\n", "utf8");
+    fs.symlinkSync(path.join(fakeHome, ".local", "share", "facts"), path.join(cwd, "linked-facts"));
+    fs.symlinkSync(path.join(fakeHome, ".ssh", "id_rsa"), path.join(cwd, "linked-key.txt"));
+
+    const linked = readSessionFile(path.join(cwd, "linked-facts", "linked.html"), { cwd, homeDir: fakeHome });
+    assert.equal(linked.name, "linked.html");
+    assert.throws(() => readSessionFile(path.join(cwd, "linked-key.txt"), { cwd, homeDir: fakeHome }), { code: "file_forbidden" });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
