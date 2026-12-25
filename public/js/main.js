@@ -6,13 +6,14 @@ import "./session-picker.js";
 import "./project-menu.js";
 import "./machine-panel.js";
 import "./role-panel.js";
+import "./new-panel.js";
 import { settingsRoute } from "./settings.js";
 import "./files.js";
 import "./repo-picker.js";
 import "./app.js";
 import { connectSSE, openTranscript, paintCachedState, refreshPrimes, refreshState, resumeConnection } from "./api.js";
 import { store } from "./store.js";
-import { openSavedSelectionEarly, restoreLastSelection, selectChat, selectSession, selectSessionById, urlSessionId } from "./shell.js";
+import { openSavedSelectionEarly, restoreLastSelection, selectChat, selectSession, selectSessionById, urlSessionId, mobile, restoreUrl } from "./shell.js";
 
 let updateReloadRequested = false;
 
@@ -63,7 +64,9 @@ window.addEventListener("pageshow", e => { if (e.persisted) resumeConnection(); 
 // Back and Forward between sessions: open the one the URL names (a removed one leaves the view as it is).
 window.addEventListener("popstate", () => {
   const id = urlSessionId();
-  if (id && id !== store.activeKey()) selectSessionById(id, { history: "none" });
+  if (!id || id === store.activeKey()) return;
+  // On a phone Back only closes what is on top (a file, steps, settings). Elsewhere, a conversation closed since stays closed.
+  if (mobile() || !selectSessionById(id, { history: "none" })) restoreUrl();
 });
 paintCachedState();
 const uiConfig = loadUiConfig();

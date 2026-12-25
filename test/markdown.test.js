@@ -88,6 +88,17 @@ test("assistant Markdown drops raw HTML and sanitizes unsafe links", () => withM
   assert.equal(root.querySelector("a[href^='https://example.com']")?.textContent, "normal link");
 }));
 
+test("assistant Markdown opens plain paths to a machine's files, and leaves other links alone", () => withMarkdownDom(document => {
+  const md = "See [mock](/home/brain/Desktop/a%20b.png), [deck](</Users/brain/my deck.html>), [docs](/home), [api](/api/state) and [web](https://example.com/home/x).";
+  assert.deepEqual(extractFileAttachments(md, { sessionId: "s1" }).map(file => file.path), ["/home/brain/Desktop/a b.png", "/Users/brain/my deck.html"]);
+  document.body.innerHTML = renderMarkdown(md, { sessionId: "s1" });
+  assert.deepEqual([...document.querySelectorAll("a")].map(link => link.getAttribute("href")), [
+    "/api/sessions/s1/file?path=%2Fhome%2Fbrain%2FDesktop%2Fa+b.png",
+    "/api/sessions/s1/file?path=%2FUsers%2Fbrain%2Fmy+deck.html",
+    "/home", "/api/state", "https://example.com/home/x",
+  ]);
+}));
+
 test("assistant Markdown rewrites file:// links for a session and extracts deduped file attachments", () => withMarkdownDom(document => {
   const md = `Review [plan.html](file:///Users/brain/dev/docs/plan.html) and [notes.md](file:///Users/brain/dev/docs/notes.md#L10-L20), plus [plan again](file:///Users/brain/dev/docs/plan.html).
 

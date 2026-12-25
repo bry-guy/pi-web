@@ -95,6 +95,20 @@ test("a run that can't start says why, and never sends the task to the wrong mod
   await assert.rejects(runs.begin({ project: "homelab", role: "infra/infra-operator", task: " " }), { status: 400 });
 });
 
+test("a role's models are web's Claude ones until its worker has answered, then the worker's", async () => {
+  const workers = [];
+  const svc = service({ workers });
+  const { runs } = runner(svc, { webModels: async () => [{ id: "anthropic/web", provider: "anthropic" }, { id: "openai/web", provider: "openai" }] });
+  const ids = async () => (await runs.models("homelab", "infra/infra-operator")).map(m => m.id);
+  assert.deepEqual(await ids(), ["anthropic/web"]);
+  const worker = { name: "w", repository: "project:homelab-infra-operator", grant: "infra-operator", provider: "openshell", state: "running" };
+  workers.push(worker);
+  assert.deepEqual(await ids(), ["anthropic/x"]);
+  worker.state = "sleeping";
+  assert.deepEqual(await ids(), ["anthropic/x"]);
+  assert.deepEqual(svc.paths(), ["GET /workspaces/w/api/models"], "a sleeping worker is never asked");
+});
+
 test("listing roles and models never wakes or creates a worker", async () => {
   const requests = [];
   const remote = createRemoteWorkspaces({ url: "http://w", hub: new EventHub(), modelAuthSyncMs: 0, fetchImpl: async (url, init = {}) => {

@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chatGroups, targetsFor, workModel } from "../public/js/sidebar-model.js";
+
+const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
+const state = {
+  remoteMachines: [
+    { device: "tau", capabilities: { spawn: true }, projects: [{ name: "homelab" }, { name: "empty" }] },
+    { device: "mac", capabilities: {}, projects: [{ name: "homelab" }] },
+  ],
+  remoteSessions: [
+    { id: "a", device: "tau", project: "homelab", title: "A", streaming: true },
+    { id: "b", device: "mac", project: "homelab", title: "B", waiting: true },
+    { id: "c", device: "mac", project: null, title: "C" },
+  ],
+  roles: [role()],
+  projects: [{ id: "pp-homelab-op", workspace: "homelab-op", sessions: [{ id: "r", title: "op: pods", agentKind: "run", children: [{ id: "f", title: "fork", children: [] }] }] }],
+  unread: { f: true },
+};
+
+test("a project is listed once, with its sessions from every machine and role", () => {
+  const legacy = [{ id: "group:homelab", group: "homelab", name: "homelab", sessions: [{ id: "old", pid: "p-old", title: "Old", children: [] }] }];
+  const { projects, active } = workModel(state, { legacyProjects: legacy, hidden: n => n.agentKind === "run" });
+  assert.deepEqual(projects.map(p => [p.name, p.items.map(i => `${i.title}@${i.tag}`)]), [
+    ["empty", []],
+    ["homelab", ["A@tau", "B@mac", "pods@op", "fork@op", "Old@cloud"]],
+    [null, ["C@mac"]],
+  ]);
+  assert.equal(projects[1].items.at(-1).pid, "p-old");
+  assert.deepEqual(active.map(i => i.id), ["b", "f", "a"], "what needs the user comes before what is only running");
+});
+
+test("a project runs only on machines that can start it, and as its own roles", () => {
+  assert.deepEqual(targetsFor(state, "homelab").map(t => t.id), ["machine:tau", "role:homelab/op"]);
+  assert.deepEqual(targetsFor(state, null), []);
+  assert.equal(targetsFor({ ...state, roles: [role({ state: "conflict", problem: "Wrong grant." })] }, "homelab")[1].disabled, true);
+});
+
+test("chats group by age, and one without a date counts as new", () => {
+  const now = new Date(2026, 11, 25, 15).getTime();
+  const day = n => new Date(2026, 11, 25 - n, 12).toISOString();
+  const groups = chatGroups([{ id: 1 }, { id: 2, activityAt: day(0) }, { id: 3, activityAt: day(6) }, { id: 4, activityAt: day(7) }], now);
+  assert.deepEqual(groups.map(([name, list]) => [name, list.map(c => c.id)]), [["Today", [1, 2]], ["Last 7 days", [3]], ["Older", [4]]]);
+});

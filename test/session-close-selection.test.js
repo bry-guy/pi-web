@@ -10,6 +10,7 @@ const domGlobals = {
   history: dom.window.history,
   HTMLElement: dom.window.HTMLElement,
   customElements: dom.window.customElements,
+  matchMedia: () => ({ matches: false }),
 };
 const previousGlobals = new Map();
 for (const [name, value] of Object.entries(domGlobals)) {

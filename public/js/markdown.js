@@ -19,8 +19,13 @@ function escapeText(value) {
   }[character]));
 }
 
+// Agents also link files by plain path. pi-web serves nothing under these folders, so such a link can only mean a file.
+const PLAIN_PATH = /^\/(?:home|Users|tmp|private\/tmp)\/[^/]/;
+const MAY_LINK_FILES = /file:\/\/|\]\(\s*<?\/(?:home|Users|tmp|private\/tmp)\//i;
+
 export function parseFileHref(href) {
-  const raw = String(href || "").trim();
+  let raw = String(href || "").trim();
+  if (PLAIN_PATH.test(raw)) raw = `file://${raw}`;
   if (!/^file:\/\//i.test(raw)) return null;
   try {
     const parsed = new URL(raw);
@@ -67,7 +72,7 @@ function fileAttachmentFromPath(filePath, label, { sessionId, base = "/" }) {
 export function extractFileAttachments(value, { sessionId = null, base = "/" } = {}) {
   if (!sessionId) return [];
   const source = String(value ?? "");
-  if (!source.includes("file://")) return [];
+  if (!MAY_LINK_FILES.test(source)) return [];
   const parser = globalThis.marked;
   const seen = new Set();
   const out = [];
@@ -86,7 +91,7 @@ export function extractFileAttachments(value, { sessionId = null, base = "/" } =
     });
     return out;
   }
-  const re = /\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/gi;
+  const re = /\[([^\]]+)\]\(((?:file:\/)?\/[^)\s]+)\)/gi;
   let m;
   while ((m = re.exec(source))) add(m[2], m[1]);
   return out;
@@ -125,7 +130,7 @@ export function renderMarkdown(value, { sessionId = null, base = "/" } = {}) {
   // markup and unsafe URLs.
   renderer.html = () => "";
   let parsed;
-  if (sessionId && source.includes("file://") && typeof parser.lexer === "function" && typeof parser.walkTokens === "function" && typeof parser.parser === "function") {
+  if (sessionId && MAY_LINK_FILES.test(source) && typeof parser.lexer === "function" && typeof parser.walkTokens === "function" && typeof parser.parser === "function") {
     const tokens = parser.lexer(source, { breaks: true, gfm: true });
     parser.walkTokens(tokens, token => {
       if (token?.type === "link" && typeof token.href === "string") {

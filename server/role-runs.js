@@ -39,9 +39,10 @@ export function roleEntries(grants, workers) {
   return out.sort((a, b) => a.project.localeCompare(b.project) || a.role.localeCompare(b.role));
 }
 
-export function createRoleRuns({ call, workerPath, list, grants, pushModelAuth, onSession, readyTimeoutMs = 180_000, pollMs = 1_500, log = console.log }) {
+export function createRoleRuns({ call, workerPath, list, grants, pushModelAuth, onSession, webModels = async () => [], readyTimeoutMs = 180_000, pollMs = 1_500, log = console.log }) {
   const runs = new Map();
   const ensuring = new Map();
+  const seenModels = new Map();
 
   const roles = async () => { const [g, w] = await Promise.all([grants(), list()]); return roleEntries(g, w); };
 
@@ -139,12 +140,18 @@ export function createRoleRuns({ call, workerPath, list, grants, pushModelAuth, 
       void run(record, entry, text, typeof model === "string" && model ? model : null);
       return record;
     },
-    /** Models the role's worker offers. Asking a sleeping worker would wake it, so only a running one is asked. */
+    /**
+     * Models the role can run. Asking a sleeping worker would wake it, so until one has answered this is web's own
+     * Claude list: a role worker's only model login is the Claude one web shares through the gateway.
+     */
     async models(project, role) {
       const entry = await find(project, role);
-      if (entry.state !== "running") return [];
-      const res = await call(workerPath(entry.workspace, "/models")).catch(() => null);
-      return res?.ok ? (await res.json().catch(() => ({}))).models || [] : [];
+      if (entry.state === "running") {
+        const res = await call(workerPath(entry.workspace, "/models")).catch(() => null);
+        const models = res?.ok ? (await res.json().catch(() => ({}))).models : null;
+        if (models?.length) seenModels.set(entry.id, models);
+      }
+      return seenModels.get(entry.id) || (await webModels().catch(() => [])).filter(m => m.provider === "anthropic");
     },
   };
 }

@@ -1327,7 +1327,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(runGroup().open, true);
   folder.sessions.length = 1;
 
-  // Machines section folds projects under machines, hides top-level Projects, keeps legacy workers reachable, and uses session-picker modal chrome.
+  // Work lists each project once, whichever machine or role runs its sessions.
   const prevSync = store.state.sync;
   const prevRemoteSessions = store.state.remoteSessions;
   store.set({
@@ -1354,59 +1354,88 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       { id: "rs-home", sessionId: "rs-home", device: "tau", project: null, cwdShort: "~", title: "Shell triage", online: true },
     ],
   });
-  assert.equal(root.querySelector("pi-sidebar .devices-section").hidden, false);
-  assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "top-level Projects section hides when machines are active");
-  assert.equal(root.querySelector("pi-sidebar .devices-section .sec-label").textContent, "Machines");
-  assert.ok(root.querySelector("pi-sidebar [data-act='machine-history'][data-device='tau']"));
-  assert.ok(root.querySelector("pi-sidebar [data-act='machine-spawn'][data-device='tau']"));
-  // Union of machine.projects and remoteSessions[].project renders under tau; ungrouped session sits directly under tau.
-  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']"));
-  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='extra-proj']"));
-  assert.ok(root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-eco']"));
-  assert.ok(root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-home']"));
-  // Machine without spawn capability renders project row without "+" button.
-  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-history'][data-device='readonly-box'][data-project='homelab']"));
-  assert.equal(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='readonly-box'][data-project='homelab']"), null);
-  assert.equal(root.querySelector("pi-sidebar [data-act='machine-spawn'][data-device='readonly-box']"), null);
-  // Existing ws-* projects stay reachable in a collapsed "Cloud workers (legacy)" row without "+" buttons.
-  const legacyToggle = root.querySelector("pi-sidebar .machine-legacy-head");
-  assert.ok(legacyToggle, "Cloud workers (legacy) row renders when legacy projects exist");
-  assert.equal(legacyToggle.getAttribute("aria-expanded"), "false");
-  assert.equal(root.querySelector("pi-sidebar .devices-list [data-act='project-row'][data-id='group:eco']"), null);
-  legacyToggle.click();
-  assert.ok(root.querySelector("pi-sidebar .devices-list [data-act='project-row'][data-id='group:eco']"), "expanding legacy row reveals existing projects");
-  assert.equal(root.querySelector("pi-sidebar .devices-list [data-act='project-new-session']"), null, "legacy projects have no + new-session button");
+  const work = () => root.querySelector("pi-sidebar .work-list");
+  const labels = () => [...work().querySelectorAll(".row.project .lbl")].map(label => label.textContent);
+  assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "local projects step aside when machines are active");
+  assert.deepEqual(labels(), ["demo", "eco", "extra-proj", "pi-web-ecosystem", "No project", "1 project with nothing open"], "each project once, busy ones first");
+  assert.equal(work().querySelectorAll("button:not(.row-close)").length, 0, "rows carry no controls");
+  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
+  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"));
+  work().querySelector("[data-act='project-history'][data-device='tau'][data-project='pi-web-ecosystem']").click();
+  assert.deepEqual(store.state.machinePanel, { device: "tau", tab: "history", project: "pi-web-ecosystem" });
+  store.set({ machinePanel: null });
+  root.querySelector("pi-sidebar .machines-foot [data-device='readonly-box']").click();
+  assert.equal(store.state.machinePanel.device, "readonly-box");
+  store.set({ machinePanel: null });
 
-  // One-tap "+" on a machine project posts { project } with an in-flight guard and updates URL/selection.
+  // The switch shows one side; a dot marks the other when something there needs the user; a search shows both.
+  const side = name => root.querySelector(`pi-sidebar .side-${name}`);
+  store.set({ sideTab: "chats", remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-eco" ? { ...r, waiting: true } : r) });
+  assert.deepEqual([side("work").hidden, side("chats").hidden], [true, false]);
+  assert.ok(root.querySelector("[data-side='work']").classList.contains("needs-you"));
+  root.querySelector("[data-side='work']").click();
+  assert.equal(side("work").hidden, false);
+  assert.match(work().querySelector(".row.waiting").textContent, /Eco task/);
+  store.set({ query: "eco" });
+  assert.deepEqual([side("work").hidden, side("chats").hidden], [false, false]);
+  store.set({ query: "" });
+
+  // New: only what can run the project is offered, one start at a time, and the typed message follows once it is online.
   const machineFetch = globalThis.fetch;
-  const spawnRequests = [];
+  const spawnRequests = [], messages = [];
   let resolveSpawn;
   globalThis.fetch = async (input, options) => {
     if (String(input) === "/api/machines/tau/spawn") {
       spawnRequests.push(JSON.parse(options.body));
       await new Promise(resolve => { resolveSpawn = resolve; });
-      return {
-        ok: true,
-        status: 201,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: async () => ({ ok: true, sessionId: "rs-spawned-1", cwd: "/home/pi/.pi/agent/pi-projects/pi-web-ecosystem", project: "pi-web-ecosystem" }),
-      };
+      return json({ ok: true, sessionId: "rs-spawned-1", cwd: "/home/pi/eco", project: "pi-web-ecosystem" }, true, 201);
     }
+    if (String(input) === "/api/sessions/rs-spawned-1/message") { messages.push(JSON.parse(options.body).text); return json({ ok: true }); }
     return machineFetch(input, options);
   };
   try {
-    const projPlus = root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']");
-    projPlus.click();
-    // Second click while in-flight is ignored.
-    root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']").click();
-    assert.equal(spawnRequests.length, 1);
-    assert.deepEqual(spawnRequests[0], { project: "pi-web-ecosystem" });
+    root.querySelector(".rail [data-act='new-chat']").click();
+    const panel = root.querySelector("pi-new-panel");
+    assert.equal(dom.window.document.body.classList.contains("modal-open"), true);
+    panel.querySelector("[name='task']").value = "Tidy up";
+    assert.equal(panel.querySelector("[data-act='about'][data-project='homelab']"), null, "a machine that can't start sessions offers nothing");
+    panel.querySelector("[data-act='about'][data-project='pi-web-ecosystem']").click();
+    assert.equal(panel.querySelector("[name='task']").value, "Tidy up", "choosing keeps the text");
+    assert.deepEqual([...panel.querySelectorAll("[data-act='target']")].map(t => [t.dataset.target, t.getAttribute("aria-pressed")]), [["machine:tau", "true"]]);
+    const submit = () => panel.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    submit();
+    submit();
+    assert.deepEqual(spawnRequests, [{ project: "pi-web-ecosystem" }]);
     resolveSpawn();
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(store.state.newPanel, null);
     assert.equal(store.state.remoteSessionId, "rs-spawned-1");
     assert.equal(new URL(dom.window.location.href).searchParams.get("s"), "rs-spawned-1");
+    assert.deepEqual(messages, [], "not before the session is online");
+    store.set({ remoteSessions: [...store.state.remoteSessions, { id: "rs-spawned-1", device: "tau", project: "pi-web-ecosystem", title: "Tidy up" }] });
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.deepEqual(messages, ["Tidy up"]);
+
+    // The open session's menu holds what its row used to.
+    root.querySelector("pi-header [data-act='conversation-menu']").click();
+    assert.deepEqual([...root.querySelectorAll("pi-header [role='menuitem']")].map(item => item.textContent), ["More on tau", "Close session"]);
+    root.querySelector("pi-header [data-act='close-conversation']").click();
+    assert.equal(store.state.confirm.type, "closeRemote", "closing on another machine still asks");
+    store.set({ confirm: null });
   } finally {
     globalThis.fetch = machineFetch;
+  }
+
+  // Sidebar rows name a session, never its directory, in a project or not.
+  {
+    const { remoteSessions } = store.state;
+    store.set({ remoteSessions: [{ id: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null }] });
+    store.state.openTree["work:"] = true;
+    store.notify("state");
+    const row = root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-loose']");
+    assert.match(row.textContent, /Scratch/);
+    assert.doesNotMatch(row.textContent, /dev\/thing/);
+    store.set({ remoteSessions });
   }
 
   // Sign-ins tab: shows agy's state on the machine and signs it in by passing the code to the flow.
@@ -1498,10 +1527,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   store.set({ machinePanel: null, graduateChat: { id: "c1", title: "Brainstorm" } });
   assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim [data-graduate-form]"), "Chat Continue-in-project form renders in scrim");
   assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for graduateChat");
-  delete store.state.openTree["legacy-workers"];
   store.set({ graduateChat: null, remoteMachines: [], remoteSessions: prevRemoteSessions || [], remoteSessionId: null, remoteSessionMeta: null, sync: prevSync });
 
-  // Roles: listed without a worker, started from the panel, and their runs listed under them instead of with projects.
+  // Roles: started from New, described in their own panel, and their runs listed with their project.
   {
     const priorFetch = globalThis.fetch;
     const before = Object.fromEntries(["projects", "roles", "chats", "remoteMachines", "remoteSessions", "sync"].map(key => [key, store.state[key]]));
@@ -1509,6 +1537,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const role = { id: "homelab/infra-proposer", project: "homelab", role: "infra/infra-proposer", grant: "infra-proposer", description: "Opens infra PRs.", providers: ["infra-github"], egress: [{ host: "example.com", port: 443, access: "read-only" }], workspace: null, state: "none", problem: null };
     globalThis.fetch = async (input, options = {}) => {
       const url = String(input);
+      if (url.startsWith("/api/roles/models")) return json({ models: [{ id: "anthropic/x", label: "Claude X" }] });
       if (url.startsWith("/api/roles/")) {
         calls.push([url, options.body ? JSON.parse(options.body) : null]);
         return json({ run: { id: "r1", state: "error", message: "The worker did not start" }, models: [] }, true, 202);
@@ -1519,34 +1548,44 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     try {
       store.set({ roles: [role] });
-      const row = () => root.querySelector("pi-sidebar .roles-list .row");
-      assert.match(row().textContent, /homelab \/ infra-proposer/);
-      row().click();
+      const { openNew } = await import("../public/js/new-panel.js");
+      openNew({ project: "homelab", target: "role:homelab/infra-proposer" });
+      const start = root.querySelector("pi-new-panel");
+      const submit = () => start.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+      assert.deepEqual(calls, [], "choosing a role starts nothing");
+      submit();
+      assert.match(start.querySelector(".panel-error").textContent, /what this role should do/);
+      start.querySelector("[name='model']").value = "anthropic/x";
+      start.querySelector("[name='task']").value = "Fix it";
+      submit();
+      await settle();
+      assert.deepEqual(calls, [["/api/roles/runs", { project: "homelab", role: "infra/infra-proposer", task: "Fix it", model: "anthropic/x" }]]);
+      assert.match(start.querySelector(".panel-error").textContent, /did not start/);
+      assert.equal(start.querySelector("[name='task']").value, "Fix it", "a failed start keeps the task");
+      start.querySelector("[data-act='role-details']").click();
+      assert.equal(store.state.newPanel, null);
       const panel = root.querySelector("pi-role-panel");
       assert.match(panel.textContent, /Opens infra PRs/);
       assert.match(panel.textContent, /example\.com \(read only\)/);
-      assert.deepEqual(calls, [], "opening a role starts nothing");
-      panel.querySelector("[name='task']").value = "Fix it";
-      panel.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-      await settle();
-      assert.deepEqual(calls, [["/api/roles/runs", { project: "homelab", role: "infra/infra-proposer", task: "Fix it", model: null }]]);
-      assert.match(panel.querySelector(".panel-error").textContent, /did not start/);
-      assert.equal(panel.querySelector("[name='task']").value, "Fix it", "a failed start keeps the task");
-      panel.querySelector("[data-act='close']").click();
 
-      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", agentKind: "run", children: [] }] };
-      store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project] });
-      row().click();
-      assert.ok(root.querySelector("pi-sidebar .roles-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']"));
-      assert.equal(root.querySelectorAll("pi-sidebar [data-act='project-row'][data-id='pp-homelab-infra-proposer']").length, 0);
-      row().querySelector("[data-act='role-panel']").click();
+      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }] };
+      store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project], remoteMachines: [{ device: "tau", capabilities: { history: true, spawn: true }, projects: [{ name: "homelab" }] }] });
+      store.state.openTree["work:homelab"] = true;
+      store.notify("state");
+      const run = root.querySelector("pi-sidebar .work-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']");
+      assert.equal(run.querySelector(".lbl").textContent, "Fix it");
+      assert.doesNotMatch(run.textContent, /infra-proposer/, "a row names the session, not the role");
+      run.click();
+      assert.equal(root.querySelector("pi-header .bar-title span").textContent, "Fix it");
+      assert.match(root.querySelector("pi-header .bar-sub").textContent, /infra-proposer.*homelab/, "the title bar names the role");
       panel.querySelector("[data-act='reset']").click();
       assert.equal(calls.length, 1, "reset asks first");
       panel.querySelector("[data-act='reset-confirmed']").click();
       await settle();
       assert.deepEqual(calls[1], ["/api/remote-workspaces/homelab-infra-proposer?purge=1", "DELETE"]);
     } finally {
-      store.set({ rolePanel: null, ...before });
+      store.set({ rolePanel: null, newPanel: null, ...before });
       globalThis.fetch = priorFetch;
     }
   }
@@ -2211,20 +2250,65 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(root.querySelector("[data-screen='chat']").classList.contains("hidden"), false);
     assert.equal(root.querySelector("[data-screen='chat']").inert, true);
     store.set({ view: "chat", drawerOpen: false });
-    // Left-edge swipe right on mobile opens the sidebar and prevents browser back-navigation.
+    // Dragging from the left edge pulls the sidebar out with the finger, wherever in the transcript it starts.
     const threadEl = root.querySelector("pi-thread");
-    const touchEvent = (type, x, y) => {
+    const touch = (el, type, x, y = 200) => {
       const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
       ev.touches = type === "touchend" ? [] : [{ clientX: x, clientY: y }];
       ev.changedTouches = [{ clientX: x, clientY: y }];
+      el.dispatchEvent(ev);
       return ev;
     };
-    threadEl.dispatchEvent(touchEvent("touchstart", 12, 200));
-    const moveEv = touchEvent("touchmove", 80, 204);
-    threadEl.dispatchEvent(moveEv);
-    assert.equal(moveEv.defaultPrevented, true, "left-edge horizontal swipe prevents browser back-navigation");
-    assert.equal(store.state.drawerOpen, true, "left-edge swipe opens the mobile sidebar");
+    assert.equal(touch(threadEl, "touchstart", 12).defaultPrevented, true, "the system's Back swipe is refused at the edge");
+    touch(threadEl, "touchmove", 100);
+    assert.match(rail.style.transform, /translateX\(-212px\)/, "the sidebar follows the finger");
+    assert.equal(store.state.drawerOpen, false, "and opens only on release");
+    touch(threadEl, "touchmove", 200);
+    touch(threadEl, "touchend", 200);
+    assert.equal(store.state.drawerOpen, true);
+    assert.equal(rail.style.transform, "");
+    touch(threadEl, "touchstart", 200);
+    touch(threadEl, "touchmove", 390);
+    touch(threadEl, "touchend", 390);
     store.set({ drawerOpen: false });
+    touch(threadEl, "touchstart", 30);
+    touch(threadEl, "touchmove", 32, 260);
+    assert.equal(touch(threadEl, "touchmove", 200, 260).defaultPrevented, false, "a scroll that starts at the edge stays a scroll");
+    touch(threadEl, "touchend", 200);
+    assert.equal(store.state.drawerOpen, false);
+
+    // Swiping a conversation left closes it; a short swipe does nothing; elsewhere the swipe shuts the sidebar.
+    const prior = { remoteSessions: store.state.remoteSessions };
+    store.set({ drawerOpen: true, remoteSessions: [{ id: "rs-swipe", device: "tau", project: null, title: "Swipe me", waiting: true }] });
+    const swipeRow = () => root.querySelector("pi-sidebar .row.conversation[data-id='rs-swipe']");
+    const swipe = (el, by) => { touch(el, "touchstart", 280); touch(el, "touchmove", 280 - by); touch(el, "touchend", 280 - by); };
+    swipe(swipeRow(), 60);
+    assert.equal(store.state.confirm, null);
+    assert.equal(store.state.drawerOpen, true);
+    swipe(swipeRow(), 130);
+    assert.deepEqual([store.state.confirm.type, store.state.confirm.id], ["closeRemote", "rs-swipe"]);
+    store.set({ confirm: null, ...prior });
+    swipe(rail.querySelector(".rail-foot"), 160);
+    assert.equal(store.state.drawerOpen, false);
+
+    // On a phone, switching conversations adds no Back step, and Back never jumps to another one.
+    {
+      const { selectSession } = await import("../public/js/shell.js");
+      const opened = { projectId: store.state.projectId, sessionId: store.state.sessionId, chatId: store.state.chatId };
+      const p1 = store.state.projects.find(p => p.id === "p1");
+      const [first, second] = ["s-first", "s-second"];
+      for (const id of [first, second]) p1.sessions.push({ id, title: id, children: [] });
+      selectSession("p1", first);
+      const steps = dom.window.history.length;
+      selectSession("p1", second);
+      assert.equal(dom.window.history.length, steps);
+      dom.window.history.replaceState(null, "", `/?s=${first}`);
+      dom.window.dispatchEvent(new dom.window.PopStateEvent("popstate"));
+      assert.equal(store.state.sessionId, second);
+      assert.equal(new URL(dom.window.location.href).searchParams.get("s"), second);
+      store.set(opened);
+      p1.sessions.splice(-2);
+    }
 
     // Scroll-to-bottom button appears when scrolled far up and scrolls back to bottom on click.
     const scroller = root.querySelector("[data-screen='chat'] .scrollable");
