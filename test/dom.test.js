@@ -1302,26 +1302,134 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(runGroup().open, true);
   folder.sessions.length = 1;
 
-  // Machines section renders connected machines (History + Spawn buttons) and Chats graduation trigger.
+  // Machines section folds projects under machines, hides top-level Projects, keeps legacy workers reachable, and uses session-picker modal chrome.
+  const prevSync = store.state.sync;
+  const prevRemoteSessions = store.state.remoteSessions;
   store.set({
     projectMenu: null,
-    remoteMachines: [{
-      hostId: "m-tau",
-      device: "tau",
-      capabilities: { history: true, spawn: true, resume: true },
-      projects: [{ name: "pi-web-ecosystem", path: "/home/pi/.pi/agent/pi-projects/pi-web-ecosystem" }],
-      online: true,
-    }],
+    remoteMachines: [
+      {
+        hostId: "m-tau",
+        device: "tau",
+        capabilities: { history: true, spawn: true, resume: true },
+        projects: [{ name: "pi-web-ecosystem", path: "/home/pi/.pi/agent/pi-projects/pi-web-ecosystem" }],
+        online: true,
+      },
+      {
+        hostId: "m-ro",
+        device: "readonly-box",
+        capabilities: { history: true, spawn: false, resume: false },
+        projects: [{ name: "homelab", path: "/Users/brain/.pi/agent/pi-projects/homelab" }],
+        online: true,
+      },
+    ],
+    remoteSessions: [
+      { id: "rs-eco", sessionId: "rs-eco", device: "tau", project: "pi-web-ecosystem", cwdShort: "~/pi-web-ecosystem", title: "Eco task", online: true },
+      { id: "rs-ad-hoc", sessionId: "rs-ad-hoc", device: "tau", project: "extra-proj", cwdShort: "~/extra-proj", title: "Extra work", online: true },
+      { id: "rs-home", sessionId: "rs-home", device: "tau", project: null, cwdShort: "~", title: "Shell triage", online: true },
+    ],
   });
   assert.equal(root.querySelector("pi-sidebar .devices-section").hidden, false);
+  assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "top-level Projects section hides when machines are active");
   assert.equal(root.querySelector("pi-sidebar .devices-section .sec-label").textContent, "Machines");
   assert.ok(root.querySelector("pi-sidebar [data-act='machine-history'][data-device='tau']"));
   assert.ok(root.querySelector("pi-sidebar [data-act='machine-spawn'][data-device='tau']"));
+  // Union of machine.projects and remoteSessions[].project renders under tau; ungrouped session sits directly under tau.
+  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']"));
+  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='extra-proj']"));
+  assert.ok(root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-eco']"));
+  assert.ok(root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-home']"));
+  // Machine without spawn capability renders project row without "+" button.
+  assert.ok(root.querySelector("pi-sidebar [data-act='machine-project-history'][data-device='readonly-box'][data-project='homelab']"));
+  assert.equal(root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='readonly-box'][data-project='homelab']"), null);
+  assert.equal(root.querySelector("pi-sidebar [data-act='machine-spawn'][data-device='readonly-box']"), null);
+  // Existing ws-* projects stay reachable in a collapsed "Cloud workers (legacy)" row without "+" buttons.
+  const legacyToggle = root.querySelector("pi-sidebar .machine-legacy-head");
+  assert.ok(legacyToggle, "Cloud workers (legacy) row renders when legacy projects exist");
+  assert.equal(legacyToggle.getAttribute("aria-expanded"), "false");
+  assert.equal(root.querySelector("pi-sidebar .devices-list [data-act='project-row'][data-id='group:eco']"), null);
+  legacyToggle.click();
+  assert.ok(root.querySelector("pi-sidebar .devices-list [data-act='project-row'][data-id='group:eco']"), "expanding legacy row reveals existing projects");
+  assert.equal(root.querySelector("pi-sidebar .devices-list [data-act='project-new-session']"), null, "legacy projects have no + new-session button");
+
+  // One-tap "+" on a machine project posts { project } with an in-flight guard and updates URL/selection.
+  const machineFetch = globalThis.fetch;
+  const spawnRequests = [];
+  let resolveSpawn;
+  globalThis.fetch = async (input, options) => {
+    if (String(input) === "/api/machines/tau/spawn") {
+      spawnRequests.push(JSON.parse(options.body));
+      await new Promise(resolve => { resolveSpawn = resolve; });
+      return {
+        ok: true,
+        status: 201,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ ok: true, sessionId: "rs-spawned-1", cwd: "/home/pi/.pi/agent/pi-projects/pi-web-ecosystem", project: "pi-web-ecosystem" }),
+      };
+    }
+    return machineFetch(input, options);
+  };
+  try {
+    const projPlus = root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']");
+    projPlus.click();
+    // Second click while in-flight is ignored.
+    root.querySelector("pi-sidebar [data-act='machine-project-spawn'][data-device='tau'][data-project='pi-web-ecosystem']").click();
+    assert.equal(spawnRequests.length, 1);
+    assert.deepEqual(spawnRequests[0], { project: "pi-web-ecosystem" });
+    resolveSpawn();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(store.state.remoteSessionId, "rs-spawned-1");
+    assert.equal(new URL(dom.window.location.href).searchParams.get("s"), "rs-spawned-1");
+  } finally {
+    globalThis.fetch = machineFetch;
+  }
+
+  // Machine spawn modal uses session-picker scrim, sets body.modal-open, toggles Directory only on custom dir, and preserves typed values on error.
   store.set({ machinePanel: { device: "tau", tab: "spawn" } });
+  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim .session-picker.machine-modal"), "Machine modal uses session-picker frame");
+  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for machinePanel");
   assert.ok(root.querySelector("pi-machine-panel [data-spawn-form]"), "Machine spawn form renders");
+  assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']"), null, "Directory input hidden when a project is selected");
+  const projSelect = root.querySelector("pi-machine-panel [data-spawn-form] [name='project']");
+  projSelect.value = "";
+  projSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  const cwdInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']");
+  assert.ok(cwdInput, "Directory input appears for (Custom directory)");
+  cwdInput.value = "~/scratch";
+  cwdInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  const labelInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='label']");
+  labelInput.value = "My tab";
+  labelInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  const failFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    if (String(input) === "/api/machines/tau/spawn") {
+      return {
+        ok: false,
+        status: 403,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ error: "cwd_not_allowed", message: "Not allowed" }),
+      };
+    }
+    return failFetch(input, options);
+  };
+  try {
+    root.querySelector("pi-machine-panel [data-spawn-form]").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.match(root.querySelector("pi-machine-panel .panel-error").textContent, /Not allowed/);
+    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']").value, "~/scratch", "cwd preserved after error render");
+    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='label']").value, "My tab", "label preserved after error render");
+  } finally {
+    globalThis.fetch = failFetch;
+  }
+  root.querySelector("pi-machine-panel .session-picker-scrim").click();
+  assert.equal(store.state.machinePanel, null, "clicking scrim closes machine modal");
+
   store.set({ machinePanel: null, graduateChat: { id: "c1", title: "Brainstorm" } });
-  assert.ok(root.querySelector("pi-machine-panel [data-graduate-form]"), "Chat Continue-in-project form renders");
-  store.set({ graduateChat: null, remoteMachines: [] });
+  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim [data-graduate-form]"), "Chat Continue-in-project form renders in scrim");
+  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for graduateChat");
+  delete store.state.openTree["legacy-workers"];
+  store.set({ graduateChat: null, remoteMachines: [], remoteSessions: prevRemoteSessions || [], remoteSessionId: null, remoteSessionMeta: null, sync: prevSync });
+  assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, false, "standalone Projects section returns when no machines/sync are active");
 
   // The Sessions filter: above 8 sessions; every word must match a row's title or branch.
   const { sessionMatches } = await import("../public/js/project-menu.js");

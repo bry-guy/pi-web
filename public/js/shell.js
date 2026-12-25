@@ -240,6 +240,71 @@ export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript
   if (!skipTranscript) openTranscript(remoteId);
 }
 
+// Opens a freshly spawned or resumed remote session immediately while waiting for it to register live via SSE.
+export function openSpawnedRemoteSession({ sessionId, device, cwd = "", cwdShort = "", project = null, title = "New session", model = null } = {}) {
+  if (!sessionId) return;
+  showInUrl(sessionId);
+  store.set({
+    remoteSessionId: sessionId,
+    remoteSessionMeta: {
+      id: sessionId,
+      sessionId,
+      device,
+      cwd,
+      cwdShort,
+      project,
+      title,
+      model,
+      online: true,
+    },
+    archivedSession: null,
+    chatId: null,
+    sessionId: null,
+    projectId: null,
+    drawerOpen: false,
+    sessionPicker: null,
+    sessionPickerError: null,
+    filesOpen: false,
+    files: [],
+    fileError: null,
+    filePath: null,
+    fileView: null,
+    view: "chat",
+    ...(model ? { model } : {}),
+  });
+  saveActiveSession({ kind: "remote", id: sessionId });
+  store.markRead(sessionId);
+}
+
+const spawningMachineProjects = new Set();
+export async function spawnMachineProject(device, project) {
+  if (!device || !project) return;
+  const key = `${device}:${project}`;
+  if (spawningMachineProjects.has(key)) return;
+  spawningMachineProjects.add(key);
+  store.notify("state");
+  try {
+    const res = await api.spawnOnMachine(device, { project });
+    store.state.openTree[`machine:${device}`] = true;
+    store.state.openTree[`machine-project:${device}:${project}`] = true;
+    toast(`Started new session in ${project} on ${device}`);
+    if (res?.sessionId) {
+      openSpawnedRemoteSession({
+        sessionId: res.sessionId,
+        device,
+        cwd: res.cwd || "",
+        project: res.project || project,
+        title: res.project || project,
+      });
+    }
+  } catch (err) {
+    store.setError(`Could not start session in ${project} on ${device}: ${err.message || err.error || err}`);
+  } finally {
+    spawningMachineProjects.delete(key);
+    store.notify("state");
+  }
+}
+
 export async function selectArchivedSession(device, item) {
   const sessionId = item?.sessionId;
   if (!device || !sessionId) return;
@@ -585,8 +650,24 @@ class PiSidebar extends HTMLElement {
       selectSession(t.dataset.pid, t.dataset.id, { showOperation: true });
     } else if (act === "chat-row") selectChat(t.dataset.id);
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
-    else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history" }, drawerOpen: false }); }
-    else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn" }, drawerOpen: false }); }
+    else if (act === "machine-toggle") {
+      e.stopPropagation();
+      const key = `machine:${t.dataset.device}`;
+      store.state.openTree[key] = t.dataset.open !== "1";
+      store.notify("state");
+    } else if (act === "machine-project-toggle") {
+      e.stopPropagation();
+      const key = `machine-project:${t.dataset.device}:${t.dataset.project}`;
+      store.state.openTree[key] = t.dataset.open !== "1";
+      store.notify("state");
+    } else if (act === "machine-project-history") {
+      e.stopPropagation();
+      store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: t.dataset.project || "" }, drawerOpen: false });
+    } else if (act === "machine-project-spawn") {
+      e.stopPropagation();
+      void spawnMachineProject(t.dataset.device, t.dataset.project);
+    } else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false }); }
+    else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn", project: "" }, drawerOpen: false }); }
     else if (act === "graduate-chat") { e.stopPropagation(); store.set({ graduateChat: { id: t.dataset.id, title: t.dataset.title || "Chat" }, drawerOpen: false }); }
     else if (act === "prime-row" || act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
   }
@@ -660,8 +741,10 @@ class PiSidebar extends HTMLElement {
             <div class="sec-head"><div class="sec-label">Machines</div></div>
             <div class="devices-list"></div>
           </div>
-          <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
-          <div class="projects-list"></div>
+          <div class="projects-section">
+            <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
+            <div class="projects-list"></div>
+          </div>
           <div class="sec-head chats-head"><button class="sec-label sec-menu" data-act="chats-menu" title="Closed chats and worker">Chats</button><button class="sec-act" data-act="chats-menu" title="Closed chats and worker" aria-label="Chats menu">${icon("more")}</button></div>
           <div class="chats-list"></div>
         </div>
@@ -695,6 +778,43 @@ class PiSidebar extends HTMLElement {
     }
   }
 
+  renderProjectRow(p, { q, indent = 0, sessionDepth = 0, allowNew = true, out }) {
+    const s = store.state;
+    const nameMatch = !q || fuzzyMatch(p.name, q);
+    if (q && !nameMatch && !p.sessions.some(n => nodeMatches(n, q))) return false;
+    const open = !!s.openTree[p.id] || !!q;
+    const active = s.view === "chat" && (s.projectId === p.id || (p.members || []).some(m => m.id === s.projectId)) && !s.chatId;
+    const creating = creatingSession.has(p.id) || (p.members || []).some(m => creatingSession.has(m.id));
+    const newBtn = allowNew
+      ? `<button class="row-new" data-act="project-new-session" data-id="${esc(p.id)}" data-tip="${creating ? "Starting session…" : "New session"}" aria-label="New session in ${esc(p.name)}" ${creating ? `disabled aria-busy="true"` : ""}>${icon("plus")}</button>`
+      : "";
+    const style = indent ? `margin-top:1px;margin-left:${indent}px` : "margin-top:1px";
+    out.push(`<div class="row-wrap${indent ? " nested" : ""}" style="${style}">
+      <div class="row mono ${active && !open ? "active" : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="project-row" data-id="${esc(p.id)}">
+        <span class="caret" data-act="toggle-tree" data-tree-id="${esc(p.id)}" role="button" tabindex="0" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${icon("chevronRight")}</span>
+        <span class="lbl">${esc(p.name)}</span>
+        <button class="row-new row-more" data-act="project-menu" data-id="${esc(p.id)}" data-tip="Project menu" aria-label="Menu for ${esc(p.name)}">${icon("more")}</button>
+        ${newBtn}
+      </div></div>`);
+    if (open) this.sessionRows(p, p.sessions, sessionDepth, nameMatch ? "" : q, out, !!q && nameMatch);
+    return true;
+  }
+
+  renderRemoteSessionRow(r, { indent, showSub }) {
+    const s = store.state;
+    const streaming = r.streaming || store.transcript(r.id).streaming;
+    const unread = !!s.unread[r.id];
+    const sel = s.remoteSessionId === r.id && s.view === "chat";
+    const subText = showSub ? (r.cwdShort || r.project || "") : "";
+    const sub = subText ? `<span class="when" title="${esc(r.cwd || subText)}">${esc(subText)}</span>` : "";
+    return `<div class="row-wrap nested" style="margin-left:${indent}px">
+      <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}">
+        <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>${sub}
+        <button class="row-close" data-act="close-row" data-kind="remote" data-id="${esc(r.id)}"
+          data-label="${esc(r.title)}" data-device="${esc(r.device)}" title="Close on ${esc(r.device)}" aria-label="Close ${esc(r.title)} on ${esc(r.device)}">${icon("close")}</button>
+      </div></div>`;
+  }
+
   renderResults() {
     if (this.dataset.layout !== "rail") return;
     const s = store.state;
@@ -702,22 +822,13 @@ class PiSidebar extends HTMLElement {
     const clear = this.querySelector(".rail-search-clear");
     if (clear) clear.hidden = !s.query;
     const primeNames = primeProjectNames(s.primes);
+    const nonPrimeProjects = sidebarProjects(s.projects).filter(p => !primeNames.has(p.group || p.name));
+    const machinesMode = !!s.sync?.configured || (s.remoteMachines || []).length > 0 || (s.remoteSessions || []).length > 0;
     const projRows = [];
-    for (const p of sidebarProjects(s.projects)) {
-      if (primeNames.has(p.group || p.name)) continue;
-      const nameMatch = !q || fuzzyMatch(p.name, q);
-      if (q && !nameMatch && !p.sessions.some(n => nodeMatches(n, q))) continue;
-      const open = !!s.openTree[p.id] || !!q;
-      const active = s.view === "chat" && (s.projectId === p.id || (p.members || []).some(m => m.id === s.projectId)) && !s.chatId;
-      const creating = creatingSession.has(p.id) || (p.members || []).some(m => creatingSession.has(m.id));
-      projRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${active && !open ? "active" : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="project-row" data-id="${esc(p.id)}">
-          <span class="caret" data-act="toggle-tree" data-tree-id="${esc(p.id)}" role="button" tabindex="0" aria-label="${open ? "Collapse" : "Expand"} ${esc(p.name)}">${icon("chevronRight")}</span>
-          <span class="lbl">${esc(p.name)}</span>
-          <button class="row-new row-more" data-act="project-menu" data-id="${esc(p.id)}" data-tip="Project menu" aria-label="Menu for ${esc(p.name)}">${icon("more")}</button>
-          <button class="row-new" data-act="project-new-session" data-id="${esc(p.id)}" data-tip="${creating ? "Starting session…" : "New session"}" aria-label="New session in ${esc(p.name)}" ${creating ? `disabled aria-busy="true"` : ""}>${icon("plus")}</button>
-        </div></div>`);
-      if (open) this.sessionRows(p, p.sessions, 0, nameMatch ? "" : q, projRows, !!q && nameMatch);
+    if (!machinesMode) {
+      for (const p of nonPrimeProjects) {
+        this.renderProjectRow(p, { q, out: projRows });
+      }
     }
     const hasSpawnMachine = (s.remoteMachines || []).some(m => m.capabilities?.spawn);
     const chatRows = s.chats
@@ -736,38 +847,110 @@ class PiSidebar extends HTMLElement {
       </div>`;
       }).join("");
     const machineMap = new Map();
-    for (const m of s.remoteMachines || []) machineMap.set(m.device, m);
     const deviceGroups = new Map();
     for (const m of s.remoteMachines || []) {
-      if (!q || fuzzyMatch(m.device, q)) deviceGroups.set(m.device, []);
+      machineMap.set(m.device, m);
+      deviceGroups.set(m.device, []);
     }
     for (const r of s.remoteSessions || []) {
-      if (q && !fuzzyMatch(r.title, q) && !fuzzyMatch(r.device, q) && !fuzzyMatch(r.project || "", q) && !fuzzyMatch(r.cwdShort || r.cwd, q)) continue;
       if (!deviceGroups.has(r.device)) deviceGroups.set(r.device, []);
       deviceGroups.get(r.device).push(r);
     }
+    const remoteMatches = r => !q || fuzzyMatch(r.title, q) || fuzzyMatch(r.device, q) || fuzzyMatch(r.project || "", q) || fuzzyMatch(r.cwdShort || r.cwd, q);
     const devRows = [];
-    for (const [device, sessions] of deviceGroups) {
+    for (const [device, allSessions] of deviceGroups) {
       const mach = machineMap.get(device);
+      const deviceMatch = !q || fuzzyMatch(device, q);
+      const sessionsByProject = new Map();
+      const ungrouped = [];
+      for (const r of allSessions) {
+        if (r.project) {
+          if (!sessionsByProject.has(r.project)) sessionsByProject.set(r.project, []);
+          sessionsByProject.get(r.project).push(r);
+        } else {
+          ungrouped.push(r);
+        }
+      }
+      const projectNames = new Set();
+      for (const p of mach?.projects || []) {
+        if (p?.name) projectNames.add(p.name);
+      }
+      for (const name of sessionsByProject.keys()) projectNames.add(name);
+      const sortedProjects = [...projectNames].sort((a, b) => a.localeCompare(b));
+
+      const matchedProjects = [];
+      for (const name of sortedProjects) {
+        const list = sessionsByProject.get(name) || [];
+        const projMatch = deviceMatch || fuzzyMatch(name, q);
+        const shownSessions = projMatch ? list : list.filter(remoteMatches);
+        if (projMatch || shownSessions.length > 0) {
+          matchedProjects.push({ name, sessions: shownSessions, allCount: list.length });
+        }
+      }
+      const shownUngrouped = deviceMatch ? ungrouped : ungrouped.filter(remoteMatches);
+      if (q && !deviceMatch && matchedProjects.length === 0 && shownUngrouped.length === 0) continue;
+
+      const machineKey = `machine:${device}`;
+      const machineOpen = s.openTree[machineKey] !== false || !!q;
+      const machineActive = s.view === "chat" && allSessions.some(r => r.id === s.remoteSessionId);
       const histBtn = mach?.capabilities?.history
         ? `<button class="row-new row-more" data-act="machine-history" data-device="${esc(device)}" data-tip="History on ${esc(device)}" aria-label="History on ${esc(device)}">${icon("more")}</button>`
         : "";
       const spawnBtn = mach?.capabilities?.spawn
         ? `<button class="row-new" data-act="machine-spawn" data-device="${esc(device)}" data-tip="New session on ${esc(device)}" aria-label="New session on ${esc(device)}">${icon("plus")}</button>`
         : "";
-      devRows.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono" role="button" tabindex="0" ${mach?.capabilities?.history ? `data-act="machine-history" data-device="${esc(device)}"` : ""} aria-label="Machine ${esc(device)}"><span class="lbl">${esc(device)}</span><span class="count">${sessions.length}</span>${histBtn}${spawnBtn}</div></div>`);
-      for (const r of sessions) {
-        const streaming = r.streaming || store.transcript(r.id).streaming;
-        const unread = !!s.unread[r.id];
-        const sel = s.remoteSessionId === r.id && s.view === "chat";
-        const subText = r.project || r.cwdShort || "";
-        const sub = subText ? `<span class="when" title="${esc(r.cwd || subText)}">${esc(subText)}</span>` : "";
-        devRows.push(`<div class="row-wrap nested" style="margin-left:14px">
-          <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="remote-row" data-id="${esc(r.id)}">
-            <span class="lbl">${esc(r.title)}</span><span class="live-dot" aria-label="${unread ? "Unread reply" : "Live"}"></span>${sub}
-            <button class="row-close" data-act="close-row" data-kind="remote" data-id="${esc(r.id)}"
-              data-label="${esc(r.title)}" data-device="${esc(r.device)}" title="Close on ${esc(r.device)}" aria-label="Close ${esc(r.title)} on ${esc(r.device)}">${icon("close")}</button>
-          </div></div>`);
+      const countBadge = allSessions.length ? `<span class="count">${allSessions.length}</span>` : "";
+      devRows.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono ${machineActive && !machineOpen ? "active" : ""}" role="button" tabindex="0" aria-expanded="${machineOpen}" data-act="machine-toggle" data-device="${esc(device)}" data-open="${machineOpen ? "1" : "0"}" aria-label="Machine ${esc(device)}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(device)}</span>${countBadge}${histBtn}${spawnBtn}</div></div>`);
+
+      if (machineOpen) {
+        for (const proj of matchedProjects) {
+          const projKey = `machine-project:${device}:${proj.name}`;
+          const hasSessions = proj.sessions.length > 0;
+          const explicitOpen = s.openTree[projKey];
+          const projOpen = hasSessions && (explicitOpen !== undefined ? !!explicitOpen : true || !!q);
+          const effectiveOpen = !!q ? hasSessions : projOpen;
+          const projActive = s.view === "chat" && proj.sessions.some(r => r.id === s.remoteSessionId);
+          const spawning = spawningMachineProjects.has(`${device}:${proj.name}`);
+          const pHistBtn = mach?.capabilities?.history
+            ? `<button class="row-new row-more" data-act="machine-project-history" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-tip="History for ${esc(proj.name)} on ${esc(device)}" aria-label="History for ${esc(proj.name)} on ${esc(device)}">${icon("more")}</button>`
+            : "";
+          const pSpawnBtn = mach?.capabilities?.spawn
+            ? `<button class="row-new" data-act="machine-project-spawn" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-tip="${spawning ? "Starting session…" : `New session in ${proj.name}`}" aria-label="New session in ${esc(proj.name)} on ${esc(device)}" ${spawning ? `disabled aria-busy="true"` : ""}>${icon("plus")}</button>`
+            : "";
+          const pCount = proj.sessions.length ? `<span class="count">${proj.sessions.length}</span>` : "";
+          const rowAct = hasSessions
+            ? `data-act="machine-project-toggle" data-device="${esc(device)}" data-project="${esc(proj.name)}" data-open="${effectiveOpen ? "1" : "0"}" aria-expanded="${effectiveOpen}"`
+            : mach?.capabilities?.history
+              ? `data-act="machine-project-history" data-device="${esc(device)}" data-project="${esc(proj.name)}"`
+              : "";
+          const caret = hasSessions
+            ? `<span class="caret">${icon("chevronRight")}</span>`
+            : `<span class="caret caret-spacer" aria-hidden="true">${icon("chevronRight")}</span>`;
+          devRows.push(`<div class="row-wrap nested" style="margin-left:14px"><div class="row mono ${projActive && !effectiveOpen ? "active" : ""}" role="button" tabindex="0" ${rowAct} aria-label="Project ${esc(proj.name)} on ${esc(device)}">${caret}<span class="lbl">${esc(proj.name)}</span>${pCount}${pHistBtn}${pSpawnBtn}</div></div>`);
+          if (effectiveOpen) {
+            for (const r of proj.sessions) {
+              devRows.push(this.renderRemoteSessionRow(r, { indent: 28, showSub: false }));
+            }
+          }
+        }
+        for (const r of shownUngrouped) {
+          devRows.push(this.renderRemoteSessionRow(r, { indent: 14, showSub: true }));
+        }
+      }
+    }
+
+    if (machinesMode && nonPrimeProjects.length > 0) {
+      const legacyOut = [];
+      for (const p of nonPrimeProjects) {
+        this.renderProjectRow(p, { q, indent: 14, sessionDepth: 1, allowNew: false, out: legacyOut });
+      }
+      if (!q || legacyOut.length > 0) {
+        const legacyOpen = !!s.openTree["legacy-workers"] || (!!q && legacyOut.length > 0);
+        const legacyActive = s.view === "chat" && !s.chatId && !s.remoteSessionId && nonPrimeProjects.some(p => s.projectId === p.id || (p.members || []).some(m => m.id === s.projectId));
+        const legacySessionCount = nonPrimeProjects.reduce((sum, p) => sum + this.count(p.sessions), 0);
+        const legacyBadge = legacySessionCount ? `<span class="count">${legacySessionCount}</span>` : "";
+        devRows.push(`<div class="row-wrap" style="margin-top:4px"><div class="row mono machine-legacy-head ${legacyActive && !legacyOpen ? "active" : ""}" role="button" tabindex="0" aria-expanded="${legacyOpen}" data-act="toggle-tree" data-tree-id="legacy-workers" aria-label="Cloud workers (legacy)"><span class="caret">${icon("chevronRight")}</span><span class="lbl">Cloud workers (legacy)</span>${legacyBadge}</div></div>`);
+        if (legacyOpen) devRows.push(...legacyOut);
       }
     }
     const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
@@ -790,9 +973,11 @@ class PiSidebar extends HTMLElement {
     const primeList = this.querySelector(".primes-list");
     if (primeList) setHTML(primeList, primeRows.join(""));
     const devSection = this.querySelector(".devices-section");
-    if (devSection) devSection.hidden = devRows.length === 0;
+    if (devSection) devSection.hidden = !machinesMode && devRows.length === 0;
     const devList = this.querySelector(".devices-list");
-    if (devList) setHTML(devList, devRows.join(""));
+    if (devList) setHTML(devList, devRows.length ? devRows.join("") : (machinesMode ? `<div class="devices-empty">No machines online</div>` : ""));
+    const projectsSection = this.querySelector(".projects-section");
+    if (projectsSection) projectsSection.hidden = machinesMode;
     setHTML(this.querySelector(".projects-list"), projRows.join(""));
     setHTML(this.querySelector(".chats-list"), chatRows);
   }
@@ -848,10 +1033,14 @@ class PiHeader extends HTMLElement {
       try {
         await api.resumeOnMachine(arch.device, arch.sessionId);
         toast(`Resuming session on ${arch.device}…`);
-        store.set({
-          archivedSession: null,
-          remoteSessionId: arch.sessionId,
-          remoteSessionMeta: { ...arch, id: arch.sessionId, online: true },
+        openSpawnedRemoteSession({
+          sessionId: arch.sessionId,
+          device: arch.device,
+          cwd: arch.cwd || "",
+          cwdShort: arch.cwdShort || "",
+          project: arch.project || null,
+          title: arch.title || "Resuming…",
+          model: arch.model || null,
         });
       } catch (err) {
         store.setError(`Could not resume session: ${err.message || err.error || err}`);
