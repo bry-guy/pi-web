@@ -12,6 +12,7 @@ const SHELL = [
   "./js/session-picker.js",
   "./js/project-menu.js",
   "./js/machine-panel.js",
+  "./js/role-panel.js",
   "./js/settings.js",
   "./js/files.js",
   "./js/repo-picker.js",

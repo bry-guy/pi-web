@@ -131,6 +131,8 @@ export const store = {
     remoteSessions: [],
     remoteMachines: [],
     archivedSession: null,   // { device, sessionId, title, cwd, cwdShort, project, model }
+    roles: [],               // granted roles: { id, project, role, workspace, state, … }
+    rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
     graduateChat: null,      // { id, title }
     primes: [],              // prime-runner primes: { name, agent, project, description, model, schedule, timeZone, memory, workflows, running, pendingApprovals }

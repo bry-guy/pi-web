@@ -92,6 +92,14 @@ Clicking a project's sidebar row opens the Project menu. The row shows only the 
 
 In a chat running on another machine, the model picker lists that machine's models: its scoped models (`enabledModels`) if it has any, otherwise every model it is signed in to. pi-web's own provider logins don't affect the list. If the machine's pi-sync is too old to list them, the picker says so and shows pi-web's own models.
 
+## Roles
+
+The sidebar's **Roles** lists every role granted to a project (from workspaced's grants), whether or not it has a worker. Browsing never starts or wakes one.
+
+**+** opens the role: what it may reach, a task box and **Start run**. That creates or wakes the role's worker, starts a session in it and opens it as a normal chat, where you can reply, answer questions or stop it. It uses the same worker as `writ run --remote`, so runs started there are listed too. A model can be picked before starting only while the worker is awake.
+
+**Stop worker** puts it to sleep and keeps its runs. **Reset** deletes the worker with its files and runs; the next run starts a clean one. Permissions can't be changed here: that stays with `writ grant` and its review.
+
 ## Questions from Pi
 
 When Pi or an extension asks something (`ask_user_question`, a confirmation, a value to type), it appears as a card above the composer, not a modal: the rest of the app stays usable. Options are buttons with their descriptions and multi-select questions are checkboxes (ticks are kept per question). Anything typed (*Type something.*, a value, extra text for a multi-select) goes in the message box, whose send button reads **Answer** while the question waits, so the draft is kept per conversation like any other. A question belongs to its conversation: switch away and it waits there. It goes away once answered, dismissed (`×` or `Esc`), timed out, or when the turn that asked ends.

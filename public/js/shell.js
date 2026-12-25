@@ -164,6 +164,8 @@ export function activePrimeForSession(sessionId, project = null) {
   return null;
 }
 
+export const roleStateLabel = role => ({ none: "Not started yet", sleeping: "Asleep", starting: "Starting", running: "Awake", conflict: "Unavailable" })[role.state] || role.state;
+
 export const runWhen = iso => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -670,6 +672,11 @@ class PiSidebar extends HTMLElement {
       e.stopPropagation();
       void spawnMachineProject(t.dataset.device, t.dataset.project);
     } else if (act === "machine-history") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false }); }
+    else if (act === "role-toggle") {
+      e.stopPropagation();
+      store.state.openTree[`role:${t.dataset.id}`] = t.dataset.open !== "1";
+      store.notify("state");
+    } else if (act === "role-panel") { e.stopPropagation(); store.set({ rolePanel: t.dataset.id, drawerOpen: false }); }
     else if (act === "machine-spawn") { e.stopPropagation(); store.set({ machinePanel: { device: t.dataset.device, tab: "spawn", project: "" }, drawerOpen: false }); }
     else if (act === "graduate-chat") { e.stopPropagation(); store.set({ graduateChat: { id: t.dataset.id, title: t.dataset.title || "Chat" }, drawerOpen: false }); }
     else if (act === "prime-row" || act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
@@ -683,6 +690,29 @@ class PiSidebar extends HTMLElement {
   }
 
   count(nodes) { return nodes.reduce((n, x) => n + (unlisted(x) ? 0 : 1) + this.count(x.children), 0); }
+
+  /** Granted roles, with their runs. A role shows whether or not it has a worker, and looking never wakes one. */
+  roleRows(q) {
+    const s = store.state;
+    const out = [];
+    for (const role of s.roles || []) {
+      const label = `${role.project} / ${role.role.split("/").pop()}`;
+      // Runs that a prime started are hidden elsewhere, but this is where a role's runs belong.
+      const listed = nodes => (nodes || []).map(n => ({ ...n, agentKind: null, children: listed(n.children) }));
+      const projects = role.workspace ? s.projects.filter(p => p.workspace === role.workspace) : [];
+      const runs = projects.flatMap(p => listed(p.sessions).map(n => ({ ...n, pid: p.id })));
+      const match = !q || fuzzyMatch(label, q);
+      if (!match && !runs.some(n => nodeMatches(n, q))) continue;
+      const open = runs.length > 0 && (!!s.openTree[`role:${role.id}`] || !!q);
+      const active = s.view === "chat" && !s.chatId && !s.remoteSessionId && projects.some(p => p.id === s.projectId);
+      const act = runs.length ? `data-act="role-toggle" data-open="${open ? 1 : 0}" aria-expanded="${open}"` : `data-act="role-panel"`;
+      out.push(`<div class="row-wrap" style="margin-top:1px"><div class="row mono ${active && !open ? "active" : ""}" role="button" tabindex="0" ${act} data-id="${esc(role.id)}" title="${esc(role.problem || roleStateLabel(role))}" aria-label="Role ${esc(label)}">
+        <span class="caret ${runs.length ? "" : "caret-spacer"}" ${runs.length ? "" : `aria-hidden="true"`}>${icon("chevronRight")}</span><span class="lbl">${esc(label)}</span>${runs.length ? `<span class="count">${runs.length}</span>` : ""}
+        <button class="row-new" data-act="role-panel" data-id="${esc(role.id)}" data-tip="Run ${esc(label)}" aria-label="Run ${esc(label)}">${icon("plus")}</button></div></div>`);
+      if (open) this.sessionRows(projects[0], runs, 0, match ? "" : q, out);
+    }
+    return out;
+  }
 
   sessionRows(p, nodes, depth, q, out, forceAll = false) {
     for (const n of nodes) {
@@ -743,6 +773,10 @@ class PiSidebar extends HTMLElement {
           <div class="devices-section" hidden>
             <div class="sec-head"><div class="sec-label">Machines</div></div>
             <div class="devices-list"></div>
+          </div>
+          <div class="roles-section" hidden>
+            <div class="sec-head"><div class="sec-label">Roles</div></div>
+            <div class="roles-list"></div>
           </div>
           <div class="projects-section">
             <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
@@ -825,7 +859,8 @@ class PiSidebar extends HTMLElement {
     const clear = this.querySelector(".rail-search-clear");
     if (clear) clear.hidden = !s.query;
     const primeNames = primeProjectNames(s.primes);
-    const nonPrimeProjects = sidebarProjects(s.projects).filter(p => !primeNames.has(p.group || p.name));
+    const roleWorkers = new Set((s.roles || []).map(r => r.workspace).filter(Boolean));
+    const nonPrimeProjects = sidebarProjects(s.projects).filter(p => !roleWorkers.has(p.workspace) && !primeNames.has(p.group || p.name));
     const machinesMode = !!s.sync?.configured || (s.remoteMachines || []).length > 0 || (s.remoteSessions || []).length > 0;
     const projRows = [];
     if (!machinesMode) {
@@ -975,6 +1010,11 @@ class PiSidebar extends HTMLElement {
     if (primeSection) primeSection.hidden = primeRows.length === 0;
     const primeList = this.querySelector(".primes-list");
     if (primeList) setHTML(primeList, primeRows.join(""));
+    const roleRows = this.roleRows(q);
+    const rolesSection = this.querySelector(".roles-section");
+    if (rolesSection) rolesSection.hidden = roleRows.length === 0;
+    const rolesList = this.querySelector(".roles-list");
+    if (rolesList) setHTML(rolesList, roleRows.join(""));
     const devSection = this.querySelector(".devices-section");
     if (devSection) devSection.hidden = !machinesMode && devRows.length === 0;
     const devList = this.querySelector(".devices-list");
