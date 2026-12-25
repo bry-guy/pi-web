@@ -1409,6 +1409,52 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     globalThis.fetch = machineFetch;
   }
 
+  // Machine spawn modal uses session-picker scrim, sets body.modal-open, toggles Directory only on custom dir, and preserves typed values on error.
+  store.set({ machinePanel: { device: "tau", tab: "spawn" } });
+  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim .session-picker.machine-modal"), "Machine modal uses session-picker frame");
+  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for machinePanel");
+  assert.ok(root.querySelector("pi-machine-panel [data-spawn-form]"), "Machine spawn form renders");
+  assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']"), null, "Directory input hidden when a project is selected");
+  const projSelect = root.querySelector("pi-machine-panel [data-spawn-form] [name='project']");
+  projSelect.value = "";
+  projSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  const cwdInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']");
+  assert.ok(cwdInput, "Directory input appears for (Custom directory)");
+  cwdInput.value = "~/scratch";
+  cwdInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  const labelInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='label']");
+  labelInput.value = "My tab";
+  labelInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  const failFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    if (String(input) === "/api/machines/tau/spawn") {
+      return {
+        ok: false,
+        status: 403,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ error: "cwd_not_allowed", message: "Not allowed" }),
+      };
+    }
+    return failFetch(input, options);
+  };
+  try {
+    root.querySelector("pi-machine-panel [data-spawn-form]").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.match(root.querySelector("pi-machine-panel .panel-error").textContent, /Not allowed/);
+    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']").value, "~/scratch", "cwd preserved after error render");
+    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='label']").value, "My tab", "label preserved after error render");
+  } finally {
+    globalThis.fetch = failFetch;
+  }
+  root.querySelector("pi-machine-panel .session-picker-scrim").click();
+  assert.equal(store.state.machinePanel, null, "clicking scrim closes machine modal");
+
+  store.set({ machinePanel: null, graduateChat: { id: "c1", title: "Brainstorm" } });
+  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim [data-graduate-form]"), "Chat Continue-in-project form renders in scrim");
+  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for graduateChat");
+  delete store.state.openTree["legacy-workers"];
+  store.set({ graduateChat: null, remoteMachines: [], remoteSessions: prevRemoteSessions || [], remoteSessionId: null, remoteSessionMeta: null, sync: prevSync });
+
   // Roles: listed without a worker, started from the panel, and their runs listed under them instead of with projects.
   {
     const priorFetch = globalThis.fetch;
@@ -1458,52 +1504,6 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       globalThis.fetch = priorFetch;
     }
   }
-
-  // Machine spawn modal uses session-picker scrim, sets body.modal-open, toggles Directory only on custom dir, and preserves typed values on error.
-  store.set({ machinePanel: { device: "tau", tab: "spawn" } });
-  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim .session-picker.machine-modal"), "Machine modal uses session-picker frame");
-  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for machinePanel");
-  assert.ok(root.querySelector("pi-machine-panel [data-spawn-form]"), "Machine spawn form renders");
-  assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']"), null, "Directory input hidden when a project is selected");
-  const projSelect = root.querySelector("pi-machine-panel [data-spawn-form] [name='project']");
-  projSelect.value = "";
-  projSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-  const cwdInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']");
-  assert.ok(cwdInput, "Directory input appears for (Custom directory)");
-  cwdInput.value = "~/scratch";
-  cwdInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  const labelInput = root.querySelector("pi-machine-panel [data-spawn-form] [name='label']");
-  labelInput.value = "My tab";
-  labelInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  const failFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options) => {
-    if (String(input) === "/api/machines/tau/spawn") {
-      return {
-        ok: false,
-        status: 403,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: async () => ({ error: "cwd_not_allowed", message: "Not allowed" }),
-      };
-    }
-    return failFetch(input, options);
-  };
-  try {
-    root.querySelector("pi-machine-panel [data-spawn-form]").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-    await new Promise(resolve => setTimeout(resolve, 10));
-    assert.match(root.querySelector("pi-machine-panel .panel-error").textContent, /Not allowed/);
-    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='cwd']").value, "~/scratch", "cwd preserved after error render");
-    assert.equal(root.querySelector("pi-machine-panel [data-spawn-form] [name='label']").value, "My tab", "label preserved after error render");
-  } finally {
-    globalThis.fetch = failFetch;
-  }
-  root.querySelector("pi-machine-panel .session-picker-scrim").click();
-  assert.equal(store.state.machinePanel, null, "clicking scrim closes machine modal");
-
-  store.set({ machinePanel: null, graduateChat: { id: "c1", title: "Brainstorm" } });
-  assert.ok(root.querySelector("pi-machine-panel .session-picker-scrim [data-graduate-form]"), "Chat Continue-in-project form renders in scrim");
-  assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for graduateChat");
-  delete store.state.openTree["legacy-workers"];
-  store.set({ graduateChat: null, remoteMachines: [], remoteSessions: prevRemoteSessions || [], remoteSessionId: null, remoteSessionMeta: null, sync: prevSync });
   assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, false, "standalone Projects section returns when no machines/sync are active");
 
   // The Sessions filter: above 8 sessions; every word must match a row's title or branch.
