@@ -88,6 +88,10 @@ Clicking a project's sidebar row opens the Project menu. The row shows only the 
 - **Worker**, for a project with one: the same facts and actions as **Settings → Workers**.
 - **Remove project…**: for a worker-backed project, deletes its worker (its disk is kept unless *Also delete its disk* is ticked); for a local project, ends its sessions and removes it from the list. The checkout is kept either way, and adding the repository again picks it back up.
 
+## Models in remote chats
+
+In a chat running on another machine, the model picker lists that machine's models: its scoped models (`enabledModels`) if it has any, otherwise every model it is signed in to. pi-web's own provider logins don't affect the list. If the machine's pi-sync is too old to list them, the picker says so and shows pi-web's own models.
+
 ## Questions from Pi
 
 When Pi or an extension asks something (`ask_user_question`, a confirmation, a value to type), it appears as a card above the composer, not a modal: the rest of the app stays usable. Options are buttons with their descriptions and multi-select questions are checkboxes (ticks are kept per question). Anything typed (*Type something.*, a value, extra text for a multi-select) goes in the message box, whose send button reads **Answer** while the question waits, so the draft is kept per conversation like any other. A question belongs to its conversation: switch away and it waits there. It goes away once answered, dismissed (`×` or `Esc`), timed out, or when the turn that asked ends.

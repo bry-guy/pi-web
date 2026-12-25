@@ -671,6 +671,18 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     };
   }
 
+  function withModelSupport(sessionId, out) {
+    if (out.status !== 400 || out.body?.error !== "empty_message") return out;
+    const device = (live.get(sessionId) || known.get(sessionId))?.device || "the device";
+    return {
+      status: 409,
+      body: {
+        error: "models_unsupported",
+        message: `Listing models needs a newer pi-sync on ${device}: run pi update there, then /reload in this session once.`,
+      },
+    };
+  }
+
   async function proxyPost(sessionId, subpath, body, timeoutMs = 16_000) {
     if (!live.has(sessionId)) {
       const prev = known.get(sessionId);
@@ -741,10 +753,11 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       return out;
     },
     message: (id, body) => proxyPost(id, "/message", body),
-    // Slash commands and file reads ride the message route with an `op`, so the relay needs no new action.
+    // Slash commands, model lists and file reads ride the message route with an `op`, so the relay needs no new action.
     // A host whose pi-sync predates this answers empty_message.
     commands: async id => withCommandSupport(id, await proxyPost(id, "/message", { op: "commands" })),
     command: async (id, text, mode) => withCommandSupport(id, await proxyPost(id, "/message", { op: "command", text, mode })),
+    models: async id => withModelSupport(id, await proxyPost(id, "/message", { op: "models" })),
     readFile: async (id, filePath) => withFileSupport(id, await proxyPost(id, "/message", { op: "read_file", path: filePath }, 30_000)),
     stopTurn: id => proxyPost(id, "/stop", {}),
     close: async id => {
@@ -928,6 +941,17 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
     const { status, body: out } = await remoteSessions.commands(id);
     return c.json(status === 200 ? { commands: Array.isArray(out?.commands) ? out.commands : [] } : out, status);
+  });
+
+  api.get("/sessions/:id/models", async (c, next) => {
+    const id = c.req.param("id");
+    if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
+    const { status, body: out } = await remoteSessions.models(id);
+    if (status !== 200) return c.json(out, status);
+    const models = (Array.isArray(out?.models) ? out.models : [])
+      .filter(m => typeof m?.id === "string" && m.id)
+      .map(m => ({ id: m.id, provider: String(m.provider || m.id.split("/")[0]), label: String(m.label || m.id) }));
+    return c.json({ models });
   });
 
   api.post("/sessions/:id/command", async (c, next) => {

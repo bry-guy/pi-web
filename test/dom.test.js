@@ -145,6 +145,9 @@ async function boot(url = "http://pi-web.test/") {
         dom.window.__writeRequests = [...(dom.window.__writeRequests || []), request];
         return dom.window.__failWrites ? json({ error: "session_busy" }, false, 409) : json({ ok: true });
       }
+      if (url === "/api/sessions/rm-new/models") return json({ models: [{ id: "antigravity/neon", provider: "antigravity", label: "Gemini Neon" }] });
+      if (url === "/api/sessions/rm-old/models") return json({ error: "models_unsupported", message: "Listing models needs a newer pi-sync on tau" }, false, 409);
+      if (/^\/api\/sessions\/[^/]+\/models$/.test(url)) dom.window.__localModelFetches = (dom.window.__localModelFetches || 0) + 1;
       if (url === "/api/sessions/s1/commands") return json({ commands: [
         { name: "settings", description: "Open settings", source: "pi" },
         { name: "model", description: "Select a model", source: "pi" },
@@ -903,8 +906,30 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(fallbackPicker.querySelector(".model-unavailable").textContent, /Using Mock Fast/);
   fallbackPicker.close();
 
+  // A remote chat lists its machine's models; a machine that can't list them falls back to pi-web's, with a note.
+  const remotePicker = dom.window.document.createElement("pi-model-picker");
+  dom.window.document.body.append(remotePicker);
+  const localPicks = { remoteSessionId: store.state.remoteSessionId, model: store.state.model };
+  const openFor = async id => {
+    remotePicker.close();
+    store.set({ remoteSessionId: id, model: "antigravity/neon" });
+    remotePicker.open = true;
+    remotePicker.render();
+    assert.match(remotePicker.querySelector(".model-list").textContent, /Loading models/);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return [...remotePicker.querySelectorAll("[data-model]")].map(option => option.dataset.model);
+  };
+  assert.deepEqual(await openFor("rm-new"), ["antigravity/neon"]);
+  assert.match(remotePicker.querySelector("[data-model-toggle]").textContent, /Gemini Neon/);
+  assert.deepEqual(await openFor("rm-old"), store.state.models.map(m => m.id));
+  assert.match(remotePicker.querySelector(".model-unavailable").textContent, /newer pi-sync on tau/);
+  remotePicker.remove();
+  store.set(localPicks);
+
   root.querySelector(".model-chip").click();
   assert.ok(root.querySelector(".model-popover"));
+  assert.equal(dom.window.__localModelFetches || 0, 0, "a local chat never asks a machine for models");
+  assert.deepEqual([...root.querySelectorAll("pi-model-picker[data-mode='session'] [data-model]")].map(option => option.dataset.model), store.state.models.map(m => m.id));
   root.querySelector(".model-option[data-model='mock/smart']").click();
   assert.equal(store.state.model, "mock/smart");
 
