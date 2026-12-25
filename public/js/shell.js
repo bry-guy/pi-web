@@ -1030,12 +1030,12 @@ class PiHeader extends HTMLElement {
       : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
       : node ? runTitle(node.title, role) : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
     const archivedLine = archived ? (() => {
-      const sub = [archived.project, archived.cwdShort].filter(Boolean).join(" · ");
+      const sub = archived.project || "";
       return `<span class="workspace-trigger"><span class="workspace-branch">${esc(archived.device)}</span>${sub ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(sub)}</span>` : ""}<span class="workspace-divider">·</span><span class="archived-badge">History · read-only</span></span>`;
     })() : "";
     const remoteLine = !archived && s.remoteSessionId ? (() => {
       const dev = remoteMeta?.device || "Device";
-      const subText = remoteMeta?.project || remoteMeta?.cwdShort || "";
+      const subText = remoteMeta?.project || "";
       const cwd = subText ? `<span class="workspace-divider">·</span><span class="workspace-commit" title="${esc(remoteMeta?.cwd || subText)}">${esc(subText)}</span>` : "";
       const state = !liveRemote
         ? `<span class="workspace-divider">·</span><span class="sync-label error">Offline</span>`

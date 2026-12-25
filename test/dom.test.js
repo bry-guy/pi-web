@@ -1429,6 +1429,22 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   // Sidebar rows name a session, never its directory, in a project or not.
   {
     const { remoteSessions } = store.state;
+    {
+      const loose = { sessionId: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null };
+      const keep = Object.fromEntries(["view", "remoteSessions", "remoteMachines", "remoteSessionId", "remoteSessionMeta", "archivedSession", "machinePanel", "chatId", "sessionId", "projectId"].map(k => [k, store.state[k]]));
+      const bar = () => root.querySelector("pi-header .bar-sub").textContent;
+      store.set({ view: "chat", remoteSessions: [{ id: "rs-loose", ...loose }], remoteSessionId: "rs-loose", remoteSessionMeta: null, archivedSession: null, chatId: null, sessionId: null, projectId: null });
+      assert.match(bar(), /tau/);
+      assert.doesNotMatch(bar(), /dev\/thing/, "the title bar names the machine, not the folder");
+      store.set({ remoteSessionId: null, archivedSession: loose });
+      assert.match(bar(), /tau/);
+      assert.doesNotMatch(bar(), /dev\/thing/, "nor for a past session");
+      store.set({ archivedSession: null, remoteMachines: [{ device: "tau", online: true, capabilities: { history: true }, projects: [] }], machinePanel: { device: "tau", tab: "history" } });
+      const open = root.querySelector("pi-machine-panel .history-main").textContent;
+      assert.match(open, /Scratch/);
+      assert.doesNotMatch(open, /dev\/thing/, "nor in the machine's history");
+      store.set(keep);
+    }
     store.set({ remoteSessions: [{ id: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null }] });
     store.state.openTree["work:"] = true;
     store.notify("state");

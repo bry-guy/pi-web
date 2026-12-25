@@ -356,6 +356,9 @@ class PiMachinePanel extends HTMLElement {
       this.signIns = { device: null, loading: false, error: null, status: null };
       this.historyState.key = null;
       this.historyState.device = null;
+      // A load still running is dropped, so the next open must start its own.
+      this.historyState.loading = false;
+      this.historyReqId = (this.historyReqId || 0) + 1;
       this.spawnState.key = null;
       this.clearFrame();
       return;
@@ -426,7 +429,7 @@ class PiMachinePanel extends HTMLElement {
         <div class="panel-section-title">Active (${liveSessions.length})</div>
         ${liveSessions.map(r => `<div class="history-entry">
           <button type="button" class="history-entry-head" data-act="open-live" data-id="${esc(r.id)}">
-            <span class="history-main"><strong>${esc(r.title)}</strong><small>${esc([r.project, r.cwdShort, "Live"].filter(Boolean).join(" · "))}</small></span>
+            <span class="history-main"><strong>${esc(r.title)}</strong><small>${esc([r.project, "Live"].filter(Boolean).join(" · "))}</small></span>
             <span class="history-status"><span class="sync-label">Live</span></span>
           </button>
         </div>`).join("")}
@@ -447,7 +450,7 @@ class PiMachinePanel extends HTMLElement {
                 <button type="button" class="history-entry-head" data-act="open-history" data-id="${esc(item.sessionId)}">
                   <span class="history-main">
                     <strong>${esc(item.title || "Untitled session")}</strong>
-                    <small>${esc([item.project, item.cwdShort, shortWhen(item.updatedAt), `${item.messageCount} msgs`].filter(Boolean).join(" · "))}</small>
+                    <small>${esc([item.project, shortWhen(item.updatedAt), `${item.messageCount} msgs`].filter(Boolean).join(" · "))}</small>
                   </span>
                 </button>
                 ${canSpawn ? `<button type="button" class="btn btn-secondary btn-sm" data-act="resume-history" data-id="${esc(item.sessionId)}" ${this.busy ? "disabled" : ""}>Resume</button>` : ""}

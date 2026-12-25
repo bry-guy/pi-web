@@ -123,13 +123,14 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     thinkingLevels: ["off", "low", "medium", "high", "xhigh"],
     context: { window: 200000, used: 50000, remaining: 150000, percent: 25, input: 10000, cacheRead: 40000, cacheWrite: 0, model: "antigravity/gemini-4-neon" },
     streaming: false,
-  }]);
+  }, { sessionId: "r-unnamed", hostId: "h-1", device: "macbook", cwd: "/Users/brain/dev/thing" }]);
   rs.start();
 
   try {
     for (let i = 0; i < 40 && !rs.owns("r-1"); i++) await new Promise(r => setTimeout(r, 15));
     assert.equal(rs.owns("r-1"), true);
     assert.equal(rs.list()[0].cwdShort, "~");
+    assert.equal(rs.list().find(r => r.id === "r-unnamed").title, "New session", "an unnamed session is not named after its folder");
 
     // Context and thinking endpoints reflect live laptop metadata.
     const ctxRes = await app.request("/sessions/r-1/context");

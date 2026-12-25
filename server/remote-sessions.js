@@ -19,8 +19,7 @@ function compactCwd(cwd) {
 function sessionDisplayTitle(meta) {
   const title = typeof meta?.title === "string" ? meta.title.trim() : "";
   if (title) return title;
-  const cwd = compactCwd(meta?.cwd);
-  return cwd || `Session ${String(meta?.sessionId || "").slice(-8)}`;
+  return "New session";
 }
 
 export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalThis.fetch, log = console.log } = {}) {
