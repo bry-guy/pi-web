@@ -13,7 +13,7 @@ configMapGenerator:
       - grants.json
 images:
   - name: ghcr.io/bry-guy/pi-ez-web
-    digest: sha256:bd7f1457d92fa304b78224a8cca8305b2fe8675e5a5364e40e89a921accffd94
+    digest: sha256:c27d6ae881e60b5fb64bc07bf5245a9f2d1540243c48c87b29b851841f97f2fc
 # Workers run the same image as this gateway: copy the images-pinned reference.
 replacements:
   - source:
