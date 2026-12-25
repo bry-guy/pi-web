@@ -9,10 +9,87 @@ const ALLOWED_TAGS = [
 ];
 const ALLOWED_ATTR = ["alt", "checked", "class", "disabled", "href", "src", "start", "title", "type"];
 
+const PREVIEWABLE_EXTS = new Set([
+  "html", "htm", "pdf", "svg", "png", "jpg", "jpeg", "webp", "gif", "md", "markdown", "txt", "json", "csv",
+]);
+
 function escapeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[character]));
+}
+
+export function parseFileHref(href) {
+  const raw = String(href || "").trim();
+  if (!/^file:\/\//i.test(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "file:") return null;
+    if (parsed.hostname && parsed.hostname !== "localhost") return null;
+    const decoded = decodeURIComponent(parsed.pathname || "");
+    if (!decoded || decoded.includes("\0") || !decoded.startsWith("/")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function sessionFileUrl(sessionId, filePath, { base = "/", download = false } = {}) {
+  const prefix = String(base || "/").endsWith("/") ? String(base || "/") : `${base}/`;
+  const params = new URLSearchParams({ path: filePath });
+  if (download) params.set("download", "1");
+  return `${prefix}api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`;
+}
+
+function compactDir(filePath) {
+  const idx = filePath.lastIndexOf("/");
+  if (idx <= 0) return "";
+  const dir = filePath.slice(0, idx).replace(/^\/(?:Users|home)\/[^/]+(?=$|\/)/, "~");
+  return dir.length > 48 ? `…${dir.slice(-47)}` : dir;
+}
+
+function fileAttachmentFromPath(filePath, label, { sessionId, base = "/" }) {
+  const name = filePath.split("/").pop() || "attachment";
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
+  return {
+    path: filePath,
+    name,
+    ext,
+    label: label && label !== filePath ? label : name,
+    dir: compactDir(filePath),
+    previewable: PREVIEWABLE_EXTS.has(ext),
+    openUrl: sessionFileUrl(sessionId, filePath, { base, download: false }),
+    downloadUrl: sessionFileUrl(sessionId, filePath, { base, download: true }),
+  };
+}
+
+export function extractFileAttachments(value, { sessionId = null, base = "/" } = {}) {
+  if (!sessionId) return [];
+  const source = String(value ?? "");
+  if (!source.includes("file://")) return [];
+  const parser = globalThis.marked;
+  const seen = new Set();
+  const out = [];
+  const add = (href, text) => {
+    const filePath = parseFileHref(href);
+    if (!filePath || seen.has(filePath)) return;
+    seen.add(filePath);
+    out.push(fileAttachmentFromPath(filePath, String(text || "").trim(), { sessionId, base }));
+  };
+  if (typeof parser?.lexer === "function" && typeof parser?.walkTokens === "function") {
+    const tokens = parser.lexer(source, { breaks: true, gfm: true });
+    parser.walkTokens(tokens, token => {
+      if (token?.type === "link" && typeof token.href === "string") {
+        add(token.href, token.text || "");
+      }
+    });
+    return out;
+  }
+  const re = /\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/gi;
+  let m;
+  while ((m = re.exec(source))) add(m[2], m[1]);
+  return out;
 }
 
 function decorateLinks(html) {
@@ -32,7 +109,7 @@ function decorateLinks(html) {
   return template.innerHTML;
 }
 
-export function renderMarkdown(value) {
+export function renderMarkdown(value, { sessionId = null, base = "/" } = {}) {
   const source = String(value ?? "");
   const parser = globalThis.marked;
   const purifier = globalThis.DOMPurify;
@@ -47,7 +124,19 @@ export function renderMarkdown(value) {
   // passed through. DOMPurify remains the second line of defense for generated
   // markup and unsafe URLs.
   renderer.html = () => "";
-  const parsed = parser.parse(source, { breaks: true, gfm: true, renderer });
+  let parsed;
+  if (sessionId && source.includes("file://") && typeof parser.lexer === "function" && typeof parser.walkTokens === "function" && typeof parser.parser === "function") {
+    const tokens = parser.lexer(source, { breaks: true, gfm: true });
+    parser.walkTokens(tokens, token => {
+      if (token?.type === "link" && typeof token.href === "string") {
+        const filePath = parseFileHref(token.href);
+        if (filePath) token.href = sessionFileUrl(sessionId, filePath, { base });
+      }
+    });
+    parsed = parser.parser(tokens, { breaks: true, gfm: true, renderer });
+  } else {
+    parsed = parser.parse(source, { breaks: true, gfm: true, renderer });
+  }
   const sanitized = purifier.sanitize(parsed, {
     ALLOWED_ATTR,
     ALLOWED_TAGS,

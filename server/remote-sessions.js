@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
+import { fileMimeType, sessionFileHeaders } from "./session-files.js";
 import { assistantRecordId, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
 
 const CUSTOM_OPTION = "Type something…";
@@ -658,7 +659,19 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     };
   }
 
-  async function proxyPost(sessionId, subpath, body) {
+  function withFileSupport(sessionId, out) {
+    if (out.status !== 400 || out.body?.error !== "empty_message") return out;
+    const device = (live.get(sessionId) || known.get(sessionId))?.device || "the device";
+    return {
+      status: 409,
+      body: {
+        error: "file_access_unsupported",
+        message: `File attachments need a newer pi-sync on ${device}: run pi update there, then /reload in this session once.`,
+      },
+    };
+  }
+
+  async function proxyPost(sessionId, subpath, body, timeoutMs = 16_000) {
     if (!live.has(sessionId)) {
       const prev = known.get(sessionId);
       return { status: 503, body: { error: "host_offline", message: `${prev?.device || "Device"} is offline.` } };
@@ -667,7 +680,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       method: "POST",
       headers: headers(true),
       body: body !== undefined ? JSON.stringify(body) : "{}",
-      signal: AbortSignal.timeout(16_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const out = await res.json().catch(() => ({}));
     return { status: res.status, body: out };
@@ -728,10 +741,11 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       return out;
     },
     message: (id, body) => proxyPost(id, "/message", body),
-    // Slash commands ride the message route with an `op`, so the relay needs no new action.
+    // Slash commands and file reads ride the message route with an `op`, so the relay needs no new action.
     // A host whose pi-sync predates this answers empty_message.
     commands: async id => withCommandSupport(id, await proxyPost(id, "/message", { op: "commands" })),
     command: async (id, text, mode) => withCommandSupport(id, await proxyPost(id, "/message", { op: "command", text, mode })),
+    readFile: async (id, filePath) => withFileSupport(id, await proxyPost(id, "/message", { op: "read_file", path: filePath }, 30_000)),
     stopTurn: id => proxyPost(id, "/stop", {}),
     close: async id => {
       const out = await proxyPost(id, "/close", {});
@@ -892,6 +906,21 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     const body = await c.req.json().catch(() => ({}));
     const { status, body: out } = await remoteSessions.message(id, body);
     return c.json(out, status);
+  });
+
+  api.get("/sessions/:id/file", async (c, next) => {
+    const id = c.req.param("id");
+    if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
+    const filePath = c.req.query("path") || "";
+    const download = c.req.query("download") === "1";
+    const { status, body: out } = await remoteSessions.readFile(id, filePath);
+    if (status !== 200) return c.json(out, status);
+    const raw = typeof out?.data === "string"
+      ? (out.encoding === "base64" ? Buffer.from(out.data, "base64") : Buffer.from(out.data, "utf8"))
+      : Buffer.alloc(0);
+    const filename = typeof out?.name === "string" && out.name ? out.name : filePath.split(/[\\/]/).pop() || "attachment";
+    const mimeType = typeof out?.mimeType === "string" && out.mimeType ? out.mimeType : fileMimeType(filename);
+    return c.body(raw, 200, sessionFileHeaders({ filename, mimeType, download }));
   });
 
   api.get("/sessions/:id/commands", async (c, next) => {

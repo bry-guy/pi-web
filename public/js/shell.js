@@ -50,6 +50,9 @@ export const icon = name => {
     close: '<path d="m5 5 10 10M15 5 5 15"/>',
     more: '<circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/>',
     refresh: '<path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6L16.5 7"/><path d="M16.5 3.5V7H13"/>',
+    file: '<path d="M5.5 3.5h5.8L15 7.2v9.3a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 16.5v-11.5A1.5 1.5 0 0 1 5.5 3.5Z"/><path d="M11 3.5v4h4"/>',
+    download: '<path d="M10 3.5v9"/><path d="m6.5 9.5 3.5 3.5 3.5-3.5"/><path d="M4 15.5h12"/>',
+    externalLink: '<path d="M11.5 4H16v4.5"/><path d="M16 4 9.5 10.5"/><path d="M14 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V7.5A1.5 1.5 0 0 1 5 6h3.5"/>',
   };
   return `<svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">${paths[name] || ""}</svg>`;
 };

@@ -374,6 +374,33 @@ header.bar {
 .markdown-content input[type="checkbox"] { margin: 0 .42em 0 0; accent-color: var(--accent); vertical-align: -1px; }
 .markdown-content img { display: block; max-width: min(100%, 680px); height: auto; margin: 1em 0; border-radius: var(--radius-md); }
 .markdown-content a { text-decoration: underline; text-decoration-color: color-mix(in oklch, var(--accent) 52%, transparent); text-underline-offset: .15em; }
+.file-attachments { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.file-attachment {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: var(--radius-md);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.file-attachment-icon { display: inline-flex; color: var(--muted); flex: 0 0 auto; }
+.file-attachment-icon .icon { width: 18px; height: 18px; }
+.file-attachment-meta { flex: 1 1 180px; min-width: 0; }
+.file-attachment-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.file-attachment-name { font-size: 13.5px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-attachment-ext {
+  font: 600 10px/1 var(--mono); letter-spacing: .04em; padding: 3px 5px; border-radius: var(--radius-sm);
+  background: var(--surface-3); color: var(--muted); flex: 0 0 auto;
+}
+.file-attachment-dir { font: 11.5px/1.35 var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.file-attachment-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.file-attachment-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px;
+  border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 500;
+  text-decoration: none; line-height: 1.2; white-space: nowrap;
+}
+.file-attachment-btn:hover { background: var(--surface-3); }
+.file-attachment-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.file-attachment-btn.primary:hover { filter: brightness(1.08); }
+.file-attachment-btn .icon { width: 14px; height: 14px; }
 .caret-bar {
   display: inline-block; width: 8px; height: 16px; background: var(--pi-orange); border-radius: 1px;
   vertical-align: -3px; margin-left: 2px; animation: piBlink 1.05s steps(1) infinite;
