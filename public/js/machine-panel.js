@@ -1,7 +1,7 @@
 // Machine History / Spawn / Resume modal and Chat -> "Continue in project…" graduation modal.
 import { api } from "./api.js";
 import { setHTML, store, toast } from "./store.js";
-import { esc, icon, selectArchivedSession, selectRemoteSession } from "./shell.js";
+import { esc, icon, openSpawnedRemoteSession, selectArchivedSession, selectRemoteSession } from "./shell.js";
 
 function shortWhen(iso) {
   if (!iso) return "";
@@ -12,7 +12,8 @@ function shortWhen(iso) {
 
 class PiMachinePanel extends HTMLElement {
   connectedCallback() {
-    this.historyState = { device: null, loading: false, error: null, sessions: [], q: "", project: "" };
+    this.historyState = { key: null, device: null, loading: false, error: null, sessions: [], q: "", project: "" };
+    this.spawnState = { key: null, project: "", cwd: "", label: "" };
     this.busy = false;
     this.error = null;
     this.gradDevice = "";
@@ -24,24 +25,31 @@ class PiMachinePanel extends HTMLElement {
     this.addEventListener("submit", e => { void this.onSubmit(e); });
     this.render();
   }
-  disconnectedCallback() { this.unsub?.(); }
+
+  disconnectedCallback() {
+    clearTimeout(this.searchTimer);
+    this.unsub?.();
+  }
 
   close() {
+    clearTimeout(this.searchTimer);
     this.error = null;
     this.busy = false;
     store.set({ machinePanel: null, graduateChat: null });
   }
 
-  async loadHistory(device, { q = this.historyState.q, project = this.historyState.project } = {}) {
-    this.historyState = { device, loading: true, error: null, sessions: [], q, project };
+  async loadHistory(device, { q = this.historyState.q, project = this.historyState.project, key = this.historyState.key } = {}) {
+    const reqId = (this.historyReqId || 0) + 1;
+    this.historyReqId = reqId;
+    this.historyState = { key, device, loading: true, error: null, sessions: this.historyState.device === device ? this.historyState.sessions : [], q, project };
     this.render();
     try {
       const res = await api.machineHistory(device, { q, project, limit: 100 });
-      if (this.historyState.device !== device) return;
-      this.historyState = { device, loading: false, error: null, sessions: res.sessions || [], q, project };
+      if (this.historyReqId !== reqId || store.state.machinePanel?.device !== device) return;
+      this.historyState = { key, device, loading: false, error: null, sessions: res.sessions || [], q, project };
     } catch (err) {
-      if (this.historyState.device !== device) return;
-      this.historyState = { device, loading: false, error: err.message || err.error || "Could not load history.", sessions: [], q, project };
+      if (this.historyReqId !== reqId || store.state.machinePanel?.device !== device) return;
+      this.historyState = { key, device, loading: false, error: err.message || err.error || "Could not load history.", sessions: [], q, project };
     }
     this.render();
   }
@@ -53,7 +61,15 @@ class PiMachinePanel extends HTMLElement {
       const panel = store.state.machinePanel;
       if (!panel) return;
       clearTimeout(this.searchTimer);
-      this.searchTimer = setTimeout(() => { void this.loadHistory(panel.device, { q, project: this.historyState.project }); }, 250);
+      this.searchTimer = setTimeout(() => {
+        void this.loadHistory(panel.device, { q, project: this.historyState.project, key: this.historyState.key });
+      }, 250);
+    } else if (e.target.matches("[data-spawn-form] [name='cwd']")) {
+      this.spawnState.cwd = e.target.value;
+    } else if (e.target.matches("[data-spawn-form] [name='label']")) {
+      this.spawnState.label = e.target.value;
+    } else if (e.target.matches("[data-grad-project]")) {
+      this.gradProject = e.target.value;
     }
   }
 
@@ -61,7 +77,10 @@ class PiMachinePanel extends HTMLElement {
     if (e.target.matches("[data-machine-project-filter]")) {
       const project = e.target.value;
       const panel = store.state.machinePanel;
-      if (panel) void this.loadHistory(panel.device, { q: this.historyState.q, project });
+      if (panel) void this.loadHistory(panel.device, { q: this.historyState.q, project, key: this.historyState.key });
+    } else if (e.target.matches("[data-spawn-form] [name='project']")) {
+      this.spawnState.project = e.target.value;
+      this.render();
     } else if (e.target.matches("[data-grad-device]")) {
       this.gradDevice = e.target.value;
       const m = store.machine(this.gradDevice);
@@ -79,9 +98,9 @@ class PiMachinePanel extends HTMLElement {
     if (form.matches("[data-spawn-form]")) {
       const panel = store.state.machinePanel;
       if (!panel) return;
-      const project = form.querySelector("[name='project']")?.value?.trim() || "";
-      const cwd = form.querySelector("[name='cwd']")?.value?.trim() || "";
-      const label = form.querySelector("[name='label']")?.value?.trim() || "";
+      const project = this.spawnState.project.trim();
+      const cwd = this.spawnState.cwd.trim();
+      const label = this.spawnState.label.trim();
       this.busy = true;
       this.error = null;
       this.render();
@@ -94,22 +113,12 @@ class PiMachinePanel extends HTMLElement {
         this.close();
         toast(`Started new session on ${panel.device}`);
         if (res.sessionId) {
-          store.set({
-            remoteSessionId: res.sessionId,
-            remoteSessionMeta: {
-              id: res.sessionId,
-              sessionId: res.sessionId,
-              device: panel.device,
-              cwd: res.cwd || "",
-              project: res.project || null,
-              title: label || res.project || "New session",
-              online: true,
-            },
-            archivedSession: null,
-            chatId: null,
-            sessionId: null,
-            projectId: null,
-            view: "chat",
+          openSpawnedRemoteSession({
+            sessionId: res.sessionId,
+            device: panel.device,
+            cwd: res.cwd || "",
+            project: res.project || project || null,
+            title: label || res.project || project || "New session",
           });
         }
       } catch (err) {
@@ -120,8 +129,8 @@ class PiMachinePanel extends HTMLElement {
     } else if (form.matches("[data-graduate-form]")) {
       const grad = store.state.graduateChat;
       if (!grad) return;
-      const device = form.querySelector("[name='device']")?.value?.trim() || "";
-      const project = form.querySelector("[name='project']")?.value?.trim() || "";
+      const device = (form.querySelector("[name='device']")?.value ?? this.gradDevice).trim();
+      const project = (form.querySelector("[name='project']")?.value ?? this.gradProject).trim();
       if (!device || !project) {
         this.error = "Choose a machine and project.";
         this.render();
@@ -135,22 +144,12 @@ class PiMachinePanel extends HTMLElement {
         this.close();
         toast(`Continued chat in ${project} on ${device}`);
         if (res.sessionId) {
-          store.set({
-            remoteSessionId: res.sessionId,
-            remoteSessionMeta: {
-              id: res.sessionId,
-              sessionId: res.sessionId,
-              device,
-              cwd: res.cwd || "",
-              project,
-              title: grad.title || project,
-              online: true,
-            },
-            archivedSession: null,
-            chatId: null,
-            sessionId: null,
-            projectId: null,
-            view: "chat",
+          openSpawnedRemoteSession({
+            sessionId: res.sessionId,
+            device,
+            cwd: res.cwd || "",
+            project,
+            title: grad.title || project,
           });
         }
       } catch (err) {
@@ -162,14 +161,17 @@ class PiMachinePanel extends HTMLElement {
   }
 
   async onClick(e) {
-    if (e.target === this.querySelector(".modal-backdrop")) { this.close(); return; }
+    if (e.target === this.querySelector(".session-picker-scrim")) { this.close(); return; }
     const t = e.target.closest("[data-act]");
     if (!t) return;
     const act = t.dataset.act;
     if (act === "close") { this.close(); return; }
     if (act === "tab") {
       const panel = store.state.machinePanel;
-      if (panel) store.set({ machinePanel: { ...panel, tab: t.dataset.tab } });
+      if (panel) {
+        this.error = null;
+        store.set({ machinePanel: { ...panel, tab: t.dataset.tab } });
+      }
       return;
     }
     if (act === "open-live") {
@@ -199,29 +201,65 @@ class PiMachinePanel extends HTMLElement {
         const item = this.historyState.sessions.find(s => s.sessionId === sessionId);
         this.close();
         toast(`Resuming session on ${panel.device}…`);
-        store.set({
-          remoteSessionId: sessionId,
-          remoteSessionMeta: {
-            id: sessionId,
-            sessionId,
-            device: panel.device,
-            cwd: item?.cwd || "",
-            cwdShort: item?.cwdShort || "",
-            project: item?.project || null,
-            title: item?.title || "Resuming…",
-            online: true,
-          },
-          archivedSession: null,
-          chatId: null,
-          sessionId: null,
-          projectId: null,
-          view: "chat",
+        openSpawnedRemoteSession({
+          sessionId,
+          device: panel.device,
+          cwd: item?.cwd || "",
+          cwdShort: item?.cwdShort || "",
+          project: item?.project || null,
+          title: item?.title || "Resuming…",
+          model: item?.model || null,
         });
       } catch (err) {
         this.busy = false;
         this.error = err.message || err.error || "Could not resume session.";
         this.render();
       }
+    }
+  }
+
+  ensureFrame() {
+    if (!this.querySelector(".session-picker")) {
+      this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker machine-modal" role="dialog" aria-modal="true"><div class="session-picker-head"></div><div class="prime-tabs-host" hidden></div><div class="session-picker-body"></div></section></div>`;
+      this.__html = null;
+    }
+    return {
+      dialog: this.querySelector(".session-picker"),
+      head: this.querySelector(".session-picker-head"),
+      tabsHost: this.querySelector(".prime-tabs-host"),
+      body: this.querySelector(".session-picker-body"),
+    };
+  }
+
+  clearFrame() {
+    if (this.firstElementChild) {
+      this.innerHTML = "";
+      this.__html = null;
+    }
+  }
+
+  captureFocus() {
+    const active = document.activeElement;
+    if (!active || !this.contains(active)) return null;
+    if (active.matches("[data-machine-search]")) {
+      return { selector: "[data-machine-search]", start: active.selectionStart, end: active.selectionEnd };
+    }
+    if (active.matches("[data-spawn-form] [name]")) {
+      return { selector: `[data-spawn-form] [name='${active.name}']`, start: active.selectionStart, end: active.selectionEnd };
+    }
+    if (active.matches("[data-graduate-form] [name]")) {
+      return { selector: `[data-graduate-form] [name='${active.name}']`, start: active.selectionStart, end: active.selectionEnd };
+    }
+    return null;
+  }
+
+  restoreFocus(saved) {
+    if (!saved) return;
+    const el = this.querySelector(saved.selector);
+    if (!el || document.activeElement === el) return;
+    el.focus();
+    if (typeof saved.start === "number" && typeof el.setSelectionRange === "function") {
+      try { el.setSelectionRange(saved.start, saved.end ?? saved.start); } catch { /* select or non-text input */ }
     }
   }
 
@@ -232,40 +270,70 @@ class PiMachinePanel extends HTMLElement {
       return;
     }
     if (!machinePanel) {
+      this.historyState.key = null;
       this.historyState.device = null;
-      setHTML(this, "");
+      this.spawnState.key = null;
+      this.clearFrame();
       return;
     }
-    const { device, tab = "history" } = machinePanel;
-    const machine = store.machine(device);
-    if (tab === "history" && this.historyState.device !== device && !this.historyState.loading) {
-      void this.loadHistory(device, { q: "", project: "" });
-    }
-    const canSpawn = !!machine?.capabilities?.spawn;
-    const liveSessions = (store.state.remoteSessions || []).filter(r => r.device === device);
-    const liveIds = new Set(liveSessions.map(r => r.id));
-    const archivedSessions = (this.historyState.sessions || []).filter(s => !s.live && !liveIds.has(s.sessionId));
-    const projects = machine?.projects || [];
 
-    const tabs = `<div class="panel-tabs" role="tablist">
-      <button type="button" class="btn ${tab === "history" ? "btn-primary" : "btn-secondary"}" data-act="tab" data-tab="history" role="tab" aria-selected="${tab === "history"}">History</button>
-      ${canSpawn ? `<button type="button" class="btn ${tab === "spawn" ? "btn-primary" : "btn-secondary"}" data-act="tab" data-tab="spawn" role="tab" aria-selected="${tab === "spawn"}">+ New session</button>` : ""}
-    </div>`;
+    const { device, tab = "history", project: initialProject = "" } = machinePanel;
+    const machine = store.machine(device);
+    const projects = machine?.projects || [];
+    const canSpawn = !!machine?.capabilities?.spawn;
+    const activeTab = tab === "spawn" && canSpawn ? "spawn" : "history";
+
+    const panelKey = `${device}::${initialProject}`;
+    if (this.spawnState.key !== panelKey) {
+      const defaultProject = initialProject && projects.some(p => p.name === initialProject)
+        ? initialProject
+        : (projects[0]?.name || "");
+      this.spawnState = { key: panelKey, project: defaultProject, cwd: "", label: "" };
+    }
+    if (activeTab === "history" && this.historyState.key !== panelKey && !this.historyState.loading) {
+      void this.loadHistory(device, { q: "", project: initialProject, key: panelKey });
+    }
+
+    const { dialog, head, tabsHost, body } = this.ensureFrame();
+    const scrollTop = body.scrollTop;
+    const focus = this.captureFocus();
+
+    dialog.setAttribute("aria-label", `Machine ${device}`);
+    setHTML(head, `<button type="button" class="ghost-btn session-picker-back" data-act="close" aria-label="Close" title="Close">${icon("chevronLeft")}</button>
+      <div class="panel-head-title"><div class="modal-title">${esc(device)}</div><div class="session-picker-subtitle">Machine</div></div>`);
+
+    if (canSpawn) {
+      tabsHost.hidden = false;
+      setHTML(tabsHost, `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Machine views">
+        <button type="button" role="tab" aria-selected="${activeTab === "history"}" aria-pressed="${activeTab === "history"}" data-act="tab" data-tab="history">History</button>
+        <button type="button" role="tab" aria-selected="${activeTab === "spawn"}" aria-pressed="${activeTab === "spawn"}" data-act="tab" data-tab="spawn">+ New session</button>
+      </div></div>`);
+    } else {
+      tabsHost.hidden = true;
+      setHTML(tabsHost, "");
+    }
 
     const errBanner = this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : "";
+    let bodyHtml = "";
 
-    let body = "";
-    if (tab === "spawn" && canSpawn) {
-      const projOpts = projects.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
-      body = `<form class="panel-form" data-spawn-form>
-        ${projects.length ? `<label class="field"><span>Project</span><select name="project">${projOpts}<option value="">(Custom directory)</option></select></label>` : ""}
-        <label class="field"><span>Directory (optional, allowlisted)</span><input type="text" name="cwd" placeholder="~ or allowlisted path"></label>
-        <label class="field"><span>Tab label (optional)</span><input type="text" name="label" placeholder="Short label in Herdr"></label>
+    if (activeTab === "spawn") {
+      const selectedProject = this.spawnState.project;
+      const showCwd = projects.length === 0 || !selectedProject;
+      const projOpts = projects.map(p => `<option value="${esc(p.name)}" ${selectedProject === p.name ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+      bodyHtml = `${errBanner}<form class="panel-form" data-spawn-form>
+        ${projects.length ? `<label class="field"><span>Project</span><select name="project">${projOpts}<option value="" ${selectedProject === "" ? "selected" : ""}>(Custom directory)</option></select></label>` : ""}
+        ${showCwd ? `<label class="field"><span>Directory (optional, allowlisted)</span><input type="text" name="cwd" placeholder="~ or allowlisted path" value="${esc(this.spawnState.cwd)}"></label>` : ""}
+        <label class="field"><span>Tab label (optional)</span><input type="text" name="label" placeholder="Short label in Herdr" value="${esc(this.spawnState.label)}"></label>
         <div class="panel-actions">
+          <button type="button" class="btn btn-secondary" data-act="close">Cancel</button>
           <button type="submit" class="btn btn-primary" ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : `Start on ${esc(device)}`}</button>
         </div>
       </form>`;
     } else {
+      const liveSessions = (store.state.remoteSessions || []).filter(r => r.device === device && (!this.historyState.project || r.project === this.historyState.project));
+      const liveIds = new Set((store.state.remoteSessions || []).filter(r => r.device === device).map(r => r.id));
+      const archivedSessions = (this.historyState.sessions || []).filter(s => !s.live && !liveIds.has(s.sessionId));
+
       const activeSection = liveSessions.length ? `<section class="panel-section">
         <div class="panel-section-title">Active (${liveSessions.length})</div>
         ${liveSessions.map(r => `<div class="history-entry">
@@ -297,22 +365,16 @@ class PiMachinePanel extends HTMLElement {
                 ${canSpawn ? `<button type="button" class="btn btn-secondary btn-sm" data-act="resume-history" data-id="${esc(item.sessionId)}" ${this.busy ? "disabled" : ""}>Resume</button>` : ""}
               </div>`).join("");
 
-      body = `${activeSection}<section class="panel-section">
+      bodyHtml = `${errBanner}${activeSection}<section class="panel-section">
         <div class="panel-section-title">Archived History (read-only)</div>
         ${filterBar}
-        ${histBody}
+        <div class="machine-history-results">${histBody}</div>
       </section>`;
     }
 
-    setHTML(this, `<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Machine ${esc(device)}">
-      <div class="modal sheet machine-modal">
-        <div class="sheet-head">
-          <div><div class="sheet-kicker">Machine</div><div class="sheet-title">${esc(device)}</div></div>
-          <button type="button" class="ghost-btn" data-act="close" aria-label="Close">${icon("close")}</button>
-        </div>
-        <div class="sheet-body">${tabs}${errBanner}${body}</div>
-      </div>
-    </div>`);
+    setHTML(body, bodyHtml);
+    body.scrollTop = scrollTop;
+    this.restoreFocus(focus);
   }
 
   renderGraduate(grad) {
@@ -324,6 +386,16 @@ class PiMachinePanel extends HTMLElement {
     }
     const chosen = spawnMachines.find(m => m.device === this.gradDevice);
     const projects = chosen?.projects || [];
+    const { dialog, head, tabsHost, body } = this.ensureFrame();
+    const scrollTop = body.scrollTop;
+    const focus = this.captureFocus();
+
+    dialog.setAttribute("aria-label", "Continue chat in project");
+    setHTML(head, `<button type="button" class="ghost-btn session-picker-back" data-act="close" aria-label="Close" title="Close">${icon("chevronLeft")}</button>
+      <div class="panel-head-title"><div class="modal-title">${esc(grad.title || "Chat")}</div><div class="session-picker-subtitle">Continue in project</div></div>`);
+    tabsHost.hidden = true;
+    setHTML(tabsHost, "");
+
     const errBanner = this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : "";
     const content = spawnMachines.length === 0
       ? `<div class="panel-empty">No spawn-enabled machine is online (e.g. tau).</div>`
@@ -335,7 +407,7 @@ class PiMachinePanel extends HTMLElement {
           <label class="field"><span>Project</span>
             ${projects.length
               ? `<select name="project" data-grad-project>${projects.map(p => `<option value="${esc(p.name)}" ${p.name === this.gradProject ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>`
-              : `<input type="text" name="project" placeholder="Project name" required>`}
+              : `<input type="text" name="project" data-grad-project placeholder="Project name" value="${esc(this.gradProject)}" required>`}
           </label>
           <div class="panel-actions">
             <button type="button" class="btn btn-secondary" data-act="close">Cancel</button>
@@ -343,15 +415,9 @@ class PiMachinePanel extends HTMLElement {
           </div>
         </form>`;
 
-    setHTML(this, `<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Continue chat in project">
-      <div class="modal sheet machine-modal">
-        <div class="sheet-head">
-          <div><div class="sheet-kicker">Continue in project</div><div class="sheet-title">${esc(grad.title || "Chat")}</div></div>
-          <button type="button" class="ghost-btn" data-act="close" aria-label="Close">${icon("close")}</button>
-        </div>
-        <div class="sheet-body">${errBanner}${content}</div>
-      </div>
-    </div>`);
+    setHTML(body, `${errBanner}${content}`);
+    body.scrollTop = scrollTop;
+    this.restoreFocus(focus);
   }
 }
 

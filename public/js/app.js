@@ -67,7 +67,7 @@ class PiApp extends HTMLElement {
     let swipe = null;
     const canEdgeOpen = e => {
       if (!mobile() || store.state.drawerOpen || store.state.view !== "chat") return false;
-      if (store.state.logsOpen || store.state.sessionPicker || store.state.repoPickerOpen || store.state.confirm || store.state.stepsTurn) return false;
+      if (store.state.logsOpen || store.state.sessionPicker || store.state.repoPickerOpen || store.state.confirm || store.state.stepsTurn || store.state.machinePanel || store.state.graduateChat || store.state.projectMenu || store.state.primePanelAgent) return false;
       if (e.touches.length !== 1 || e.touches[0].clientX > 36) return false;
       return !e.target.closest?.("input, textarea, select, pre, table, button, a, [data-act]");
     };
@@ -248,7 +248,7 @@ class PiApp extends HTMLElement {
 
   sync() {
     const v = store.state.view;
-    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
+    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.machinePanel || store.state.graduateChat || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
     document.body?.classList.toggle("modal-open", modalOpen);
     const previewBanner = this.querySelector("[data-preview-banner]");
     const preview = store.state.uiConfig?.preview === true;
