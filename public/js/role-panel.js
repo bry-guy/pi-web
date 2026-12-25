@@ -104,7 +104,7 @@ class PiRolePanel extends HTMLElement {
         <div class="session-picker-body"><div data-facts></div>
           <form class="panel-form"><label class="field"><span>Task</span><textarea name="task" required></textarea></label><div data-model></div><div data-actions></div></form>
           <div data-worker></div></div></section></div>`;
-      if (role.state === "running") void this.loadModels(role);
+      void this.loadModels(role);
     }
     const reach = role.egress.map(e => `${e.host}${e.port === 443 ? "" : `:${e.port}`}${({ "read-only": " (read only)", limited: " (some requests only)" })[e.access] || ""}`);
     setHTML(this.querySelector("[data-facts]"), `<dl class="worker-facts">

@@ -1509,6 +1509,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const role = { id: "homelab/infra-proposer", project: "homelab", role: "infra/infra-proposer", grant: "infra-proposer", description: "Opens infra PRs.", providers: ["infra-github"], egress: [{ host: "example.com", port: 443, access: "read-only" }], workspace: null, state: "none", problem: null };
     globalThis.fetch = async (input, options = {}) => {
       const url = String(input);
+      if (url.startsWith("/api/roles/models")) return json({ models: [{ id: "anthropic/x", label: "Claude X" }] });
       if (url.startsWith("/api/roles/")) {
         calls.push([url, options.body ? JSON.parse(options.body) : null]);
         return json({ run: { id: "r1", state: "error", message: "The worker did not start" }, models: [] }, true, 202);
@@ -1526,10 +1527,12 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.match(panel.textContent, /Opens infra PRs/);
       assert.match(panel.textContent, /example\.com \(read only\)/);
       assert.deepEqual(calls, [], "opening a role starts nothing");
+      await settle();
+      panel.querySelector("[name='model']").value = "anthropic/x";
       panel.querySelector("[name='task']").value = "Fix it";
       panel.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
       await settle();
-      assert.deepEqual(calls, [["/api/roles/runs", { project: "homelab", role: "infra/infra-proposer", task: "Fix it", model: null }]]);
+      assert.deepEqual(calls, [["/api/roles/runs", { project: "homelab", role: "infra/infra-proposer", task: "Fix it", model: "anthropic/x" }]]);
       assert.match(panel.querySelector(".panel-error").textContent, /did not start/);
       assert.equal(panel.querySelector("[name='task']").value, "Fix it", "a failed start keeps the task");
       panel.querySelector("[data-act='close']").click();

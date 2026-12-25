@@ -453,6 +453,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
 
   const roleRuns = createRoleRuns({
     call, workerPath, list, grants: () => grants(""), pushModelAuth, readyTimeoutMs, log,
+    webModels: async () => await sup?.listModels?.() || [],
     onSession(name, projectId, sessionId) {
       owners.project.set(projectId, name);
       owners.session.set(sessionId, name);

@@ -104,7 +104,7 @@ When Pi or an extension asks something (`ask_user_question`, a confirmation, a v
 
 The sidebar's **Roles** lists every role granted to a project (from workspaced's grants), whether or not it has a worker. Browsing never starts or wakes one.
 
-**+** opens the role: what it may reach, a task box and **Start run**. That creates or wakes the role's worker, starts a session in it and opens it as a normal chat, where you can reply, answer questions or stop it. It uses the same worker as `writ run --remote`, so runs started there are listed too. A model can be picked before starting only while the worker is awake.
+**+** opens the role: what it may reach, a task box and **Start run**. That creates or wakes the role's worker, starts a session in it and opens it as a normal chat, where you can reply, answer questions or stop it. It uses the same worker as `writ run --remote`, so runs started there are listed too. The model list comes from the worker once it has been awake, and from pi-web's Claude models before that.
 
 **Stop worker** puts it to sleep and keeps its runs. **Reset** deletes the worker with its files and runs; the next run starts a clean one. Permissions can't be changed here: that stays with `writ grant` and its review.
 
