@@ -324,3 +324,69 @@ test("numbered relay events line up with a transcript, resume after a reconnect,
     await relay.close();
   }
 });
+
+test("remote sessions proxy GET /sessions/:id/file via read_file op with sandbox headers and downgrade notice", async () => {
+  const html = "<!doctype html><html><body><h1>Remote Deck</h1></body></html>";
+  let nextReply = {
+    status: 200,
+    body: { name: "deck.html", mimeType: "text/html; charset=utf-8", encoding: "base64", data: Buffer.from(html).toString("base64") },
+  };
+  const posted = [];
+  const sseClients = new Set();
+  const sessions = [{ sessionId: "r-file", hostId: "h-1", device: "macbook", cwd: "/Users/brain/dev", streaming: false }];
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/v1/remote/events") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      res.write(`event: sessions\ndata: ${JSON.stringify({ sessions })}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/remote/sessions") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ sessions }));
+      return;
+    }
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    posted.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    res.writeHead(nextReply.status, { "content-type": "application/json" }).end(JSON.stringify(nextReply.body));
+  });
+
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const rs = createRemoteSessions({ baseUrl: `http://127.0.0.1:${port}`, token: "tok", hub: new EventHub(), log: () => {} });
+  const app = new Hono();
+  registerRemoteSessionRoutes(app, rs);
+  rs.start();
+
+  try {
+    for (let i = 0; i < 60 && !rs.owns("r-file"); i++) await new Promise(r => setTimeout(r, 15));
+    assert.equal(rs.owns("r-file"), true);
+
+    const inlineRes = await app.request("/sessions/r-file/file?path=%2FUsers%2Fbrain%2Fdev%2Fdeck.html");
+    assert.equal(inlineRes.status, 200);
+    assert.equal(inlineRes.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(inlineRes.headers.get("content-disposition"), 'inline; filename="deck.html"');
+    assert.match(inlineRes.headers.get("content-security-policy") || "", /sandbox allow-scripts/);
+    assert.equal(await inlineRes.text(), html);
+    assert.deepEqual(posted[0], { op: "read_file", path: "/Users/brain/dev/deck.html" });
+
+    const dlRes = await app.request("/sessions/r-file/file?path=%2FUsers%2Fbrain%2Fdev%2Fdeck.html&download=1");
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get("content-disposition"), 'attachment; filename="deck.html"');
+
+    // Older pi-sync host answers 400 empty_message -> 409 file_access_unsupported with upgrade hint.
+    nextReply = { status: 400, body: { error: "empty_message" } };
+    const oldHost = await app.request("/sessions/r-file/file?path=%2FUsers%2Fbrain%2Fdev%2Fdeck.html");
+    assert.equal(oldHost.status, 409);
+    const oldBody = await oldHost.json();
+    assert.equal(oldBody.error, "file_access_unsupported");
+    assert.match(oldBody.message, /macbook/);
+  } finally {
+    rs.stop();
+    for (const c of sseClients) c.end();
+    await new Promise(r => server.close(r));
+  }
+});

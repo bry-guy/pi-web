@@ -1,7 +1,27 @@
-import { api, openTranscript, refreshState, transcriptLoading } from "./api.js";
-import { renderMarkdown } from "./markdown.js";
+import { api, BASE, openTranscript, refreshState, transcriptLoading } from "./api.js";
+import { extractFileAttachments, renderMarkdown } from "./markdown.js";
 import { setHTML, store } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
+
+function renderFileAttachments(text, sessionId) {
+  const files = extractFileAttachments(text, { sessionId, base: BASE });
+  if (!files.length) return "";
+  return `<div class="file-attachments" role="list" aria-label="File attachments">${files.map(file => {
+    const extBadge = file.ext ? `<span class="file-attachment-ext">${esc(file.ext.toUpperCase())}</span>` : "";
+    const openBtn = file.previewable
+      ? `<a class="file-attachment-btn primary" href="${esc(file.openUrl)}" target="_blank" rel="noopener noreferrer">${icon("externalLink")}<span>Open</span></a>`
+      : "";
+    const dlBtn = `<a class="file-attachment-btn" href="${esc(file.downloadUrl)}" download="${esc(file.name)}">${icon("download")}<span>Download</span></a>`;
+    return `<div class="file-attachment" role="listitem">
+      <span class="file-attachment-icon" aria-hidden="true">${icon("file")}</span>
+      <div class="file-attachment-meta">
+        <div class="file-attachment-title"><span class="file-attachment-name" title="${esc(file.path)}">${esc(file.name)}</span>${extBadge}</div>
+        ${file.dir ? `<div class="file-attachment-dir" title="${esc(file.path)}">${esc(file.dir)}</div>` : ""}
+      </div>
+      <div class="file-attachment-actions">${openBtn}${dlBtn}</div>
+    </div>`;
+  }).join("")}</div>`;
+}
 
 let pendingMessageSequence = 0;
 /** A turn this session runs itself; one watched from another device (`watch`) takes no steering and has no Stop. */
@@ -236,7 +256,7 @@ class PiThread extends HTMLElement {
     if (!holder || !last || (holder.dataset.liveText && holder.dataset.liveText !== last.id)) return this.render();
     const body = holder.querySelector(".markdown-content");
     if (!body) return this.render();
-    body.innerHTML = renderMarkdown(last.text);
+    body.innerHTML = renderMarkdown(last.text, { sessionId: store.activeKey(), base: BASE });
     this.__html = null; // streamed text changed the DOM outside render()
     this.autoscroll();
   }
@@ -717,8 +737,9 @@ class PiThread extends HTMLElement {
     const open = m.role === "tool" || m.role === "diff"
       ? this.isOpen(m.id)
       : m.role === "activity" ? (store.state.openActivity[m.key] ?? false) : false;
+    const sessionId = store.activeKey();
     const cached = this.renderCache.get(m);
-    const signature = [m.role, m.id, m.key, m.status, m.title, m.summary, m.text, m.streaming, m.pending, m.deliveryError, m.meta, m.file, m.add, m.del, m.cmd, open, open ? m.out : null, reply?.final, reply?.replies];
+    const signature = [sessionId, m.role, m.id, m.key, m.status, m.title, m.summary, m.text, m.streaming, m.pending, m.deliveryError, m.meta, m.file, m.add, m.del, m.cmd, open, open ? m.out : null, reply?.final, reply?.replies];
     if (cached?.signature.length === signature.length
       && cached.signature.every((value, index) => value === signature[index])) return cached.html;
     const html = this.renderRecord(m, reply);
@@ -762,14 +783,18 @@ class PiThread extends HTMLElement {
     if (m.role === "assistant") {
       // Thinking-only and tool-only messages have no chat text; the busy line and steps cover them.
       if (!m.text) return "";
+      const sessionId = store.activeKey();
       const final = !m.streaming && (reply?.final ?? true);
-      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? `data-live-text="${esc(m.id || "")}"` : ""}><div class="markdown-content">${renderMarkdown(m.text)}</div>${m.streaming ? `<span class="caret-bar"></span>` : ""}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
+      const attachments = !m.streaming ? renderFileAttachments(m.text, sessionId) : "";
+      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? `data-live-text="${esc(m.id || "")}"` : ""}><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${m.streaming ? `<span class="caret-bar"></span>` : ""}${attachments}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
     }
     // Tool calls, diffs, and summaries belong to the turn's steps view, not the chat.
     if (m.role === "tool" || m.role === "diff" || m.role === "summary") return "";
     // A prime's run report (web posts it; read-only): header line with the run's link, then the run's reply.
     if (m.role === "report") {
-      return `<div class="msg"><div class="block report"><div class="markdown-content">${renderMarkdown(m.text)}</div></div></div>`;
+      const sessionId = store.activeKey();
+      const attachments = renderFileAttachments(m.text, sessionId);
+      return `<div class="msg"><div class="block report"><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}</div></div>`;
     }
     if (m.role === "bang") {
       return `<div class="msg"><div class="block bang">

@@ -1,4 +1,5 @@
 import { acknowledgeFollowUps, followUpRequests } from "../follow-ups.js";
+import { readSessionFile, sessionFileHeaders } from "../session-files.js";
 
 export function register(api, deps) {
   const { hub, err, sup, extensionUi } = deps;
@@ -47,6 +48,29 @@ export function register(api, deps) {
       });
     } catch (e) {
       if (String(e?.message || "").startsWith("unknown session")) return err(c, 404, "no_such_session");
+      throw e;
+    }
+  });
+
+  api.get("/sessions/:id/file", async c => {
+    const id = c.req.param("id");
+    const filePath = c.req.query("path") || "";
+    const download = c.req.query("download") === "1";
+    const meta = await sup.meta(id);
+    if (!meta) return err(c, 404, "no_such_session");
+    try {
+      const file = readSessionFile(filePath, { cwd: meta.cwd || "" });
+      return c.body(file.body, 200, sessionFileHeaders({ filename: file.name, mimeType: file.mimeType, download }));
+    } catch (e) {
+      const statuses = {
+        invalid_file_path: 400,
+        file_is_directory: 400,
+        file_unsupported: 400,
+        file_forbidden: 403,
+        file_not_found: 404,
+        file_too_large: 413,
+      };
+      if (statuses[e.code]) return err(c, statuses[e.code], e.code, e.message ? { message: e.message } : {});
       throw e;
     }
   });

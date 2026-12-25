@@ -2121,5 +2121,28 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     dom.setNarrowViewport(false);
   }
 
+  // Assistant messages linking local file:// documents render clickable Open + Download attachment cards.
+  {
+    const { store } = await import("../public/js/store.js");
+    const activeId = store.activeKey();
+    assert.ok(activeId, "an active session is open");
+    const rec = {
+      id: "att-1",
+      role: "assistant",
+      text: "Open [deck.html](file:///Users/brain/dev/facts/docs/deck.html) right here.",
+      at: Date.now(),
+    };
+    store.transcript(activeId).records = [rec];
+    store.notify("transcript");
+    const card = root.querySelector(".file-attachment");
+    assert.ok(card, "file attachment card is rendered for file:// links");
+    assert.equal(card.querySelector(".file-attachment-name")?.textContent, "deck.html");
+    assert.equal(card.querySelector(".file-attachment-ext")?.textContent, "HTML");
+    const openLink = card.querySelector(".file-attachment-btn.primary");
+    assert.equal(openLink?.getAttribute("href"), `/api/sessions/${encodeURIComponent(activeId)}/file?path=%2FUsers%2Fbrain%2Fdev%2Ffacts%2Fdocs%2Fdeck.html`);
+    const dlLink = card.querySelector("a[download='deck.html']");
+    assert.equal(dlLink?.getAttribute("href"), `/api/sessions/${encodeURIComponent(activeId)}/file?path=%2FUsers%2Fbrain%2Fdev%2Ffacts%2Fdocs%2Fdeck.html&download=1`);
+  }
+
   dom.window.close();
 });

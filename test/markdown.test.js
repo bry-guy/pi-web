@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { JSDOM } from "jsdom";
 import { marked } from "marked";
 import createDOMPurify from "dompurify";
-import { renderMarkdown } from "../public/js/markdown.js";
+import { extractFileAttachments, renderMarkdown } from "../public/js/markdown.js";
 
 function withMarkdownDom(run) {
   const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -86,4 +86,29 @@ test("assistant Markdown drops raw HTML and sanitizes unsafe links", () => withM
   assert.equal(root.querySelector("a[href^='javascript:']"), null);
   assert.equal(root.querySelector("img[src^='javascript:']"), null);
   assert.equal(root.querySelector("a[href^='https://example.com']")?.textContent, "normal link");
+}));
+
+test("assistant Markdown rewrites file:// links for a session and extracts deduped file attachments", () => withMarkdownDom(document => {
+  const md = `Review [plan.html](file:///Users/brain/dev/docs/plan.html) and [notes.md](file:///Users/brain/dev/docs/notes.md#L10-L20), plus [plan again](file:///Users/brain/dev/docs/plan.html).
+
+\`\`\`markdown
+[ignore-me.html](file:///tmp/in-code-block.html)
+\`\`\``;
+  const html = renderMarkdown(md, { sessionId: "s-42", base: "/pi/" });
+  const root = document.createElement("div");
+  root.innerHTML = html;
+
+  const links = [...root.querySelectorAll("a[href]")];
+  assert.equal(links.length, 3);
+  assert.equal(links[0].getAttribute("href"), "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fplan.html");
+  assert.equal(links[1].getAttribute("href"), "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fnotes.md");
+
+  const files = extractFileAttachments(md, { sessionId: "s-42", base: "/pi/" });
+  assert.equal(files.length, 2);
+  assert.equal(files[0].name, "plan.html");
+  assert.equal(files[0].ext, "html");
+  assert.equal(files[0].previewable, true);
+  assert.equal(files[0].openUrl, "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fplan.html");
+  assert.equal(files[0].downloadUrl, "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fplan.html&download=1");
+  assert.equal(files[1].name, "notes.md");
 }));
