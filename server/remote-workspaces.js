@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { createRoleRuns, registerRoleRoutes, roleEntries } from "./role-runs.js";
 import { hasRealOAuthRefresh, stripRefreshTokens, WORKSPACED_REFRESH_PLACEHOLDER } from "../workspaced/model-auth.js";
 
 // workspaced's CHATS_WORKSPACE: the worker without a repository.
@@ -22,6 +23,8 @@ const MODEL_AUTH_MIN_VALIDITY_MS = 30 * 60_000;
 const MODEL_AUTH_SYNC_MS = 5 * 60_000;
 
 const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "content-encoding"];
+
+const ROLE_GRANTS_MS = 60_000;
 
 export function remoteWorkspacesFromEnv(env, deps) {
   let url = env.PI_WEB_WORKSPACED_URL;
@@ -254,7 +257,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
   // Only running workers are polled or streamed: web must never wake a worker.
   async function refresh() {
     let all;
-    try { all = await list(); } catch { return { projects: [], chats: [] }; }
+    try { all = await list(); } catch { return { projects: [], chats: [], roles: [] }; }
     const known = new Set(all.map(w => w.name));
     let changed = false;
     for (const name of Object.keys(snapshots)) if (!known.has(name)) { delete snapshots[name]; changed = true; }
@@ -291,12 +294,13 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
       return [tag(w, { id: `workspace:${w.name}`, name: w.name, pending: true, branches: [], sessions: [], contexts: [], worktrees: {}, workspaceStatus: {} })];
     }));
     if (changed) saveSnapshots();
+    const roles = roleEntries(await roleGrants(), all);
     // A project worker names its pi project even before it has repositories (sleeping workers: from the worker name).
     const piProjects = workspaces.filter(w => w.repository?.startsWith("project:")).map(w => {
       const known = (piProjectsByWorker[w.name] || []).find(p => `project:${p.name}` === w.repository);
       return { name: w.repository.slice(8), repos: known?.repos || [], ...tag(w, {}) };
     });
-    return { projects: lists.flat(), piProjects, chats: await chats, ended: chatsEnded, piConfiguration: chatsPi };
+    return { projects: lists.flat(), roles, piProjects, chats: await chats, ended: chatsEnded, piConfiguration: chatsPi };
   }
   const projects = async () => (await refresh()).projects;
 
@@ -431,6 +435,31 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
     if (!res.ok) throw Object.assign(new Error("workspaced unavailable"), { code: "workspaced_unavailable", status: 502 });
     return (await res.json()).grants || [];
   }
+
+  // The sidebar asks on every refresh; grants change only when workspaced's config does. Like a worker's state, a slow
+  // answer must not hold the sidebar up: past the wait the last grants show, and the answer serves the next refresh.
+  let grantsKept = { at: 0, grants: [] };
+  let askingGrants = null;
+  async function roleGrants() {
+    if (Date.now() - grantsKept.at < ROLE_GRANTS_MS) return grantsKept.grants;
+    askingGrants ??= grants("").catch(() => grantsKept.grants)
+      .then(list => { grantsKept = { at: Date.now(), grants: list }; })
+      .finally(() => { askingGrants = null; });
+    let timer;
+    await Promise.race([askingGrants, new Promise(resolve => { timer = setTimeout(resolve, stateTimeoutMs); })]);
+    clearTimeout(timer);
+    return grantsKept.grants;
+  }
+
+  const roleRuns = createRoleRuns({
+    call, workerPath, list, grants: () => grants(""), pushModelAuth, readyTimeoutMs, log,
+    onSession(name, projectId, sessionId) {
+      owners.project.set(projectId, name);
+      owners.session.set(sessionId, name);
+      forgetAnswer(name);
+      subscribe(name);
+    },
+  });
 
   async function setGrant(name, grant) {
     const res = await call(`/workspaces/${encodeURIComponent(name)}/grant`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant }) });
@@ -704,7 +733,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
   }
 
   return {
-    list, waitReady, createSession,
+    list, waitReady, createSession, roleRuns,
     wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
     projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
     stop() {
@@ -768,6 +797,7 @@ export function registerRemoteRoutes(api, remote) {
     const { status, body: out } = await remote.setGrant(c.req.param("name"), body.grant);
     return c.json(out, status);
   });
+  registerRoleRoutes(api, remote.roleRuns);
   api.post("/chats", c => remote.createChat(c));
   api.post("/projects", async c => {
     const body = await c.req.json().catch(() => ({}));

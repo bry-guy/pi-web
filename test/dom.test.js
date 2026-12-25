@@ -1500,6 +1500,56 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(dom.window.document.body.classList.contains("modal-open"), true, "body.modal-open set for graduateChat");
   delete store.state.openTree["legacy-workers"];
   store.set({ graduateChat: null, remoteMachines: [], remoteSessions: prevRemoteSessions || [], remoteSessionId: null, remoteSessionMeta: null, sync: prevSync });
+
+  // Roles: listed without a worker, started from the panel, and their runs listed under them instead of with projects.
+  {
+    const priorFetch = globalThis.fetch;
+    const before = Object.fromEntries(["projects", "roles", "chats", "remoteMachines", "remoteSessions", "sync"].map(key => [key, store.state[key]]));
+    const calls = [];
+    const role = { id: "homelab/infra-proposer", project: "homelab", role: "infra/infra-proposer", grant: "infra-proposer", description: "Opens infra PRs.", providers: ["infra-github"], egress: [{ host: "example.com", port: 443, access: "read-only" }], workspace: null, state: "none", problem: null };
+    globalThis.fetch = async (input, options = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/roles/")) {
+        calls.push([url, options.body ? JSON.parse(options.body) : null]);
+        return json({ run: { id: "r1", state: "error", message: "The worker did not start" }, models: [] }, true, 202);
+      }
+      if (url === "/api/remote-workspaces/homelab-infra-proposer?purge=1") { calls.push([url, options.method]); return json({ ok: true }); }
+      return priorFetch(input, options);
+    };
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+    try {
+      store.set({ roles: [role] });
+      const row = () => root.querySelector("pi-sidebar .roles-list .row");
+      assert.match(row().textContent, /homelab \/ infra-proposer/);
+      row().click();
+      const panel = root.querySelector("pi-role-panel");
+      assert.match(panel.textContent, /Opens infra PRs/);
+      assert.match(panel.textContent, /example\.com \(read only\)/);
+      assert.deepEqual(calls, [], "opening a role starts nothing");
+      panel.querySelector("[name='task']").value = "Fix it";
+      panel.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+      assert.deepEqual(calls, [["/api/roles/runs", { project: "homelab", role: "infra/infra-proposer", task: "Fix it", model: null }]]);
+      assert.match(panel.querySelector(".panel-error").textContent, /did not start/);
+      assert.equal(panel.querySelector("[name='task']").value, "Fix it", "a failed start keeps the task");
+      panel.querySelector("[data-act='close']").click();
+
+      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", agentKind: "run", children: [] }] };
+      store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project] });
+      row().click();
+      assert.ok(root.querySelector("pi-sidebar .roles-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']"));
+      assert.equal(root.querySelectorAll("pi-sidebar [data-act='project-row'][data-id='pp-homelab-infra-proposer']").length, 0);
+      row().querySelector("[data-act='role-panel']").click();
+      panel.querySelector("[data-act='reset']").click();
+      assert.equal(calls.length, 1, "reset asks first");
+      panel.querySelector("[data-act='reset-confirmed']").click();
+      await settle();
+      assert.deepEqual(calls[1], ["/api/remote-workspaces/homelab-infra-proposer?purge=1", "DELETE"]);
+    } finally {
+      store.set({ rolePanel: null, ...before });
+      globalThis.fetch = priorFetch;
+    }
+  }
   assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, false, "standalone Projects section returns when no machines/sync are active");
 
   // The Sessions filter: above 8 sessions; every word must match a row's title or branch.

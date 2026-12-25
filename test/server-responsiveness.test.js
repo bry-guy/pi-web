@@ -64,7 +64,7 @@ test("remote-workspaces refresh() times out cleanly when workspaced hangs", asyn
   const t0 = Date.now();
   const state = await remote.refresh();
   const elapsed = Date.now() - t0;
-  assert.deepEqual(state, { projects: [], chats: [] });
+  assert.deepEqual(state, { projects: [], chats: [], roles: [] });
   assert.ok(receivedSignal, "list() passes an abort signal");
   assert.ok(elapsed < 1000, `refresh() should time out fast, took ${elapsed}ms`);
 });

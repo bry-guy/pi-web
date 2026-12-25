@@ -100,6 +100,14 @@ A machine's **⋯** menu has a **Sign-ins** tab. It shows whether that machine's
 
 When Pi or an extension asks something (`ask_user_question`, a confirmation, a value to type), it appears as a card above the composer, not a modal: the rest of the app stays usable. Options are buttons with their descriptions and multi-select questions are checkboxes (ticks are kept per question). Anything typed (*Type something.*, a value, extra text for a multi-select) goes in the message box, whose send button reads **Answer** while the question waits, so the draft is kept per conversation like any other. A question belongs to its conversation: switch away and it waits there. It goes away once answered, dismissed (`×` or `Esc`), timed out, or when the turn that asked ends.
 
+## Roles
+
+The sidebar's **Roles** lists every role granted to a project (from workspaced's grants), whether or not it has a worker. Browsing never starts or wakes one.
+
+**+** opens the role: what it may reach, a task box and **Start run**. That creates or wakes the role's worker, starts a session in it and opens it as a normal chat, where you can reply, answer questions or stop it. It uses the same worker as `writ run --remote`, so runs started there are listed too. A model can be picked before starting only while the worker is awake.
+
+**Stop worker** puts it to sleep and keeps its runs. **Reset** deletes the worker with its files and runs; the next run starts a clean one. Permissions can't be changed here: that stays with `writ grant` and its review.
+
 ## Settings
 
 **Settings** lists its categories on the left (on a phone, first): Providers, Pi, Workers, Sync, Repositories, Defaults, Appearance. Each category has its own address (`#settings/workers`, `#settings/pi`, …), so reloading or using Back returns to it. `<` returns to the chat, and on a phone `<` on a category returns to the list. Settings has one header: while it is open the chat header steps aside, so there is a single `<` and a single title. Pi shows what loaded (Extensions and Skills each open a list), any load errors, the dotfiles profile, then the build and server logs.

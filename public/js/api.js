@@ -76,6 +76,9 @@ export const api = {
   primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
   newProject: body => fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
   machines: () => fetch("/api/machines", { cache: "no-store" }).then(j),
+  roleModels: (project, role) => fetch(`/api/roles/models?${new URLSearchParams({ project, role })}`, { cache: "no-store" }).then(j),
+  startRoleRun: body => fetch("/api/roles/runs", { method: "POST", headers: JH, body: JSON.stringify(body) }).then(j),
+  roleRun: id => fetch(`/api/roles/runs/${encodeURIComponent(id)}`, { cache: "no-store" }).then(j),
   machineHistory: (device, { project = "", q = "", limit = 100 } = {}) => {
     const params = new URLSearchParams();
     if (project) params.set("project", project);
@@ -247,6 +250,7 @@ function applyState(s) {
     projects: s.projects,
     piProjects: s.piProjects || [],
     piProjectsEnabled: !!s.piProjectsEnabled,
+    roles: s.roles || [],
     chats: s.chats,
     endedChats: s.endedChats || [],
     remoteSessions: s.remoteSessions || [],

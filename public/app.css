@@ -1898,11 +1898,12 @@ pi-prime-panel { display: contents; }
 .panel-form { display: flex; flex-direction: column; gap: 12px; }
 .panel-form .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
 .panel-form .field span { color: var(--muted); font-size: 12px; }
-.panel-form .field input, .panel-form .field select {
+.panel-form .field input, .panel-form .field select, .panel-form .field textarea {
   width: 100%; padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--hairline);
   background: var(--surface); color: var(--text); font-size: 13px; outline: none;
 }
-.panel-form .field input:focus, .panel-form .field select:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.panel-form .field textarea { min-height: 96px; resize: vertical; }
+.panel-form .field input:focus, .panel-form .field select:focus, .panel-form .field textarea:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
 .panel-hint { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
 .panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .panel-error { padding: 8px 10px; border-radius: var(--radius-md); color: var(--red); background: color-mix(in oklch, var(--red) 10%, transparent); font-size: 13px; }
@@ -1911,6 +1912,7 @@ pi-prime-panel { display: contents; }
 @media (max-width: 760px) {
   .machine-modal .panel-form input,
   .machine-modal .panel-form select,
+  .machine-modal .panel-form textarea,
   .machine-modal .machine-history-filters input,
   .machine-modal .machine-history-filters select { font-size: 16px; }
 }

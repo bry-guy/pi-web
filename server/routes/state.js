@@ -77,6 +77,7 @@ export function register(api, deps) {
       // Behind workspaced every new project gets its own worker; locally only with PI_PROJECTS_DIR.
       piProjectsEnabled: !!remoteState || !!piProjectsDir(),
       piProjects: remoteState ? remoteState.piProjects || [] : listPiProjects().map(({ name, path, repos }) => ({ name, path, repos })),
+      roles: remoteState?.roles || [],
       chats,
       endedChats: endedChats || [],
       remoteSessions: remoteSessions ? remoteSessions.list() : [],
