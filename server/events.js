@@ -6,6 +6,7 @@ export const CONTRACT_VERSION = 1;
 export class EventHub {
   constructor() {
     this.clients = new Set();
+    this.listeners = new Set();
     this.seq = 0;
     // Sessions whose turn runs on this pi-web (or one of its workers); a stream watched from another device is not one.
     this.localTurns = new Set();
@@ -19,7 +20,15 @@ export class EventHub {
     for (const write of this.clients) {
       try { write(frame); } catch { /* client gone; removed on close */ }
     }
+    for (const listener of this.listeners) {
+      try { listener(evt); } catch (error) { console.error("pi-web: an event listener failed", error); }
+    }
     return evt;
+  }
+  /** For code in this process: gets each event as an object, with or without a browser connected. */
+  listen(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
   addClient(write) {
     this.clients.add(write);

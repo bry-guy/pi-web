@@ -159,6 +159,7 @@ export const store = {
     rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
     graduateChat: null,      // { id, title }
+    push: { status: "loading", mode: "mine", busy: false, error: null, note: null }, // notifications on this device
     primes: [],              // prime-runner primes: { name, agent, project, description, model, schedule, timeZone, memory, workflows, running, pendingApprovals }
     primeRuns: [],
     buildId: null,

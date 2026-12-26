@@ -2,6 +2,7 @@ import { api, refreshState, refreshWorkers } from "./api.js";
 import { beginOperation, completeOperation } from "./operations.js";
 import { SHOW_HIDDEN_FILES_KEY, setHTML, store } from "./store.js";
 import { esc, icon } from "./shell.js";
+import { disablePush, enablePush, setPushMode, testPush } from "./push.js";
 import { operationFeedback, workerErrorMessage } from "./panel-utils.js";
 import { workerAction as runWorkerAction, workerCard } from "./workers.js";
 
@@ -14,6 +15,7 @@ const CATEGORIES = [
   ["sync", "Sync"],
   ["repositories", "Repositories"],
   ["defaults", "Defaults"],
+  ["notifications", "Notifications"],
   ["appearance", "Appearance"],
 ];
 // Pages under a category: not in the list, and their Back returns to the parent.
@@ -199,6 +201,10 @@ class PiSettings extends HTMLElement {
       for (const b of this.querySelectorAll("[data-theme-choice]")) b.setAttribute("aria-pressed", String(b === theme));
       return;
     }
+    if (e.target.closest("[data-act='toggle-push']")) { void (store.state.push.status === "on" ? disablePush() : enablePush()); return; }
+    if (e.target.closest("[data-act='test-push']")) { void testPush(); return; }
+    const pushMode = e.target.closest("[data-push-mode]");
+    if (pushMode) { void setPushMode(pushMode.dataset.pushMode); return; }
     if (e.target.closest("[data-act='toggle-hidden-files']")) {
       const show = store.state.showHiddenFiles === false;
       try { localStorage.setItem(SHOW_HIDDEN_FILES_KEY, String(show)); } catch { /* storage is optional */ }
@@ -489,6 +495,33 @@ class PiSettings extends HTMLElement {
       ${flow.error ? `<div class="provider-error">${esc(flow.error.message)}</div>` : ""}
     </div>`;
   }
+  notificationsPage() {
+    const { status, mode, busy, error, note } = store.state.push;
+    const on = status === "on";
+    const phone = /iPhone|iPad/.test(navigator.userAgent);
+    const sub = {
+      unsupported: phone ? "On an iPhone or iPad, add pi-web to your Home Screen from Safari's Share menu, then turn this on from there." : "This browser can't receive notifications.",
+      blocked: "Notifications are blocked for pi-web. Allow them in this device's settings, then reopen pi-web.",
+    }[status] || "Sent when pi-web isn't on screen here. Each device has its own setting.";
+    const modes = [["questions", "Questions"], ["mine", "My messages"], ["all", "Everything"]];
+    const detail = { questions: "Only when a session asks you something.", mine: "When a session asks you something, or finishes a turn you started from pi-web.", all: "When any session asks you something or finishes a turn, including on your machines." }[mode];
+    const off = busy ? "disabled" : "";
+    return `<section class="settings-section">
+        <div class="settings-card settings-card-spaced"><div class="settings-row">
+          <div class="sr-main"><div class="sr-title">Notify this device</div><div class="sr-sub">${sub}</div></div>
+          <button class="settings-switch" role="switch" data-act="toggle-push" aria-checked="${on}" aria-label="Notify this device" ${off || (["on", "off"].includes(status) ? "" : "disabled")}><span aria-hidden="true"></span></button>
+        </div>
+        ${on ? `<div class="settings-row">
+          <div class="sr-main"><div class="sr-title">Notify me about</div><div class="sr-sub">${detail}</div></div>
+          <div class="segmented" role="group" aria-label="Notify me about">${modes.map(([value, label]) => `<button data-push-mode="${value}" aria-pressed="${mode === value}" ${off}>${label}</button>`).join("")}</div>
+        </div>
+        <div class="settings-row">
+          <div class="sr-main"><div class="sr-title">Test</div><div class="sr-sub" role="status">${esc(note || "Sends one to this device now.")}</div></div>
+          <button class="btn btn-secondary" data-act="test-push" ${off}>Send</button>
+        </div>` : ""}</div>
+        ${error ? `<div class="provider-error" role="alert">${esc(error)}</div>` : ""}
+      </section>`;
+  }
   appearancePage() {
     return `<section class="settings-section">
         <div class="settings-card settings-card-spaced"><div class="settings-row">
@@ -700,6 +733,7 @@ class PiSettings extends HTMLElement {
       sync: () => this.syncPage(),
       repositories: () => this.repositoriesPage(),
       defaults: () => this.defaultsPage(),
+      notifications: () => this.notificationsPage(),
       appearance: () => this.appearancePage(),
       extensions: () => this.resourcesPage("extensions"),
       skills: () => this.resourcesPage("skills"),

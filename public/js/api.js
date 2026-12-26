@@ -155,6 +155,11 @@ export const api = {
     return fetch("/api/settings", { method: "POST", headers: { ...JH, ...(operationId ? { "x-pi-operation-id": operationId } : {}) }, body: JSON.stringify(patch || {}) }).then(j);
   },
   restore: id => fetch(`/api/sessions/${encodeURIComponent(id)}/restore`, { method: "POST", headers: JH, body: "{}" }).then(j),
+  pushKey: () => fetch("/api/push").then(j),
+  pushDevice: (subscription, mode) => fetch("/api/push/device", { method: "PUT", headers: JH, body: JSON.stringify({ subscription, mode }) }).then(j),
+  pushRemove: endpoint => fetch("/api/push/device", { method: "DELETE", headers: JH, body: JSON.stringify({ endpoint }) }).then(j),
+  pushPresence: (endpoint, visible) => fetch("/api/push/presence", { method: "POST", headers: JH, keepalive: true, body: JSON.stringify({ endpoint, visible }) }).then(j),
+  pushTest: endpoint => fetch("/api/push/test", { method: "POST", headers: JH, body: JSON.stringify({ endpoint }) }).then(j),
   removeProject: projectId => fetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }).then(j),
   endIdle: projectId => fetch(`/api/projects/${encodeURIComponent(projectId)}/end-idle`, { method: "POST", headers: JH, body: "{}" }).then(j),
   close: (id, operationId = null, kind = "session") => fetch(`/api/sessions/${id}/close`, { method: "POST", headers: { ...JH, ...(operationId ? { "x-pi-operation-id": operationId } : {}) }, body: JSON.stringify({ ...(operationId ? { operationId } : {}), kind }) }).then(j),
