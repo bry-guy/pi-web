@@ -42,7 +42,9 @@ test("ui-only mode serves an independent health endpoint and preview config", as
 test("ui-only mode serves the shell without constructing the application API", async () => {
   const shell = await fetch(`${base}/`);
   assert.equal(shell.status, 200);
-  assert.match(await shell.text(), /<pi-app>/);
+  const html = await shell.text();
+  assert.match(html, /<pi-app>/);
+  assert.ok(html.includes(`<meta name="pi-build" content="${BUILD_ID}">`), "the page names its build, so it can tell when a deploy replaced it");
 
   const api = await fetch(`${base}/api/health`);
   assert.equal(api.status, 404);

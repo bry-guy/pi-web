@@ -52,6 +52,8 @@ While a reply streams, the chat follows it only if you are at the bottom. Scroll
 
 Replies are shown word by word at an even pace, however unevenly the text arrives. When you come back to the app, what you missed plays from where you left off: the rest of the reply, then a queued message being delivered, then its answer. The chat stops scrolling once your old place reaches the top; the rest is already there below, and the arrow goes to the end. If you had scrolled up, nothing moves. With the system's Reduce Motion setting on, text appears as it arrives.
 
+After a deploy, coming back to the app loads the new version. If that would lose something (unsent text or images, a message still sending, an open dialog, file or settings page), or the deploy lands while you are using the app, a banner offers **Reload** instead.
+
 Each finished turn has one copy button, under its last reply, and your own messages have one too: with a mouse it appears on hover, on a phone it is always shown under replies and appears when you tap your own message. It copies that message's text (markdown for replies) and shows a check for a moment. Earlier replies in the same turn (notes between tool calls) have no copy button and sit closer together; when there are several, **Copy all N** next to the button copies every reply in the turn, separated by blank lines.
 
 Untitled chats are named by their first prompt. A chat or project session that was never prompted or named, and is not open, is left out of the sidebar; its file is kept.

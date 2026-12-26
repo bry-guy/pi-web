@@ -136,6 +136,11 @@ function addStaticRoutes(app, { uiOnly }) {
   // do not make node_modules generally web-accessible.
   app.get("/vendor/marked.umd.js", serveStatic({ root, path: "node_modules/marked/lib/marked.umd.js" }));
   app.get("/vendor/dompurify.min.js", serveStatic({ root, path: "node_modules/dompurify/dist/purify.min.js" }));
+  // The page carries the build it came from, so it can tell when it has outlived a deploy.
+  const page = readFileSync(path.join(root, "public/index.html"), "utf8")
+    .replace('<meta name="pi-build" content="">', () => `<meta name="pi-build" content="${BUILD_ID.replace(/[^\w.-]/g, "")}">`);
+  app.get("/", c => c.html(page));
+  app.get("/index.html", c => c.html(page));
   app.use("/*", serveStatic({ root: path.join(root, "public") }));
 }
 
