@@ -51,7 +51,7 @@ class PiApp extends HTMLElement {
         <div class="connection-status hidden" data-connection-status></div>
         <div class="app-toasts" data-toasts aria-live="polite"></div>
         <div class="update-prompt hidden" data-update-prompt>
-          <span>New pi update ready.</span><button class="update-btn" data-act="update">Reload</button>
+          <span>A new version of pi-web is ready.</span><button class="update-btn" data-act="update">Reload</button>
         </div>
         <pi-repo-picker></pi-repo-picker>
         <pi-session-picker></pi-session-picker>
@@ -82,9 +82,7 @@ class PiApp extends HTMLElement {
       }
       if (e.target.closest("[data-act='update']")) {
         e.preventDefault();
-        store.set({ updateAvailable: false });
-        if (typeof window.__piApplyUpdate === "function") window.__piApplyUpdate();
-        else location.reload();
+        location.reload();
       }
     });
     // Phone in landscape: tapping the transcript slides the header and composer away for reading,

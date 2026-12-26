@@ -17,8 +17,6 @@ import { store } from "./store.js";
 import { startPush } from "./push.js";
 import { openSavedSelectionEarly, restoreLastSelection, selectChat, selectSession, selectSessionById, urlSessionId, mobile, restoreUrl } from "./shell.js";
 
-let updateReloadRequested = false;
-
 async function loadUiConfig() {
   try {
     const boot = globalThis.__piBoot?.uiConfig;
@@ -36,23 +34,14 @@ async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
   try {
     const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
-    const announceUpdate = worker => {
-      if (navigator.serviceWorker.controller && worker) store.set({ updateAvailable: true });
-    };
-    if (registration.waiting) announceUpdate(registration.waiting);
+    // The worker always fetches from the network first, so a new one can take over without a reload.
+    const takeOver = worker => { if (navigator.serviceWorker.controller) worker?.postMessage({ type: "SKIP_WAITING" }); };
+    takeOver(registration.waiting);
     registration.addEventListener("updatefound", () => {
       const worker = registration.installing;
       worker?.addEventListener("statechange", () => {
-        if (worker.state === "installed") announceUpdate(worker);
+        if (worker.state === "installed") takeOver(worker);
       });
-    });
-    window.__piApplyUpdate = () => {
-      updateReloadRequested = true;
-      registration.waiting?.postMessage({ type: "SKIP_WAITING" });
-      if (!registration.waiting) location.reload();
-    };
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (updateReloadRequested) location.reload();
     });
   } catch {
     // The app remains fully usable when service workers are unavailable.

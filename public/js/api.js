@@ -56,6 +56,7 @@ export const api = {
   sleepWorkspace: name => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/sleep`, { method: "POST", headers: JH, body: "{}" }).then(j),
   deleteWorkspace: (name, purge = false) => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}${purge ? "?purge=1" : ""}`, { method: "DELETE" }).then(j),
   resetWorkspace: (name, confirm) => fetch(`/api/remote-workspaces/${encodeURIComponent(name)}/reset`, { method: "POST", headers: JH, body: JSON.stringify({ confirm }) }).then(j),
+  uiHealth: () => fetchWithTimeout("/ui-health", { cache: "no-store" }, 8_000).then(j),
   health: () => fetchWithTimeout(`/api/health?probe=${Date.now()}`, { cache: "no-store" }, 8_000).then(j),
   logs: (limit = 500) => fetch(`/api/logs?limit=${encodeURIComponent(limit)}`, { cache: "no-store" }).then(j),
   authStart: (providerId, type) => fetch(`/api/providers/${encodeURIComponent(providerId)}/login`, { method: "POST", headers: JH, body: JSON.stringify({ type }) }).then(j),
@@ -424,17 +425,47 @@ function scheduleRecovery(delay) {
   }, delay);
 }
 
+// --- App version ---
+const RELOADED_FOR = "pi-web:reloaded-for";
+const RETURN_MS = 15_000;
+let returnedAt = 0;
+
+/** What a reload would throw away: unsent text or images, a message on its way, an open dialog, file or settings page. */
+function reloadLosesWork() {
+  const s = store.state;
+  return s.view !== "chat" || !!s.filePath || !!globalThis.document?.body?.classList.contains("modal-open")
+    || Object.keys(s.drafts).some(id => store.hasDraft(id))
+    // With no conversation open, what is typed exists only in its field.
+    || [...globalThis.document?.querySelectorAll("textarea:not([aria-hidden]), input:not([type=file])") || []].some(field => field.value !== field.defaultValue)
+    || Object.values(s.transcripts).some(t => t?.records?.some(record => record.pending));
+}
+
+/** After a deploy, reloads on return to the app when nothing is lost; otherwise offers the reload. */
+async function checkVersion() {
+  const own = globalThis.document?.querySelector('meta[name="pi-build"]')?.content;
+  if (!own) return false;
+  const latest = await api.uiHealth().then(health => health?.buildId, () => null);
+  if (!latest || latest === own) return false;
+  // Reloading twice for one version means the page still comes from a cache: ask instead of looping.
+  let tried = true;
+  try { tried = sessionStorage.getItem(RELOADED_FOR) === latest; } catch {}
+  if (tried || Date.now() - returnedAt > RETURN_MS || reloadLosesWork()) {
+    store.set({ updateAvailable: true });
+    return false;
+  }
+  try { sessionStorage.setItem(RELOADED_FOR, latest); } catch { return false; }
+  reloadIssued = true;
+  location.reload();
+  return true;
+}
+
 async function recoverConnection() {
   if (reloadIssued || recoveryInFlight || globalThis.navigator?.onLine === false) return;
   recoveryInFlight = true;
   try {
     const health = await api.health();
     if (!health?.ok) throw new Error("health check failed");
-    if (store.state.buildId && health.buildId && health.buildId !== store.state.buildId) {
-      reloadIssued = true;
-      location.reload();
-      return;
-    }
+    if (await checkVersion()) return;
     // Same guard as the 3.5s refresh timer: don't rewrite state under an open picker or confirm.
     if (!store.state.sessionPicker && !store.state.confirm) await refreshState();
     stopRecovery();
@@ -467,6 +498,7 @@ export function resumeConnection() {
     return;
   }
   store.set({ offline: false });
+  returnedAt = Date.now();
   connectSSE();
   void recoverConnection();
 }
