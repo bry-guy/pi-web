@@ -1356,13 +1356,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   });
   const work = () => root.querySelector("pi-sidebar .work-list");
   const labels = () => [...work().querySelectorAll(".row.project .lbl")].map(label => label.textContent);
+  const machineLabels = () => [...work().querySelectorAll(".row.machine .lbl")].map(label => label.textContent);
   assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "local projects step aside when machines are active");
-  assert.deepEqual(labels(), ["demo", "eco", "extra-proj", "pi-web-ecosystem", "No project", "1 project with nothing open"], "each project once, busy ones first");
+  assert.deepEqual(labels(), ["extra-proj", "pi-web-ecosystem"], "only projects with open sessions appear in Projects");
+  assert.deepEqual(machineLabels(), ["readonly-box", "tau"], "connected machines appear under Machines, even when idle");
   assert.equal(work().querySelectorAll("button:not(.row-close)").length, 0, "rows carry no controls");
-  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
   const ecoRow = work().querySelector("[data-act='remote-row'][data-id='rs-eco']");
   assert.ok(ecoRow);
   assert.doesNotMatch(ecoRow.getAttribute("title") || "", /\/|~/, "remote row tooltip omits filepath");
+  // Collapsing a section hides its rows and shows a rollup status dot when active.
+  work().querySelector("[data-key='sec:projects']").click();
+  assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"), null);
+  work().querySelector("[data-key='sec:projects']").click();
+  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"));
   // Remote/archived headers and machine panel rows omit filepaths.
   store.set({ view: "chat", remoteSessionId: "rs-home", remoteSessionMeta: null, archivedSession: null, chatId: null, sessionId: null, projectId: null });
   assert.doesNotMatch(root.querySelector("pi-header .workspace-trigger").textContent, /~/, "remote chat header omits filepath");
@@ -1409,14 +1415,29 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     unread: Object.fromEntries(Object.entries(store.state.unread).filter(([k]) => k !== "rs-home" && k !== "rs-ad-hoc")),
     remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-ad-hoc" ? { ...r, streaming: false } : r),
   });
-  work().querySelector("[data-key='work:']").click();
   const idleRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
   assert.equal(idleRow.firstElementChild.className, "live-dot");
   assert.equal(idleRow.firstElementChild.getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
-  work().querySelector("[data-key='work:']").click();
+  work().querySelector("[data-key='machine:tau']").click();
+  assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-home']"), null);
+  work().querySelector("[data-key='machine:tau']").click();
+  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-home']"));
+  store.set({ query: "homelab" });
+  assert.ok(work().querySelector("[data-act='open-idle-project'][data-project='homelab']"), "search surfaces idle projects");
   store.set({ query: "eco" });
   assert.deepEqual([side("work").hidden, side("chats").hidden], [false, false]);
   store.set({ query: "" });
+
+  // Browse panel exposes closed sessions, all projects (including idle), and machines.
+  root.querySelector("pi-sidebar [data-act='open-browse']").click();
+  const browsePanel = root.querySelector("pi-browse-panel");
+  assert.ok(browsePanel.querySelector(".browse-panel"), "Browse panel opens");
+  browsePanel.querySelector("[data-browse-tab='projects']").click();
+  assert.match(browsePanel.textContent, /homelab/, "idle project is reachable from Browse -> Projects");
+  browsePanel.querySelector("[data-browse-tab='machines']").click();
+  assert.match(browsePanel.textContent, /readonly-box/, "idle machine is reachable from Browse -> Machines");
+  browsePanel.querySelector("[data-act='close']").click();
+  assert.equal(store.state.browsePanel, null);
 
   // New: only what can run the project is offered, one start at a time, and the typed message follows once it is online.
   const machineFetch = globalThis.fetch;
@@ -1481,8 +1502,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   {
     const { remoteSessions } = store.state;
     store.set({ remoteSessions: [{ id: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null }] });
-    store.state.openTree["work:"] = true;
-    store.notify("state");
+    store.setOpenTree("machine:tau", true);
     const row = root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-loose']");
     assert.match(row.textContent, /Scratch/);
     assert.doesNotMatch(row.textContent, /dev\/thing/);
@@ -2377,21 +2397,30 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     dom.setNarrowViewport(false);
   }
 
-  // Assistant messages linking local file:// documents render clickable Open + Download attachment cards.
+  // Ordinary file:// links stay inline without card spam; explicit ?attach links render Open + Download cards.
   {
     const { store } = await import("../public/js/store.js");
     const activeId = store.activeKey();
     assert.ok(activeId, "an active session is open");
+    store.transcript(activeId).records = [{
+      id: "att-plain",
+      role: "assistant",
+      text: "Edited [index.ts](file:///Users/brain/dev/pi-reload-all/index.ts).",
+      at: Date.now(),
+    }];
+    store.notify("transcript");
+    assert.equal(root.querySelector(".file-attachment"), null, "ordinary file:// prose links do not generate attachment cards");
+
     const rec = {
       id: "att-1",
       role: "assistant",
-      text: "Open [deck.html](file:///Users/brain/dev/facts/docs/deck.html) right here.",
+      text: "Open [deck.html](file:///Users/brain/dev/facts/docs/deck.html?attach) right here.",
       at: Date.now(),
     };
     store.transcript(activeId).records = [rec];
     store.notify("transcript");
     const card = root.querySelector(".file-attachment");
-    assert.ok(card, "file attachment card is rendered for file:// links");
+    assert.ok(card, "file attachment card is rendered for opted-in ?attach file:// links");
     assert.equal(card.querySelector(".file-attachment-name")?.textContent, "deck.html");
     assert.equal(card.querySelector(".file-attachment-ext")?.textContent, "HTML");
     const openLink = card.querySelector(".file-attachment-btn.primary");

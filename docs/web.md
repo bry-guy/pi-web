@@ -104,13 +104,15 @@ When Pi or an extension asks something (`ask_user_question`, a confirmation, a v
 
 A switch at the top shows **Work** or **Chats**; a dot on the other one means something there is waiting for you. Search looks through both.
 
-- **Work** starts with **Active**: sessions waiting for an answer, with an unread reply, or running. **Projects** then lists each project once, with its open sessions from every machine and role. **Past sessions** opens the project's history.
+- **Work** groups your live open sessions into collapsible **Projects**, **Machines**, and **Primes** sections (each persists its collapsed state and shows a rollup status dot when collapsed). **Projects** only lists projects that currently have open sessions; **Machines** lists connected machines (including idle ones) and holds their unattached open sessions. Finishing a turn never closes a session or moves it to history — only closing or exiting it does.
 - Rows carry only the session's name. The title bar says which machine or role runs it, and its **⋯** menu closes it. A mouse also gets a close button on hover; on a phone, swipe the row left.
-- The machines at the bottom open their history and sign-ins.
+- The **Browse** button next to **New** opens closed sessions (chats and machine history), all projects (including ones with nothing open), all machines, and primes. The machine chips at the bottom remain a quick shortcut into each machine's history, sign-ins, and new session modal.
 
 On a phone, drag from the left edge to pull the sidebar out. Switching conversations there adds no Back step, so Back only closes what is on top (a file, steps, settings). On a desktop, Back and Forward move between conversations.
 
-**New** starts everything: say what you want, choose **Just a chat** or a project, then where it runs. Only machines that can start sessions in that project, and the project's roles, are offered. Each project remembers its last choice.
+**New** starts everything: say what you want, choose **Just a chat**, a project, or **Machine**, then where it runs. Only machines that can start sessions in that project, and the project's roles, are offered. Each project remembers its last choice. Footer links inside **New** add a project or open machine sync setup.
+
+Assistant replies rewrite local `file://` and home/tmp paths to clickable session file links; Open/Download attachment cards appear only when a link explicitly opts in with `?attach` or `?download`.
 
 ## Roles
 

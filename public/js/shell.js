@@ -2,7 +2,8 @@ import { api, openTranscript, primeTranscriptLoading, refreshState, transcriptLo
 import { activeOperations, beginOperation, completeOperation, operationForScope, operationHint } from "./operations.js";
 import { setHTML, store, toast } from "./store.js";
 import { hasChoices, openNew } from "./new-panel.js";
-import { chatGroups, roleName, runTitle, workModel } from "./sidebar-model.js";
+import { openBrowse } from "./browse-panel.js";
+import { chatGroups, itemState, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
 
@@ -61,6 +62,7 @@ export const icon = name => {
     more: '<circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/>',
     refresh: '<path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6L16.5 7"/><path d="M16.5 3.5V7H13"/>',
     file: '<path d="M5.5 3.5h5.8L15 7.2v9.3a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 16.5v-11.5A1.5 1.5 0 0 1 5.5 3.5Z"/><path d="M11 3.5v4h4"/>',
+    history: '<path d="M10 6v4.2l2.8 1.8"/><path d="M4.2 10a5.8 5.8 0 1 0 1.3-3.7"/><path d="M3.5 3.8v2.8h2.8"/>',
     download: '<path d="M10 3.5v9"/><path d="m6.5 9.5 3.5 3.5 3.5-3.5"/><path d="M4 15.5h12"/>',
     externalLink: '<path d="M11.5 4H16v4.5"/><path d="M16 4 9.5 10.5"/><path d="M14 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V7.5A1.5 1.5 0 0 1 5 6h3.5"/>',
   };
@@ -634,10 +636,16 @@ class PiSidebar extends HTMLElement {
       requestAnimationFrame(() => this.querySelector(".rail-search")?.focus());
     }
     else if (act === "chats-menu") openChatsMenu();
+    else if (act === "open-browse") openBrowse({ tab: store.state.sideTab === "chats" ? "closed" : "closed" });
+    else if (act === "browse-search") openBrowse({ tab: "closed", q: store.state.query || "" });
+    else if (act === "open-idle-project") openNew({ project: t.dataset.project });
+    else if (act === "restore-chat-row") {
+      const id = t.dataset.id;
+      if (id) void restoreConversation(id).then(res => { if (res) selectChat(id); });
+    }
     else if (act === "side") store.set({ sideTab: t.dataset.side });
     else if (act === "work-toggle") {
-      store.state.openTree[t.dataset.key] = t.dataset.open !== "1";
-      store.notify("state");
+      store.setOpenTree(t.dataset.key, t.dataset.open !== "1");
     }
     else if (act === "new-chat" && hasChoices()) openNew();
     else if (act === "new-chat") newChat().catch(err => store.setError(`Could not create chat: ${err.message || err}`));
@@ -720,6 +728,7 @@ class PiSidebar extends HTMLElement {
           <button class="mini-logo" data-act="collapse" title="Expand sidebar">π</button>
           <div class="mini-gap"></div>
           <button class="mini-btn cta-plus" data-act="new-chat" title="New" aria-label="New">${icon("plus")}</button>
+          <button class="mini-btn quiet" data-act="open-browse" title="Browse closed &amp; all" aria-label="Browse closed sessions and all items">${icon("history")}</button>
           <button class="mini-btn quiet" data-act="search" title="Search sessions" aria-label="Search sessions">${icon("search")}</button>
           <div class="mini-flex"></div>
           <button class="mini-btn quiet" data-act="settings" title="Settings">${icon("settings")}</button>
@@ -732,7 +741,10 @@ class PiSidebar extends HTMLElement {
           <button class="ghost-btn rail-mobile-close" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">${icon("close")}</button>
         </div>
         <div class="rail-actions">
-          <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New</span></button>
+          <div class="rail-cta-row">
+            <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New</span></button>
+            <button class="rail-cta rail-cta-icon" data-act="open-browse" title="Closed sessions, projects, machines &amp; primes" aria-label="Browse closed sessions and all items">${icon("history")}</button>
+          </div>
           <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
         </div>
         <div class="side-switch segmented" role="group" aria-label="Show">
@@ -746,7 +758,7 @@ class PiSidebar extends HTMLElement {
               <div class="projects-list"></div>
             </div>
             <div class="primes-section" hidden>
-              <div class="sec-head"><div class="sec-label">Primes</div></div>
+              <div class="primes-head"></div>
               <div class="primes-list"></div>
             </div>
           </div>
@@ -824,16 +836,21 @@ class PiSidebar extends HTMLElement {
         this.renderProjectRow(p, { q, out: projRows });
       }
     }
-    this.renderWork(q, machinesMode ? nonPrimeProjects : []);
+    this.renderWork(q, machinesMode ? nonPrimeProjects : [], machinesMode);
     this.renderChats(q);
     const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
     const primeRows = [];
+    let primeState = "";
+    let primeCount = 0;
     for (const p of s.primes || []) {
       const name = p.name || p.agent;
       if (!name || (q && !fuzzyMatch(name, q))) continue;
+      primeCount++;
       const sel = s.primePanelAgent === name || activePrime?.prime?.agent === name;
       const running = !!p.running;
       const waiting = (p.pendingApprovals || 0) > 0;
+      if (waiting) primeState = "waiting";
+      else if (running && primeState !== "waiting") primeState = "streaming";
       const dotLabel = waiting ? "Pending approval" : running ? "Running" : "";
       const dotStyle = streamingPhaseStyle(`prime:${name}`, running && !waiting, p.updatedAt);
       primeRows.push(`<div class="row-wrap" style="margin-top:1px">
@@ -845,12 +862,25 @@ class PiSidebar extends HTMLElement {
     }
     const primeSection = this.querySelector(".primes-section");
     if (primeSection) primeSection.hidden = primeRows.length === 0;
+    const primesOpen = !!q || (s.openTree["sec:primes"] ?? true);
+    const primeHead = this.querySelector(".primes-head");
+    if (primeHead) setHTML(primeHead, primeRows.length ? this.sectionHeader("sec:primes", "Primes", { open: primesOpen, state: primeState, count: primeCount }) : "");
     const primeList = this.querySelector(".primes-list");
-    if (primeList) setHTML(primeList, primeRows.join(""));
+    if (primeList) {
+      primeList.hidden = !primesOpen;
+      setHTML(primeList, primeRows.join(""));
+    }
     const projectsSection = this.querySelector(".projects-section");
     if (projectsSection) projectsSection.hidden = machinesMode;
     setHTML(this.querySelector(".projects-list"), projRows.join(""));
     this.renderSides(q);
+  }
+
+  sectionHeader(key, label, { open, state = "", count = 0 } = {}) {
+    const dotLabel = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state] || "";
+    const dot = !open && state ? `<span class="live-dot" role="img" aria-label="${dotLabel}"></span>` : "";
+    const badge = !open && count ? `<span class="count">${count}</span>` : "";
+    return `<div class="sec-head sec-toggle ${!open ? state : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="sec-label">${esc(label)}</span>${dot}${badge}</div>`;
   }
 
   /** One conversation, by name only: the title bar says which machine or role runs it. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
@@ -859,7 +889,7 @@ class PiSidebar extends HTMLElement {
     const act = { remote: "remote-row", session: "session-row", chat: "chat-row" }[item.kind];
     const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
     const closing = closesInFlight.has(item.id);
-    const state = item.waiting ? "waiting" : item.streaming ? "streaming" : item.unread ? "unread" : "";
+    const state = itemState(item);
     const dot = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state];
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
@@ -869,43 +899,83 @@ class PiSidebar extends HTMLElement {
     </div></div>`;
   }
 
-  renderWork(q, legacyProjects) {
+  renderWork(q, legacyProjects, machinesMode = false) {
     const s = store.state;
-    const { projects, active } = workModel(s, { legacyProjects, hidden: unlisted, streaming: id => store.transcript(id).streaming });
+    const { projects, idleProjects, machines, active } = workModel(s, {
+      legacyProjects,
+      includeLegacy: !machinesMode,
+      hidden: unlisted,
+      streaming: id => store.transcript(id).streaming,
+    });
     this.workNeedsYou = active.some(item => item.waiting || item.unread);
     const out = [];
-    if (active.length && !q) out.push(`<div class="sec-head"><div class="sec-label">Active</div></div>`, ...active.map(item => this.conversationRow(item)));
-    const shown = projects.map(p => {
-      const direct = !q || fuzzyMatch(p.name || "No project", q);
+
+    const shownProjects = projects.map(p => {
+      const direct = !q || fuzzyMatch(p.name, q);
       return { ...p, items: direct ? p.items : p.items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q)), direct };
-    }).filter(p => p.items.length || (p.name && p.direct));
-    const busy = shown.filter(p => p.items.length);
-    const idle = shown.filter(p => !p.items.length);
-    if (shown.length) out.push(`<div class="sec-head"><div class="sec-label">Projects</div></div>`);
-    const row = p => {
-      const key = `work:${p.name || ""}`;
-      const holdsActive = p.items.some(item => item.id === store.activeKey());
-      // The open conversation's project starts expanded; the user's own choice then wins.
-      const open = !!q || (s.openTree[key] ?? holdsActive);
-      out.push(`<div class="row-wrap"><div class="row project" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
-        <span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(p.name || "No project")}</span>${p.items.length ? `<span class="count">${p.items.length}</span>` : ""}</div></div>`);
-      if (!open) return;
-      out.push(...p.items.map(item => this.conversationRow(item, { nested: true })));
-      const past = p.name && (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
-      if (past && !q) out.push(`<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>`);
-    };
-    busy.forEach(row);
-    if (idle.length) {
-      const open = !!q || !!s.openTree["work-idle"];
-      if (!q) out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="work-idle" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">${idle.length} project${idle.length === 1 ? "" : "s"} with nothing open</span></div></div>`);
-      if (open) idle.forEach(row);
+    }).filter(p => p.items.length > 0);
+    const matchedIdleProjects = q ? idleProjects.filter(name => fuzzyMatch(name, q)) : [];
+
+    if (shownProjects.length || matchedIdleProjects.length) {
+      const projectsOpen = !!q || (s.openTree["sec:projects"] ?? true);
+      const projectItems = shownProjects.flatMap(p => p.items);
+      out.push(this.sectionHeader("sec:projects", "Projects", { open: projectsOpen, state: rollupState(projectItems), count: projectItems.length }));
+      if (projectsOpen) {
+        for (const p of shownProjects) {
+          const key = `work:${p.name}`;
+          const open = !!q || (s.openTree[key] ?? true);
+          const groupState = !open ? rollupState(p.items) : "";
+          const groupDot = groupState ? `<span class="live-dot" role="img" aria-label="${groupState === "waiting" ? "Waiting for your answer" : groupState === "streaming" ? "Running" : "Unread reply"}"></span>` : "";
+          out.push(`<div class="row-wrap"><div class="row project ${groupState}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
+            <span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(p.name)}</span>${groupDot}<span class="count">${p.items.length}</span></div></div>`);
+          if (!open) continue;
+          out.push(...p.items.map(item => this.conversationRow(item, { nested: true })));
+          const past = (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
+          if (past && !q) out.push(`<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>`);
+        }
+        for (const name of matchedIdleProjects) {
+          out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" data-act="open-idle-project" data-project="${esc(name)}"><span class="lbl">${esc(name)}</span><span class="count">New</span></div></div>`);
+        }
+      }
     }
+
+    const shownMachines = machines.map(m => {
+      const direct = !q || fuzzyMatch(m.device, q);
+      return { ...m, items: direct ? m.items : m.items.filter(item => fuzzyMatch(item.title, q)), direct };
+    }).filter(m => !q || m.direct || m.items.length > 0);
+
+    if (shownMachines.length) {
+      const machinesOpen = !!q || (s.openTree["sec:machines"] ?? true);
+      const machineItems = shownMachines.flatMap(m => m.items);
+      out.push(this.sectionHeader("sec:machines", "Machines", { open: machinesOpen, state: rollupState(machineItems), count: machineItems.length }));
+      if (machinesOpen) {
+        for (const m of shownMachines) {
+          if (m.items.length === 0) {
+            const sub = m.online ? (m.allCount ? `${m.allCount}` : "idle") : "offline";
+            out.push(`<div class="row-wrap"><div class="row machine quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}"><span class="machine-dot ${m.online ? "online" : "offline"}" aria-hidden="true"></span><span class="lbl">${esc(m.device)}</span><span class="count">${esc(sub)}</span></div></div>`);
+            continue;
+          }
+          const key = `machine:${m.device}`;
+          const open = !!q || (s.openTree[key] ?? true);
+          const groupState = !open ? rollupState(m.items) : "";
+          const groupDot = groupState ? `<span class="live-dot" role="img" aria-label="${groupState === "waiting" ? "Waiting for your answer" : groupState === "streaming" ? "Running" : "Unread reply"}"></span>` : "";
+          out.push(`<div class="row-wrap"><div class="row machine ${groupState}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
+            <span class="caret">${icon("chevronRight")}</span><span class="machine-dot ${m.online ? "online" : "offline"}" aria-hidden="true"></span><span class="lbl">${esc(m.device)}</span>${groupDot}<span class="count">${m.items.length}</span></div></div>`);
+          if (!open) continue;
+          out.push(...m.items.map(item => this.conversationRow(item, { nested: true })));
+        }
+      }
+    }
+
+    if (q) {
+      out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="browse-search"><span class="lbl">Search closed sessions…</span></div></div>`);
+    }
+
     setHTML(this.querySelector(".work-list"), out.join(""));
 
-    const devices = new Set([...(s.remoteMachines || []).map(m => m.device), ...(s.remoteSessions || []).map(r => r.device)]);
     const foot = this.querySelector(".machines-foot");
-    foot.hidden = devices.size === 0;
-    setHTML(foot, [...devices].sort().map(device => `<button class="machine-chip" data-act="machine-history" data-device="${esc(device)}" title="Past sessions and sign-ins on ${esc(device)}"><i aria-hidden="true"></i>${esc(device)}</button>`).join(""));
+    foot.hidden = machines.length === 0;
+    setHTML(foot, machines.map(m => `<button class="machine-chip ${m.online ? "online" : "offline"}" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}"><i aria-hidden="true"></i>${esc(m.device)}</button>`).join(""));
   }
 
   renderChats(q) {
@@ -917,6 +987,15 @@ class PiSidebar extends HTMLElement {
       const more = heading === "Older" && !q && !s.openTree["chats-older"];
       if (more) out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="work-toggle" data-key="chats-older" data-open="0"><span class="lbl">${list.length} older chat${list.length === 1 ? "" : "s"}</span></div></div>`);
       else out.push(`<div class="sec-head"><div class="sec-label">${heading}</div></div>`, ...list.map(chat => this.conversationRow(chat)));
+    }
+    if (q) {
+      const closedMatches = (s.endedChats || []).filter(chat => fuzzyMatch(chat.title, q));
+      if (closedMatches.length) {
+        out.push(`<div class="sec-head"><div class="sec-label">Closed chats</div></div>`);
+        for (const chat of closedMatches) {
+          out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="restore-chat-row" data-id="${esc(chat.id)}"><span class="lbl">${esc(chat.title)}</span><span class="count">Open</span></div></div>`);
+        }
+      }
     }
     setHTML(this.querySelector(".chats-list"), out.join(""));
   }

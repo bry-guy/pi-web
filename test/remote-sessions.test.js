@@ -404,3 +404,53 @@ test("remote sessions proxy GET /sessions/:id/file via read_file op with sandbox
     await new Promise(r => server.close(r));
   }
 });
+
+test("remote sessions broadcast streaming on turn_start and do not hijack non-remote close requests", async () => {
+  const relay = await startFakeRelay("ctrl-tok");
+  relay.setSessions([{ sessionId: "r-status", hostId: "h-1", device: "tau", cwd: "/home/brain", streaming: false }]);
+  const hub = new EventHub();
+  const frames = [];
+  hub.addClient(frame => { if (frame.startsWith("id:")) frames.push(JSON.parse(frame.split("\ndata: ")[1])); });
+  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, log: () => {} });
+  const app = new Hono();
+  registerRemoteSessionRoutes(app, rs);
+  let fallbackClosed = false;
+  app.post("/sessions/:id/close", c => {
+    fallbackClosed = true;
+    return c.json({ ok: true, local: true });
+  });
+  rs.start();
+
+  try {
+    for (let i = 0; i < 60 && !rs.owns("r-status"); i++) await new Promise(r => setTimeout(r, 15));
+    assert.equal(rs.owns("r-status"), true);
+
+    frames.length = 0;
+    relay.emitEvent("r-status", { type: "turn_start" });
+    for (let i = 0; i < 40 && !frames.some(e => e.type === "remote_sessions" && e.sessions?.[0]?.streaming); i++) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const snap = frames.find(e => e.type === "remote_sessions" && e.sessions?.[0]?.streaming);
+    assert.ok(snap, "turn_start broadcasts updated remote_sessions with streaming: true");
+
+    const localRes = await app.request("/sessions/r-status/close", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "session" }),
+    });
+    assert.equal(localRes.status, 200);
+    assert.equal(fallbackClosed, true);
+    assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-status/close"), false);
+
+    const remoteRes = await app.request("/sessions/r-status/close", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "remote" }),
+    });
+    assert.equal(remoteRes.status, 200);
+    assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-status/close"), true);
+  } finally {
+    rs.stop();
+    await relay.close();
+  }
+});

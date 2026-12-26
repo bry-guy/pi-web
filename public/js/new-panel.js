@@ -1,6 +1,6 @@
 // The one place to start anything: a chat, a session on a machine, or a role's run.
 import { api, refreshState } from "./api.js";
-import { esc, icon, newChat, openSpawnedRemoteSession, selectSession } from "./shell.js";
+import { esc, icon, newChat, newPiProject, openSpawnedRemoteSession, selectSession } from "./shell.js";
 import { NO_PROJECT, targetsFor } from "./sidebar-model.js";
 import { setHTML, store, toast } from "./store.js";
 
@@ -100,6 +100,12 @@ class PiNewPanel extends HTMLElement {
     else if (act === "target") store.set({ newPanel: { ...store.state.newPanel, target: t.dataset.target } });
     else if (act === "more") { this.allProjects = true; this.render(); }
     else if (act === "role-details") store.set({ newPanel: null, rolePanel: t.dataset.id });
+    else if (act === "add-project") {
+      store.set({ newPanel: null });
+      if (store.state.piProjectsEnabled) void newPiProject();
+      else store.set({ repoPickerOpen: true, drawerOpen: false });
+    }
+    else if (act === "connect-machine") store.set({ newPanel: null, view: "settings", settingsCategory: "sync", drawerOpen: false });
   }
 
   async loadModels(target) {
@@ -183,7 +189,7 @@ class PiNewPanel extends HTMLElement {
     if (project && project !== NO_PROJECT && !shown.includes(project)) shown.push(project);
     const off = this.busy ? "disabled" : "";
     const chip = (value, label, on) => `<button type="button" class="choice-chip" data-act="about" data-project="${esc(value)}" aria-pressed="${on}" ${off}>${esc(label)}</button>`;
-    setHTML(this.querySelector("[data-about]"), `<div class="choice-label">About</div><div class="choice-chips">${chip("", "Just a chat", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}${hasMachines ? chip(NO_PROJECT, "No project", project === NO_PROJECT) : ""}</div>`);
+    setHTML(this.querySelector("[data-about]"), `<div class="choice-label">About</div><div class="choice-chips">${chip("", "Just a chat", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}${hasMachines ? chip(NO_PROJECT, "Machine", project === NO_PROJECT) : ""}</div>`);
 
     const targets = targetsFor(store.state, project);
     const target = this.target();
@@ -196,7 +202,7 @@ class PiNewPanel extends HTMLElement {
     if (target?.kind === "role" && this.models.target !== target.id) void this.loadModels(target);
     const models = target?.kind === "role" ? this.models.list : [];
     setHTML(this.querySelector("[data-model]"), !models.length ? "" : `<label class="field"><span>Model</span><select name="model"><option value="">Role default</option>${models.map(m => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}</select></label>`);
-    setHTML(this.querySelector("[data-actions]"), `${this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : ""}<div class="panel-actions">${this.busy ? `<span class="panel-hint" role="status">${esc(this.busy)}</span>` : ""}<button type="submit" class="btn btn-primary" ${this.busy || (project && !target) ? "disabled" : ""}>Start</button></div>`);
+    setHTML(this.querySelector("[data-actions]"), `${this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : ""}<div class="panel-actions">${this.busy ? `<span class="panel-hint" role="status">${esc(this.busy)}</span>` : ""}<button type="submit" class="btn btn-primary" ${this.busy || (project && !target) ? "disabled" : ""}>Start</button></div><div class="new-panel-foot"><button type="button" class="link-btn" data-act="add-project">Add project…</button><button type="button" class="link-btn" data-act="connect-machine">Connect machine…</button></div>`);
     this.querySelector("[name='task']").disabled = !!this.busy;
   }
 }

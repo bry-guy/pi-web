@@ -7,9 +7,9 @@ const SYSTEM_EDGE = 24;
 const EDGE = 40;
 const LOCK = 8;
 const FLICK = 0.4; // px per ms
-const CLOSE_ROW = 96;
+const CLOSE_ROW = 84;
 
-const modalOpen = s => !!(s.logsOpen || s.sessionPicker || s.repoPickerOpen || s.confirm || s.stepsTurn || s.newPanel || s.rolePanel || s.machinePanel || s.graduateChat || s.projectMenu || s.primePanelAgent);
+const modalOpen = s => !!(s.logsOpen || s.sessionPicker || s.repoPickerOpen || s.confirm || s.stepsTurn || s.newPanel || s.browsePanel || s.rolePanel || s.machinePanel || s.graduateChat || s.projectMenu || s.primePanelAgent);
 
 /** `root` holds the whole app, `rail()` returns the drawer. */
 export function installGestures(root, rail) {
@@ -50,7 +50,7 @@ export function installGestures(root, rail) {
       // A tap on a control there must still work, so only the bare edge is refused.
       if (x <= SYSTEM_EDGE && e.cancelable && !e.target.closest?.("button, a, [role='button'], [data-act]")) e.preventDefault();
     }
-    if (kind) drag = { kind, row, x, y, dx: 0, at: performance.now(), width: rail()?.offsetWidth || 300, locked: false };
+    if (kind) drag = { kind, row, rowId: row?.dataset?.id || null, x, y, dx: 0, at: performance.now(), width: rail()?.offsetWidth || 300, locked: false };
   }, { passive: false });
 
   root.addEventListener("touchmove", e => {
@@ -85,8 +85,10 @@ export function installGestures(root, rail) {
     drag = null;
     if (!d?.locked) return;
     if (d.kind === "row") {
-      const close = d.row.querySelector(".row-close");
-      resetRow(d.row);
+      const liveRow = d.row?.isConnected ? d.row : (d.rowId ? root.querySelector(`.row.conversation[data-id="${CSS.escape ? CSS.escape(d.rowId) : d.rowId}"]`) : null);
+      const close = (liveRow || d.row)?.querySelector(".row-close");
+      if (d.row) resetRow(d.row);
+      if (liveRow && liveRow !== d.row) resetRow(liveRow);
       if (-d.dx >= CLOSE_ROW) close?.click();
       return;
     }

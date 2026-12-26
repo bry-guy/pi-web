@@ -23,7 +23,7 @@ function escapeText(value) {
 const PLAIN_PATH = /^\/(?:home|Users|tmp|private\/tmp)\/[^/]/;
 const MAY_LINK_FILES = /file:\/\/|\]\(\s*<?\/(?:home|Users|tmp|private\/tmp)\//i;
 
-export function parseFileHref(href) {
+function parseFileUrl(href) {
   let raw = String(href || "").trim();
   if (PLAIN_PATH.test(raw)) raw = `file://${raw}`;
   if (!/^file:\/\//i.test(raw)) return null;
@@ -33,10 +33,24 @@ export function parseFileHref(href) {
     if (parsed.hostname && parsed.hostname !== "localhost") return null;
     const decoded = decodeURIComponent(parsed.pathname || "");
     if (!decoded || decoded.includes("\0") || !decoded.startsWith("/")) return null;
-    return decoded;
+    return { path: decoded, parsed };
   } catch {
     return null;
   }
+}
+
+export function parseFileHref(href) {
+  return parseFileUrl(href)?.path || null;
+}
+
+export function isExplicitAttachmentHref(href) {
+  const info = parseFileUrl(href);
+  if (!info) return false;
+  const { searchParams, hash } = info.parsed;
+  const flag = name => searchParams.has(name) && !["0", "false", "no"].includes((searchParams.get(name) || "").toLowerCase());
+  if (flag("attach") || flag("download")) return true;
+  const cleanHash = String(hash || "").replace(/^#/, "").toLowerCase();
+  return cleanHash === "attach" || cleanHash === "download";
 }
 
 export function sessionFileUrl(sessionId, filePath, { base = "/", download = false } = {}) {
@@ -77,6 +91,7 @@ export function extractFileAttachments(value, { sessionId = null, base = "/" } =
   const seen = new Set();
   const out = [];
   const add = (href, text) => {
+    if (!isExplicitAttachmentHref(href)) return;
     const filePath = parseFileHref(href);
     if (!filePath || seen.has(filePath)) return;
     seen.add(filePath);
