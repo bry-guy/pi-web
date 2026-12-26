@@ -1,4 +1,5 @@
 // What the sidebar's Work side lists: each project once, with its sessions from every machine and role together.
+export const NO_PROJECT = "__no_project__";
 export const roleName = role => role.role.split("/").pop();
 /** A run is named "<role>: <task>"; where the role already shows, only the task is worth reading. */
 export const runTitle = (title, role) => role && title?.startsWith(`${roleName(role)}: `) ? title.slice(roleName(role).length + 2) : title;
@@ -18,7 +19,7 @@ export function workModel(s, { legacyProjects = [], streaming = () => false, hid
 
   for (const machine of s.remoteMachines || []) for (const p of machine.projects || []) if (p?.name) itemsOf(p.name);
   for (const r of s.remoteSessions || []) {
-    add(r.project || null, { id: r.id, kind: "remote", title: r.title, tag: r.device, device: r.device, cwd: r.cwd, streaming: r.streaming, waiting: !!(r.waiting || r.waitingDialog) });
+    add(r.project || null, { id: r.id, kind: "remote", title: r.title, tag: r.device, device: r.device, cwd: r.cwd, updatedAt: r.updatedAt, streaming: r.streaming, waiting: !!(r.waiting || r.waitingDialog) });
   }
   for (const role of s.roles || []) {
     itemsOf(role.project);
@@ -29,12 +30,12 @@ export function workModel(s, { legacyProjects = [], streaming = () => false, hid
       // Runs a prime started are hidden elsewhere, but a role's runs belong with its project.
       for (const n of flatten(p.sessions)) {
         if (hidden({ ...n, agentKind: null })) continue;
-        add(role.project, { id: n.id, kind: "session", pid: p.id, title: runTitle(n.title, role), tag: name, branch: n.branch });
+        add(role.project, { id: n.id, kind: "session", pid: p.id, title: runTitle(n.title, role), tag: name, branch: n.branch, updatedAt: n.activityAt || n.updatedAt });
       }
     }
   }
   for (const p of legacyProjects) for (const n of flatten(p.sessions)) {
-    if (!hidden(n)) add(p.group || p.name, { id: n.id, kind: "session", pid: n.pid || p.id, title: n.title, tag: "cloud", branch: n.branch });
+    if (!hidden(n)) add(p.group || p.name, { id: n.id, kind: "session", pid: n.pid || p.id, title: n.title, tag: "cloud", branch: n.branch, updatedAt: n.activityAt || n.updatedAt });
   }
 
   const projects = [...byName].map(([name, items]) => ({ name, items }))
@@ -44,9 +45,14 @@ export function workModel(s, { legacyProjects = [], streaming = () => false, hid
   return { projects, active };
 }
 
-/** Where a project can run: machines that can start sessions in it, then its roles. */
+/** Where a project (or an ad-hoc machine session via NO_PROJECT) can run. */
 export function targetsFor(s, project) {
   if (!project) return [];
+  if (project === NO_PROJECT) {
+    return (s.remoteMachines || [])
+      .filter(m => m.capabilities?.spawn)
+      .map(m => ({ id: `machine:${m.device}`, kind: "machine", device: m.device, label: m.device, detail: "This machine, with its full access" }));
+  }
   const machines = (s.remoteMachines || [])
     .filter(m => m.capabilities?.spawn && (m.projects || []).some(p => p.name === project))
     .map(m => ({ id: `machine:${m.device}`, kind: "machine", device: m.device, label: m.device, detail: "This machine, with its full access" }));

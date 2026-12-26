@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatGroups, targetsFor, workModel } from "../public/js/sidebar-model.js";
+import { chatGroups, NO_PROJECT, targetsFor, workModel } from "../public/js/sidebar-model.js";
 
 const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
 const state = {
@@ -32,6 +32,7 @@ test("a project is listed once, with its sessions from every machine and role", 
 
 test("a project runs only on machines that can start it, and as its own roles", () => {
   assert.deepEqual(targetsFor(state, "homelab").map(t => t.id), ["machine:tau", "role:homelab/op"]);
+  assert.deepEqual(targetsFor(state, NO_PROJECT).map(t => t.id), ["machine:tau"], "NO_PROJECT offers every spawn-capable machine");
   assert.deepEqual(targetsFor(state, null), []);
   assert.equal(targetsFor({ ...state, roles: [role({ state: "conflict", problem: "Wrong grant." })] }, "homelab")[1].disabled, true);
 });

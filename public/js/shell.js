@@ -542,6 +542,30 @@ function nodeMatches(n, q) {
 }
 
 /* ---------------- sidebar ---------------- */
+const PULSE_MS = 2200;
+const streamingSince = new Map();
+function hashOffset(id) {
+  let h = 0;
+  const s = String(id || "");
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h) % PULSE_MS;
+}
+/** Stable negative animation-delay seeded from turn start so concurrent working dots pulse out of phase without jumping across renders. */
+export function streamingPhaseStyle(id, active, updatedAt) {
+  if (!active) {
+    streamingSince.delete(id);
+    return "";
+  }
+  let started = streamingSince.get(id);
+  if (started === undefined) {
+    const parsed = Date.parse(String(updatedAt || ""));
+    started = Number.isFinite(parsed) ? parsed : (Date.now() + hashOffset(id));
+    streamingSince.set(id, started);
+  }
+  const delayMs = ((started % PULSE_MS) + PULSE_MS) % PULSE_MS;
+  return ` style="animation-delay:-${delayMs}ms"`;
+}
+
 class PiSidebar extends HTMLElement {
   connectedCallback() {
     this.unsub = store.subscribe(w => { if (w === "state" || w === "transcript") this.render(); });
@@ -670,11 +694,13 @@ class PiSidebar extends HTMLElement {
       const streaming = store.transcript(n.id).streaming;
       const unread = !!store.state.unread[n.id];
       const closing = closesInFlight.has(n.id);
+      const dotStyle = streamingPhaseStyle(n.id, streaming, n.activityAt || n.updatedAt);
+      const dotAttrs = streaming ? ` role="img" aria-label="Running"` : unread ? ` role="img" aria-label="Unread reply"` : ` aria-hidden="true"`;
       out.push(`<div class="row-wrap nested" style="margin-left:${20 + depth * 14}px">
         <div class="row ${sel ? "active " : ""}${streaming ? "streaming " : ""}${unread ? "unread " : ""}${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${kids ? `aria-expanded="${open || !!q}"` : ""} data-act="session-row" data-id="${esc(n.id)}" data-pid="${esc(n.pid || p.id)}" data-kids="${kids ? 1 : 0}">
           <span class="caret" ${kids ? `data-act="toggle-tree" data-tree-id="${esc(n.id)}" role="button" tabindex="0" aria-label="${open ? "Collapse" : "Expand"} ${esc(n.title)}"` : ""}>${kids ? icon("chevronRight") : ""}</span>
+          <span class="live-dot"${dotAttrs}${dotStyle}></span>
           <span class="lbl">${esc(n.title)}</span>
-          <span class="live-dot" aria-label="${unread ? "Unread reply" : "Streaming"}"></span>
           <button class="row-close" data-act="close-row" data-kind="session" data-pid="${esc(n.pid || p.id)}" data-id="${esc(n.id)}"
             data-label="${esc(n.title)}" data-branch="${esc(n.branch || "")}" title="${closing ? "Closing…" : "Close"}" aria-label="Close ${esc(n.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
         </div></div>`);
@@ -807,11 +833,13 @@ class PiSidebar extends HTMLElement {
       if (!name || (q && !fuzzyMatch(name, q))) continue;
       const sel = s.primePanelAgent === name || activePrime?.prime?.agent === name;
       const running = !!p.running;
-      const unread = (p.pendingApprovals || 0) > 0;
+      const waiting = (p.pendingApprovals || 0) > 0;
+      const dotLabel = waiting ? "Pending approval" : running ? "Running" : "";
+      const dotStyle = streamingPhaseStyle(`prime:${name}`, running && !waiting, p.updatedAt);
       primeRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${unread ? "unread " : ""}" role="button" tabindex="0" data-act="prime-row" data-agent="${esc(name)}" title="Open ${esc(name)} panel">
+        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${waiting ? "waiting " : ""}" role="button" tabindex="0" data-act="prime-row" data-agent="${esc(name)}" title="Open ${esc(name)} panel">
+          <span class="live-dot"${dotLabel ? ` role="img" aria-label="${dotLabel}"` : ` aria-hidden="true"`}${dotStyle}></span>
           <span class="lbl">${esc(name)}</span>
-          <span class="live-dot" aria-label="${running ? "Running" : "Pending approval"}"></span>
           <button class="row-new row-more" data-act="prime-panel" data-agent="${esc(name)}" data-tip="Runs &amp; memory" aria-label="Runs, workflows, and memory for ${esc(name)}">${icon("more")}</button>
         </div></div>`);
     }
@@ -831,10 +859,12 @@ class PiSidebar extends HTMLElement {
     const act = { remote: "remote-row", session: "session-row", chat: "chat-row" }[item.kind];
     const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
     const closing = closesInFlight.has(item.id);
-    const state = item.waiting ? "waiting" : item.unread ? "unread" : item.streaming ? "streaming" : "";
-    const dot = { waiting: "Waiting for your answer", unread: "Unread reply", streaming: "Running" }[state];
+    const state = item.waiting ? "waiting" : item.streaming ? "streaming" : item.unread ? "unread" : "";
+    const dot = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state];
+    const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
+    const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
     return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag].filter(Boolean).join(" · "))}">
-      <span class="lbl">${esc(item.title)}</span>${dot ? `<span class="live-dot" role="img" aria-label="${dot}"></span>` : ""}
+      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>
       <button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
     </div></div>`;
   }

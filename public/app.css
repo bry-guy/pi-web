@@ -125,6 +125,7 @@ textarea, input, button { font: inherit; color: inherit; }
 ::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: var(--radius-sm); border: 3px solid transparent; background-clip: content-box; }
 
 @keyframes piBlink { 0%, 48% { opacity: 1 } 52%, 100% { opacity: 0 } }
+@keyframes piDotBreathe { 0%, 100% { opacity: 1 } 50% { opacity: .25 } }
 @keyframes operationDotBeat {
   0%, 5.5%, 11.11%, 16.61%, 22.22%, 27.72%, 33.33%, 38.83%, 44.44%, 49.94%, 55.56%, 61.06%, 66.67%, 72.17%, 77.78%, 83.28%, 88.89%, 100% { opacity: 1; }
   5.56%, 11.10%, 16.67%, 22.21%, 27.78%, 33.32%, 38.89%, 44.43%, 50%, 55.55%, 61.11%, 66.66%, 72.22%, 77.77%, 83.33%, 88.88% { opacity: 0; }
@@ -158,7 +159,7 @@ textarea, input, button { font: inherit; color: inherit; }
 @keyframes piSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .pi-think span { animation: none !important; opacity: .75; }
-  .operation-dot { animation: none !important; opacity: 1; }
+  .operation-dot, .row.streaming .live-dot { animation: none !important; opacity: 1; }
 }
 
 /* ---------- shell ---------- */
@@ -230,9 +231,10 @@ aside.rail {
 .row.active { background: var(--accent-soft); color: var(--text); font-weight: 500; }
 .row .caret { font-family: var(--mono); font-size: 10px; width: 12px; flex: 0 0 12px; color: var(--faint); }
 .row .lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pi-orange); flex: 0 0 auto; opacity: 0; }
-.row.streaming .live-dot { opacity: 1; animation: piBlink 2.4s steps(1) infinite; }
-.row.unread:not(.streaming) .live-dot { opacity: 1; animation: none; background: var(--orange); }
+.row .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--pi-orange); flex: 0 0 7px; opacity: 0; }
+.row.streaming .live-dot { opacity: 1; background: var(--pi-orange); animation: piDotBreathe 2.2s ease-in-out infinite; }
+.row.waiting .live-dot { opacity: 1; background: var(--orange); animation: none; }
+.row.unread:not(.streaming):not(.waiting) .live-dot { opacity: 1; background: var(--accent); animation: none; }
 .row .count, .row .when { font-family: var(--mono); font-size: 11px; color: var(--faint); flex: 0 0 auto; }
 .row .when { font-size: 10.5px; }
 /* The whole footer row is the settings button; hover is a quiet tint, not an accent. */
@@ -1926,18 +1928,16 @@ pi-prime-panel { display: contents; }
 .side-work .row.project .caret { flex: 0 0 var(--row-lead); width: var(--row-lead); justify-items: start; }
 .side-work .row.project .count { margin-left: 8px; }
 .side-work .row.nested { padding-left: calc(var(--row-pad) + var(--row-lead)); }
+.side-work .row.nested.conversation { padding-left: calc(var(--row-pad) + var(--row-lead) - 15px); }
 .side-work .row.project { font-weight: 500; }
 .row.quiet { color: var(--muted); }
 .side-work .sec-head, .side-chats .sec-head { padding: 12px var(--row-pad) 4px; }
 .side-work .projects-section .row { gap: initial; }
-.row.conversation .live-dot { opacity: 1; }
-.row.conversation.streaming .live-dot { background: var(--accent); }
-.row.conversation.waiting .live-dot { background: var(--orange); animation: none; }
 /* The close button takes no room until a mouse points at the row; a finger swipes instead. */
 .row.conversation .row-close { display: none; }
 @media (hover: hover) {
   .row.conversation:hover .row-close, .row.conversation:focus-within .row-close { display: inline-grid; margin: -4px -4px -4px 0; }
-  .row.conversation:hover }
+}
 .row.conversation:focus-visible .row-close { display: inline-grid; }
 .side-switch.segmented { display: grid; grid-template-columns: 1fr 1fr; margin: 0 12px 6px; flex: 0 0 auto; }
 .side-switch[hidden], .machines-foot[hidden] { display: none; }
