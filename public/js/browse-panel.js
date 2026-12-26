@@ -57,15 +57,17 @@ class PiBrowsePanel extends HTMLElement {
 
   async loadHistory(force = false) {
     const machines = (store.state.remoteMachines || []).filter(m => m.online !== false && m.capabilities?.history);
-    const key = machines.map(m => m.device).sort().join(",");
-    if (!force && (this.history.loading || this.history.loadedKey === key)) return;
+    // Asked for by project, so its older sessions are found too, not only those among each machine's latest.
+    const project = store.state.browsePanel?.project || "";
+    const key = JSON.stringify([project, ...machines.map(m => m.device).sort()]);
+    if (!force && this.history.loadedKey === key) return;
     const reqId = ++this.history.reqId;
     this.history = { loading: machines.length > 0, loadedKey: key, items: [], errors: [], reqId };
     this.renderBody();
     if (!machines.length) return;
     const results = await Promise.allSettled(
       machines.map(async m => {
-        const res = await api.machineHistory(m.device, { limit: 60 });
+        const res = await api.machineHistory(m.device, { project, limit: 60 });
         return (Array.isArray(res?.sessions) ? res.sessions : []).map(item => ({ ...item, device: m.device }));
       }),
     );
@@ -220,9 +222,9 @@ class PiBrowsePanel extends HTMLElement {
     }
     if (!this.shown) {
       this.shown = true;
-      this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker machine-modal browse-panel" role="dialog" aria-modal="true" aria-label="Browse and history">
+      this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker machine-modal browse-panel" role="dialog" aria-modal="true" aria-label="History">
         <div class="session-picker-head">
-          <div class="panel-head-title"><div class="modal-title">Browse</div></div>
+          <div class="panel-head-title"><div class="modal-title">History</div></div>
           <button type="button" class="ghost-btn" data-act="close" aria-label="Close" title="Close">${icon("close")}</button>
         </div>
         <div class="browse-tabs" data-browse-tabs></div>
@@ -390,7 +392,7 @@ class PiBrowsePanel extends HTMLElement {
         const status = p.pendingApprovals > 0
           ? `${p.pendingApprovals} approval${p.pendingApprovals === 1 ? "" : "s"} waiting`
           : p.running ? "Running" : (p.description || p.schedule || "Idle");
-        return `<div class="browse-row browse-row-clickable" role="button" tabindex="0" data-act="open-prime" data-agent="${esc(name)}"><div class="browse-row-main"><div class="browse-row-title">${esc(name)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="open-prime" data-agent="${esc(name)}">Open</button></div></div>`;
+        return `<div class="browse-row browse-row-clickable" role="button" tabindex="0" data-act="open-prime" data-agent="${esc(name)}"><div class="browse-row-main"><div class="browse-row-title">${esc(name)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="open-prime" data-agent="${esc(name)}">Runs &amp; memory</button></div></div>`;
       });
       setHTML(body, `<div class="browse-list">${rows.join("") || `<div class="panel-empty">No primes configured.</div>`}</div>`);
     }

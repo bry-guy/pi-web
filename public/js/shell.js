@@ -644,7 +644,7 @@ class PiSidebar extends HTMLElement {
       requestAnimationFrame(() => this.querySelector(".rail-search")?.focus());
     }
     else if (act === "chats-menu") openChatsMenu();
-    else if (act === "open-browse") openBrowse({ tab: store.state.sideTab === "chats" ? "closed" : "closed" });
+    else if (act === "open-browse") openBrowse();
     else if (act === "browse-search") openBrowse({ tab: "closed", q: store.state.query || "" });
     else if (act === "open-idle-project") openNew({ project: t.dataset.project });
     else if (act === "restore-chat-row") {
@@ -692,7 +692,6 @@ class PiSidebar extends HTMLElement {
       selectSession(t.dataset.pid, t.dataset.id, { showOperation: true });
     } else if (act === "chat-row") selectChat(t.dataset.id);
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
-    else if (act === "project-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: t.dataset.project }, drawerOpen: false });
     else if (act === "machine-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false });
     else if (act === "role-details") store.set({ rolePanel: t.dataset.id, drawerOpen: false });
     else if (act === "cluster") store.set({ view: "settings", settingsCategory: "workers", drawerOpen: false });
@@ -746,7 +745,7 @@ class PiSidebar extends HTMLElement {
           <button class="mini-logo" data-act="collapse" title="Expand sidebar">π</button>
           <div class="mini-gap"></div>
           <button class="mini-btn cta-plus" data-act="new-chat" title="New" aria-label="New">${icon("plus")}</button>
-          <button class="mini-btn quiet" data-act="open-browse" title="Browse closed &amp; all" aria-label="Browse closed sessions and all items">${icon("history")}</button>
+          <button class="mini-btn quiet" data-act="open-browse" title="History" aria-label="History">${icon("history")}</button>
           <button class="mini-btn quiet" data-act="search" title="Search sessions" aria-label="Search sessions">${icon("search")}</button>
           <div class="mini-flex"></div>
           <button class="mini-btn quiet" data-act="settings" title="Settings">${icon("settings")}</button>
@@ -761,7 +760,7 @@ class PiSidebar extends HTMLElement {
         <div class="rail-actions">
           <div class="rail-cta-row">
             <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New</span></button>
-            <button class="rail-cta rail-cta-icon" data-act="open-browse" title="Closed sessions, projects, machines &amp; primes" aria-label="Browse closed sessions and all items">${icon("history")}</button>
+            <button class="rail-cta rail-cta-icon" data-act="open-browse" title="History: closed sessions, projects, machines &amp; primes" aria-label="History">${icon("history")}</button>
           </div>
           <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
         </div>
@@ -882,13 +881,13 @@ class PiSidebar extends HTMLElement {
   }
 
   /** A collapsible group and its rows. */
-  groupRows(out, { key, label, kind, items, lead = "", tag = "", count = items.length, q, tagOf, after = "", state: whole = rollupState(items) }) {
+  groupRows(out, { key, label, kind, items, lead = "", tag = "", count = items.length, q, tagOf, state: whole = rollupState(items) }) {
     const open = !!q || (store.state.openTree[key] ?? true);
     const state = !open ? whole : "";
     const dot = this.stateDot(state);
     out.push(`<div class="row-wrap"><div class="row ${kind} ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
       <span class="caret">${icon("chevronRight")}</span>${lead}<span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${count}</span></div></div>`);
-    if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, tag: tagOf(item) })), after);
+    if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, tag: tagOf(item) })));
   }
 
   renderWork(q, legacyProjects, machinesMode = false) {
@@ -931,15 +930,14 @@ class PiSidebar extends HTMLElement {
     for (const p of primes) {
       const items = matching(p.name, p.items);
       if (q && !items.length && !fuzzyMatch(p.name, q)) continue;
-      const own = `<div class="row-wrap"><div class="row nested quiet ${s.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}"><span class="lbl">Runs &amp; memory</span></div></div>`;
-      this.groupRows(out, { key: `prime:${p.name}`, label: p.name, kind: "project prime", items, state: rollupState([p, ...p.items]), count: items.length || "", tag: `<span class="row-tag">prime</span>`, q, tagOf, after: own });
+      // Folded or not, an approval that no listed run accounts for still shows.
+      const lead = p.waiting && !p.items.some(item => item.waiting) ? this.stateDot("waiting") : "";
+      this.groupRows(out, { key: `prime:${p.name}`, label: p.name, kind: `project prime ${lead ? "waiting" : ""}`, items, state: lead ? "" : rollupState([p, ...p.items]), count: items.length || "", tag: `${lead}<span class="row-tag">prime</span>`, q, tagOf });
     }
     for (const p of projects) {
       const items = matching(p.name, p.items);
       if (!items.length) continue;
-      const past = !q && (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
-      const after = past ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>` : "";
-      this.groupRows(out, { key: `work:${p.name}`, label: p.name, kind: "project", items, q, tagOf, after });
+      this.groupRows(out, { key: `work:${p.name}`, label: p.name, kind: "project", items, q, tagOf });
     }
     const loose = matching("Standalone", standalone);
     if (loose.length) this.groupRows(out, { key: "work-standalone", label: "Standalone", kind: "project standalone", items: loose, q, tagOf });
@@ -952,8 +950,7 @@ class PiSidebar extends HTMLElement {
     const tagOf = item => esc(item.project || "");
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
-      const after = m.online && m.capabilities?.history ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}"><span class="lbl">Past sessions</span></div></div>` : "";
-      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, count: m.online ? m.items.length : "offline", tagOf, after });
+      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, count: m.online ? m.items.length : "offline", tagOf });
     }
     if (!primes.length) return;
     const key = `machine:${CLUSTER}`;
