@@ -114,6 +114,18 @@ On a phone, drag from the left edge to pull the sidebar out. Switching conversat
 
 Assistant replies rewrite local `file://` and home/tmp paths to clickable session file links; Open/Download attachment cards appear only when a link explicitly opts in with `?attach` or `?download`.
 
+## Notifications
+
+**Settings → Notifications** signs this device up for push notifications. On an iPhone or iPad, first add pi-web to the Home Screen (Share → Add to Home Screen) and turn them on from there. Each device chooses what it hears about:
+
+- **Questions**: any session that is waiting for your answer.
+- **My messages** (the default): also when a turn you started from pi-web finishes.
+- **Everything**: also every other finished turn, including on your machines.
+
+A device is not notified while pi-web is on its screen. Tapping a notification opens the session. The text carries the session's name, project, machine and question; it is encrypted for the device, so Apple or Google only relays it. Primes' approval requests are not included.
+
+The server makes its signing keys the first time a device signs up and keeps them with the device list in `$PI_WEB_HOME/push.json`. Turns that finish while pi-web itself restarts are missed. pi-web needs outbound HTTPS to the browser's push service, and pushes need pi-web served over HTTPS.
+
 ## Roles
 
 A role is granted to a project in workspaced's grants. Choose one under **New**; **Details** shows what it may reach. Starting a run creates or wakes the role's worker and opens the run as a normal session in its project. It uses the same worker as `writ run --remote`, so runs started there are listed too. The model list comes from the worker once it has been awake, and from pi-web's Claude models before that. Browsing never starts or wakes a worker.
@@ -122,7 +134,7 @@ A role is granted to a project in workspaced's grants. Choose one under **New**;
 
 ## Settings
 
-**Settings** lists its categories on the left (on a phone, first): Providers, Pi, Workers, Sync, Repositories, Defaults, Appearance. Each category has its own address (`#settings/workers`, `#settings/pi`, …), so reloading or using Back returns to it. `<` returns to the chat, and on a phone `<` on a category returns to the list. Settings has one header: while it is open the chat header steps aside, so there is a single `<` and a single title. Pi shows what loaded (Extensions and Skills each open a list), any load errors, the dotfiles profile, then the build and server logs.
+**Settings** lists its categories on the left (on a phone, first): Providers, Pi, Workers, Sync, Repositories, Defaults, Notifications, Appearance. Each category has its own address (`#settings/workers`, `#settings/pi`, …), so reloading or using Back returns to it. `<` returns to the chat, and on a phone `<` on a category returns to the list. Settings has one header: while it is open the chat header steps aside, so there is a single `<` and a single title. Pi shows what loaded (Extensions and Skills each open a list), any load errors, the dotfiles profile, then the build and server logs.
 
 - **Pi**: the chats worker's dotfiles profile, extra packages to load, and local extension paths (advanced), with what Pi loaded and any problems. **Save & reload** fetches the profile, installs missing packages, updates the installed ones, and reloads idle chats. A worker also updates its packages each time it starts, so restarting a worker is how it gets a newly released extension. It is refused while a chat is running; stop it first. Project workers keep their own setup; reload them from **Workers**.
 - **Workers** (needs workspaced; otherwise the page says workers are not enabled): every worker, including `chats` (plain chats, no repository, and no **Delete**). Each worker's state (asleep, starting, awake, busy), keep-awake, last use, resource requests and limits, live usage (`n/a` when workspaced reports none), and its grant: name, service account, namespace, egress, runtime class, and environment variable names (never values). **Reload** re-reads one worker's profile and extensions; **Reload all awake workers** does every awake worker and lists each result. **Restart** starts a fresh pod and reruns startup; the disk is kept. **Stop** puts it to sleep now (disk kept, it wakes on use). **Reset** wipes the worker's disk and needs its name typed; add the project again afterwards. **Delete** deletes the worker, so its project and sessions leave the list; its disk is kept (adding the repository again picks it back up) unless you tick **Also delete its disk**. A busy or asleep worker refuses restart and reset, and the page says why. The page refreshes every 5 seconds while it is visible.

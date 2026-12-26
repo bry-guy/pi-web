@@ -735,6 +735,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
 
   return {
     list, waitReady, createSession, roleRuns,
+    sessionTitle: id => sessionNode(id)?.title || null,
     wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
     projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
     stop() {

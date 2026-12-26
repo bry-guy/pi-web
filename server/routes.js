@@ -47,6 +47,7 @@ import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspac
 import { registerMachineLoginRoutes } from "./machine-login.js";
 import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-sessions.js";
 import { registerMockWorkers } from "./supervisor/mock.js";
+import { createPush, registerPushRoutes } from "./push.js";
 import { primeRunnerClientFromEnv, registerPrimeRunnerRoutes } from "./prime-runner-client.js";
 
 export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null, primeRunner: injectedPrimeRunner = undefined } = {}) {
@@ -77,6 +78,18 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     bindSessionToContext, bindRehomedSession, boundProject, branchContext, branchContextAsync,
     primaryBranch, ensureBranchContext, sessionBelongsToProject,
   };
+  const push = createPush({
+    hub,
+    describe: id => {
+      const live = remoteSessions?.list().find(s => s.id === id);
+      if (live) return { title: live.title, project: live.project, device: live.device };
+      return { title: remote?.sessionTitle(id), background: remote?.agentOf(id)?.kind === "run" };
+    },
+  });
+  // First, so it sees messages before the routes that answer them.
+  registerPushRoutes(api, push);
+  // Workers are otherwise only listened to once a browser asks for the state.
+  if (remote && push.hasDevices()) void remote.refresh().catch(() => {});
   if (remoteSessions) {
     registerRemoteSessionRoutes(api, remoteSessions, { sup, remote });
     registerMachineLoginRoutes(api, remoteSessions, authFlows);

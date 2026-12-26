@@ -14,6 +14,7 @@ import "./repo-picker.js";
 import "./app.js";
 import { connectSSE, openTranscript, paintCachedState, refreshPrimes, refreshState, resumeConnection } from "./api.js";
 import { store } from "./store.js";
+import { startPush } from "./push.js";
 import { openSavedSelectionEarly, restoreLastSelection, selectChat, selectSession, selectSessionById, urlSessionId, mobile, restoreUrl } from "./shell.js";
 
 let updateReloadRequested = false;
@@ -72,6 +73,7 @@ window.addEventListener("popstate", () => {
 paintCachedState();
 const uiConfig = loadUiConfig();
 void registerServiceWorker();
+void startPush();
 connectSSE();
 const earlyId = openSavedSelectionEarly();
 try {

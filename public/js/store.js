@@ -150,6 +150,7 @@ export const store = {
     newPanel: null,          // { project, target } while New is open
     browsePanel: null,
     sideTab: "work",         // the sidebar side shown: "work" | "chats"
+    push: { status: "loading", mode: "mine", busy: false, error: null, note: null }, // notifications on this device
     rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
     graduateChat: null,      // { id, title }

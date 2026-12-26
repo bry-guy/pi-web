@@ -1,4 +1,4 @@
-const CACHE_NAME = "pi-web-shell-v5";
+const CACHE_NAME = "pi-web-shell-v6";
 const SHELL = [
   "./",
   "./manifest.webmanifest",
@@ -16,6 +16,7 @@ const SHELL = [
   "./js/new-panel.js",
   "./js/browse-panel.js",
   "./js/gestures.js",
+  "./js/push.js",
   "./js/sidebar-model.js",
   "./js/settings.js",
   "./js/files.js",
@@ -50,6 +51,34 @@ self.addEventListener("activate", event => {
 
 self.addEventListener("message", event => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+self.addEventListener("push", event => {
+  let message = {};
+  try { message = event.data?.json() || {}; } catch { /* still shown: iOS drops a subscription whose pushes show nothing */ }
+  event.waitUntil(self.registration.showNotification(message.title || "pi", {
+    body: message.body || "",
+    icon: "./icons/icon-192.png",
+    // One notification per session: a newer one replaces it and still alerts.
+    ...(message.sessionId ? { tag: message.sessionId, renotify: true } : {}),
+    data: { sessionId: message.sessionId || null },
+  }));
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const { sessionId } = event.notification.data || {};
+  event.waitUntil((async () => {
+    const [client] = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (client) {
+      await client.focus();
+      client.postMessage({ type: "OPEN_SESSION", sessionId });
+      return;
+    }
+    const url = new URL(self.registration.scope);
+    if (sessionId) url.searchParams.set("s", sessionId);
+    await self.clients.openWindow(url.href);
+  })());
 });
 
 self.addEventListener("fetch", event => {
