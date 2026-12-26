@@ -914,12 +914,12 @@ class PiSidebar extends HTMLElement {
   }
 
   /** A collapsible group and its rows. */
-  groupRows(out, { key, label, kind, items, lead = "", tag = "", q, tagOf, after = "" }) {
+  groupRows(out, { key, label, kind, items, lead = "", tag = "", count = items.length, q, tagOf, after = "" }) {
     const open = !!q || (store.state.openTree[key] ?? true);
     const state = !open ? rollupState(items) : "";
     const dot = state ? `<span class="live-dot" role="img" aria-label="${{ waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state]}"></span>` : "";
     out.push(`<div class="row-wrap"><div class="row ${kind} ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
-      <span class="caret">${icon("chevronRight")}</span>${lead}<span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${items.length}</span></div></div>`);
+      <span class="caret">${icon("chevronRight")}</span>${lead}<span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${count}</span></div></div>`);
     if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, tag: tagOf(item) })), after);
   }
 
@@ -974,7 +974,7 @@ class PiSidebar extends HTMLElement {
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
       const after = m.online && m.capabilities?.history ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}"><span class="lbl">Past sessions</span></div></div>` : "";
-      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, tagOf, after });
+      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, count: m.online ? m.items.length : "offline", tagOf, after });
     }
     if (!roles.length) return;
     // Roles with nothing running stay folded away until asked for.
