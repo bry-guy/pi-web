@@ -3,13 +3,11 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: pi-ez-workspace-env
+  name: pi-web-workspace-env
   labels:
     app.kubernetes.io/name: pi-workspaced
     app.kubernetes.io/part-of: selfhost
 data:
-  # Repositories may add mise.pi-ez.toml for workspace-only tools (e.g. kubectl).
-  MISE_ENV: pi-ez
   DOTFILES_REPOSITORY: https://github.com/bry-guy/dotfiles.git
   PI_WEB_PRESTART_TIMEOUT_MS: "120000"
   PI_SYNC_SERVER_URL: http://pi-syncd.pi-sync.svc:8080
@@ -49,7 +47,7 @@ data:
     # Tracked ~/.gitconfig is reset by the background dotfiles update; keep pod settings in its untracked include.
     git config --file "$HOME/.gitconfig.identity.local" --replace-all user.name 'Bryan Smith'
     git config --file "$HOME/.gitconfig.identity.local" --replace-all user.email 'bryan@bry-guy.net'
-    git config --file "$HOME/.gitconfig.identity.local" --replace-all credential.helper /usr/local/bin/pi-ez-web-git-credential-helper
+    git config --file "$HOME/.gitconfig.identity.local" --replace-all credential.helper /usr/local/bin/pi-web-git-credential-helper
     if [ -n "${PI_ROLES_SIGNER:-}" ]; then
       mkdir -p "$HOME/.local/state/pi-roles"
       printf 'pi-roles %s\n' "$PI_ROLES_SIGNER" > "$HOME/.local/state/pi-roles/allowed_signers"

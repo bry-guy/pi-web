@@ -126,17 +126,17 @@ test("grants: a role grant is an OpenShell sandbox locked to its projects", () =
   for (const bad of ["dev", "app/dev/x", "App/Dev", 7]) assert.throws(() => role({ role: bad }), /role must be <repo>\/<role>/, String(bad));
 });
 
-test("the deployed workspaced env keeps the legacy OpenShell labels, annotations and placeholder path", () => {
+test("the deployed workspaced env uses the clean pi-web OpenShell labels, annotations and placeholder path", () => {
   const yaml = readFileSync(new URL("../deploy/k8s/workspaced/workspaced.yaml", import.meta.url), "utf8");
   const env = Object.fromEntries([...yaml.matchAll(/- name: (WORKSPACED_[A-Z_]+)\s+value: (\S+)/g)].map(m => [m[1], m[2]]));
   const config = openshellConfig({ ...env, OPENSHELL_GATEWAY_ENDPOINT: "http://gw:8080", WORKSPACE_IMAGE: "img" });
   const args = createArgs({ name: "agent", repository: "project:agent", grant: { name: "sandboxed" }, config, policyFile: "/p.yaml", model: true });
-  for (const a of ["pi-ez-managed-by=pi-ez-workspaced", "pi-ez-workspace=agent", "pi-ez-grant=sandboxed", "pi-ez-image=img", "pi-ez-repository=project:agent",
-    "HOME=/data/pi-ez-operator-home", "PI_WEB_HOME=/data/pi-ez-web", "PI_CODING_AGENT_DIR=/data/pi-ez-agent",
-    "PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-ez-agent/openshell-placeholder"]) {
+  for (const a of ["pi-web-managed-by=pi-web-workspaced", "pi-web-workspace=agent", "pi-web-grant=sandboxed", "pi-web-image=img", "pi-web-repository=project:agent",
+    "HOME=/data/home", "PI_WEB_HOME=/data/pi-web", "PI_CODING_AGENT_DIR=/data/pi-agent",
+    "PI_ANTHROPIC_PLACEHOLDER_FILE=/data/pi-agent/openshell-placeholder"]) {
     assert.ok(args.includes(a), a);
   }
-  assert.ok(args.some(a => a.startsWith("pi-ez-spec=")));
+  assert.ok(args.some(a => a.startsWith("pi-web-spec=")));
 });
 
 test("openshell is configured only by its gateway endpoint", () => {
