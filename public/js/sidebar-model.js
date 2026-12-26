@@ -3,6 +3,15 @@ export const roleName = role => role.role.split("/").pop();
 export const runTitle = (title, role) => role && title?.startsWith(`${roleName(role)}: `) ? title.slice(roleName(role).length + 2) : title;
 const flatten = nodes => (nodes || []).flatMap(n => [n, ...flatten(n.children)]);
 
+/** Every run a role has kept, newest first; `closed` ones are off the sidebar. */
+export function roleRuns(s, role) {
+  if (!role?.workspace) return [];
+  const run = (p, n, closed) => ({ id: n.id, pid: p.id, title: runTitle(n.title, role) || "Run", closed, updatedAt: n.activityAt || n.updatedAt || "" });
+  return (s.projects || []).filter(p => p.workspace === role.workspace)
+    .flatMap(p => [...flatten(p.sessions).map(n => run(p, n, false)), ...(p.closed || []).map(n => run(p, n, true))])
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
 export const itemState = item => (item?.waiting ? "waiting" : item?.streaming ? "streaming" : item?.unread ? "unread" : "");
 
 export function rollupState(items = []) {

@@ -2016,6 +2016,7 @@ pi-prime-panel { display: contents; }
 pi-browse-panel { display: contents; }
 .browse-tabs { padding: 0 18px 10px; }
 .browse-segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+.browse-segmented button { padding-inline: 4px; white-space: nowrap; }
 .browse-body { display: flex; flex-direction: column; gap: 10px; }
 .browse-controls { display: flex; gap: 8px; }
 .browse-controls .modal-filter { width: 100%; }

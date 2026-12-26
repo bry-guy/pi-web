@@ -1695,7 +1695,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.match(panel.textContent, /Opens infra PRs/);
       assert.match(panel.textContent, /example\.com \(read only\)/);
 
-      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }] };
+      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }], closed: [{ id: "run-0", title: "infra-proposer: Older fix", updatedAt: "2026-01-01T00:00:00Z", children: [] }] };
       store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project], remoteMachines: [{ device: "tau", capabilities: { history: true, spawn: true }, projects: [{ name: "homelab" }] }] });
       store.state.openTree["work:homelab"] = true;
       store.notify("state");
@@ -1724,6 +1724,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.deepEqual([store.state.view, store.state.settingsCategory], ["settings", "workers"]);
       store.set({ view: "chat" });
       store.set({ newPanel: null, workLens: "projects", roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
+      assert.equal(work.querySelector("[data-id='run-0']"), null, "a closed run is off the sidebar");
+      root.querySelector("pi-sidebar [data-act='open-browse']").click();
+      const history = root.querySelector("pi-browse-panel");
+      history.querySelector("[data-browse-source='roles']").click();
+      assert.deepEqual([...history.querySelectorAll(".browse-row-title")].map(el => el.textContent), ["Older fix"]);
+      assert.equal(history.querySelector("[data-act='restore-chat'][data-id='run-0']").dataset.pid, project.id);
+      history.querySelector("[data-browse-tab='roles']").click();
+      assert.match(history.querySelector(".browse-row-sub").textContent, /homelab · 2 runs/);
+      history.querySelector("button[data-act='open-role']").click();
+      assert.equal(store.state.browsePanel, null);
+      assert.deepEqual([...panel.querySelectorAll("[data-act='open-run']")].map(el => [el.dataset.id, el.dataset.closed]), [["run-0", "1"], ["run-1", undefined]]);
+      panel.querySelector("[data-act='open-run'][data-id='run-1']").click();
+      assert.deepEqual([store.state.rolePanel, store.state.sessionId], [null, "run-1"]);
       root.querySelector("pi-sidebar .work-list [data-id='run-1']").click();
       assert.equal(root.querySelector("pi-header .bar-title span").textContent, "Fix it");
       assert.match(root.querySelector("pi-header .bar-sub").textContent, /infra-proposer.*homelab/, "the title bar names the role");
