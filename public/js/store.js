@@ -45,6 +45,11 @@ function persistOpenTree(openTree) {
   try { globalThis.localStorage?.setItem(OPEN_TREE_STORAGE_KEY, JSON.stringify(openTree)); } catch {}
 }
 
+const WORK_LENS_STORAGE_KEY = "pi-web:work-lens";
+function workLensFromStorage() {
+  try { return globalThis.localStorage?.getItem(WORK_LENS_STORAGE_KEY) === "machines" ? "machines" : "projects"; } catch { return "projects"; }
+}
+
 const UNREAD_STORAGE_KEY = "pi-web:unread";
 function unreadFromStorage() {
   try {
@@ -150,6 +155,7 @@ export const store = {
     newPanel: null,          // { project, target } while New is open
     browsePanel: null,
     sideTab: "work",         // the sidebar side shown: "work" | "chats"
+    workLens: workLensFromStorage(), // how "work" is grouped: "projects" | "machines"
     rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
     graduateChat: null,      // { id, title }
@@ -180,6 +186,10 @@ export const store = {
   set(patch) {
     Object.assign(this.state, typeof patch === "function" ? patch(this.state) : patch);
     this.notify("state");
+  },
+  setWorkLens(lens) {
+    try { globalThis.localStorage?.setItem(WORK_LENS_STORAGE_KEY, lens); } catch { /* storage is optional */ }
+    this.set({ sideTab: "work", workLens: lens });
   },
   setOpenTree(key, open) {
     this.state.openTree[key] = !!open;

@@ -16,11 +16,15 @@ export function rollupState(items = []) {
   return state;
 }
 
+/**
+ * Every open session, seen two ways: by what it is about (projects, then standalone) and by where it runs (machines and roles).
+ * Each view is complete, so a session is in both but only once in each.
+ */
 export function workModel(s, { legacyProjects = [], includeLegacy = true, streaming = () => false, hidden = () => false } = {}) {
   const byProject = new Map();
   const knownProjects = new Set();
   const byMachine = new Map();
-  const allMachineCount = new Map();
+  const standalone = [];
   const seenIds = new Set();
 
   const itemsOfProject = name => {
@@ -37,7 +41,6 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
         capabilities: seed?.capabilities || {},
         projects: seed?.projects || [],
         items: [],
-        allCount: 0,
       });
     } else if (seed) {
       const m = byMachine.get(device);
@@ -65,7 +68,6 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   for (const r of s.remoteSessions || []) {
     if (!r?.id || seenIds.has(r.id)) continue;
     seenIds.add(r.id);
-    if (r.device) allMachineCount.set(r.device, (allMachineCount.get(r.device) || 0) + 1);
     const entry = enrich(r.project || null, {
       id: r.id,
       kind: "remote",
@@ -77,22 +79,23 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
       streaming: r.streaming,
       waiting: !!(r.waiting || r.waitingDialog),
     });
-    if (r.project) {
-      itemsOfProject(r.project).push(entry);
-    } else if (r.device) {
-      machineOf(r.device).items.push(entry);
-    }
+    if (r.project) itemsOfProject(r.project).push(entry);
+    else standalone.push(entry);
+    if (r.device) machineOf(r.device).items.push(entry);
   }
 
+  const roles = [];
   for (const role of s.roles || []) {
-    if (!role.workspace) continue;
     const name = roleName(role);
+    const runs = [];
+    roles.push({ id: role.id, name, project: role.project, state: role.state, items: runs });
+    if (!role.workspace) continue;
     for (const p of s.projects || []) {
       if (p.workspace !== role.workspace) continue;
       for (const n of flatten(p.sessions)) {
         if (hidden({ ...n, agentKind: null }) || seenIds.has(n.id)) continue;
         seenIds.add(n.id);
-        itemsOfProject(role.project).push(enrich(role.project, {
+        const entry = enrich(role.project, {
           id: n.id,
           kind: "session",
           pid: p.id,
@@ -100,7 +103,9 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
           tag: name,
           branch: n.branch,
           updatedAt: n.activityAt || n.updatedAt,
-        }));
+        });
+        itemsOfProject(role.project).push(entry);
+        runs.push(entry);
       }
     }
   }
@@ -135,14 +140,31 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
     .sort((a, b) => a.localeCompare(b));
 
   const machines = [...byMachine.values()]
-    .map(m => ({ ...m, allCount: allMachineCount.get(m.device) || m.items.length }))
+    .map(m => ({ ...m, items: [...m.items].sort((a, b) => Number(!a.project) - Number(!b.project) || String(a.project || "").localeCompare(String(b.project || ""))) }))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.device.localeCompare(b.device));
 
-  const allItems = [...projects.flatMap(p => p.items), ...machines.flatMap(m => m.items)];
+  roles.sort((a, b) => a.name.localeCompare(b.name) || String(a.project).localeCompare(String(b.project)));
+
+  const allItems = [...projects.flatMap(p => p.items), ...standalone];
   const needsYou = item => item.waiting || item.unread;
   const active = allItems.filter(item => needsYou(item) || item.streaming).sort((a, b) => needsYou(b) - needsYou(a));
 
-  return { projects, idleProjects, machines, active };
+  return { projects, idleProjects, standalone, machines, roles, active };
+}
+
+const MACHINE_COLORS = 4;
+/** device → colour index. Derived from the name so every browser agrees; a clash moves to the next free colour. */
+export function machineColors(s) {
+  const devices = [...new Set([...(s.remoteMachines || []), ...(s.remoteSessions || [])].map(m => m?.device).filter(Boolean))].sort();
+  const colors = new Map();
+  const taken = new Set();
+  for (const device of devices) {
+    let color = [...device].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) >>> 0, 0) % MACHINE_COLORS;
+    while (taken.size < MACHINE_COLORS && taken.has(color)) color = (color + 1) % MACHINE_COLORS;
+    taken.add(color);
+    colors.set(device, color);
+  }
+  return colors;
 }
 
 export function targetsFor(s, project) {

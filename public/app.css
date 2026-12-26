@@ -33,6 +33,7 @@
   --pi-orange: oklch(0.74 0.12 28);
   --orange-soft: oklch(0.84 0.12 80 / 0.13);
   --green: oklch(0.8 0.1 180);
+  --machine-l: 0.77;
   --red: oklch(0.72 0.14 24);
   --add-bg: oklch(0.8 0.1 170 / 0.13);
   --del-bg: oklch(0.72 0.14 24 / 0.14);
@@ -61,6 +62,7 @@
   --pi-orange: oklch(0.64 0.15 30);
   --orange-soft: oklch(0.75 0.13 75 / 0.16);
   --green: oklch(0.55 0.1 170);
+  --machine-l: 0.56;
   --red: oklch(0.56 0.17 25);
   --add-bg: oklch(0.8 0.1 160 / 0.2);
   --del-bg: oklch(0.72 0.14 24 / 0.15);
@@ -90,6 +92,7 @@
   --pi-orange: oklch(0.64 0.15 30);
   --orange-soft: oklch(0.75 0.13 75 / 0.16);
   --green: oklch(0.55 0.1 170);
+  --machine-l: 0.56;
   --red: oklch(0.56 0.17 25);
   --add-bg: oklch(0.8 0.1 160 / 0.2);
   --del-bg: oklch(0.72 0.14 24 / 0.15);
@@ -1949,8 +1952,18 @@ pi-prime-panel { display: contents; }
 .rail-cta-row .rail-cta-primary { flex: 1; min-width: 0; }
 .rail-cta-icon { flex: 0 0 auto; width: 38px; margin: 0; padding: 0; justify-content: center; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--muted); }
 .rail-cta-icon:hover, .rail-cta-icon:focus-visible { color: var(--text); background: var(--surface-2); outline: 0; }
-.machine-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--green); }
-.machine-dot.offline { background: var(--faint); opacity: .55; }
+/* A machine's own colour. The hues stay clear of the status dots' blue, amber and coral. */
+.machine-dot { --mc: oklch(var(--machine-l) 0.13 var(--mc-h)); --mc-h: 180; display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--mc); }
+.machine-dot.mc-1 { --mc-h: 300; }
+.machine-dot.mc-2 { --mc-h: 135; }
+.machine-dot.mc-3 { --mc-h: 345; }
+.machine-dot.offline { background: transparent; box-shadow: inset 0 0 0 1.5px var(--mc); opacity: .7; }
+.row-tag { flex: 0 100 auto; min-width: 44px; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; color: var(--faint); font-size: 11.5px; font-weight: 400; }
+.row:has(> .row-tag) > .lbl { flex: 1 1 auto; min-width: 0; }
+.row.project > .row-tag { margin-left: 8px; }
+.row-tag .machine-dot { width: 6px; height: 6px; margin-right: 5px; vertical-align: 1px; }
+.side-work .row.role { padding-left: calc(var(--row-pad) + var(--row-lead)); }
+.side-empty { padding: 14px var(--row-pad); color: var(--muted); font-size: 13px; }
 .side-work .projects-section .row { gap: initial; }
 /* The close button takes no room until a mouse points at the row; a finger swipes instead. */
 .row.conversation .row-close { display: none; }
@@ -1958,15 +1971,13 @@ pi-prime-panel { display: contents; }
   .row.conversation:hover .row-close, .row.conversation:focus-within .row-close { display: inline-grid; margin: -4px -4px -4px 0; }
 }
 .row.conversation:focus-visible .row-close { display: inline-grid; }
-.side-switch.segmented { display: grid; grid-template-columns: 1fr 1fr; margin: 0 12px 6px; flex: 0 0 auto; }
-.side-switch[hidden], .machines-foot[hidden] { display: none; }
+.side-switch.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0 12px 6px; flex: 0 0 auto; }
+.side-switch[hidden], .side-switch button[hidden], .machines-foot[hidden] { display: none; }
 .side-switch button { position: relative; min-height: 32px; padding: 4px 8px; }
 .side-switch button.needs-you::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--orange); vertical-align: 1px; }
 .machines-foot { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 6px 8px 0; border-top: 1px solid var(--hairline); }
 .machine-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: 13px var(--sans); cursor: pointer; }
 .machine-chip:hover, .machine-chip:focus-visible { background: var(--hover); color: var(--text); outline: 0; }
-.machine-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
-.machine-chip.offline i { background: var(--faint); opacity: .55; }
 .bar-menu { position: relative; flex: 0 0 auto; }
 .bar-menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 200px; padding: 5px; border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--elevation-2); }
 .bar-menu-list button { display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: 13.5px var(--sans); text-align: left; cursor: pointer; }

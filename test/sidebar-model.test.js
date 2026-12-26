@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatGroups, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
+import { chatGroups, machineColors, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
 
 const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
 const state = {
@@ -18,21 +18,23 @@ const state = {
   unread: { f: true },
 };
 
-test("a project is listed once, deduplicated, with idle projects separated and unattached sessions under Machines", () => {
+test("a project is listed once, deduplicated, with idle projects separated and unattached sessions standalone", () => {
   const legacy = [{ id: "group:homelab", group: "homelab", name: "homelab", sessions: [
     { id: "a", pid: "p-dup", title: "Stale A", children: [] },
     { id: "old", pid: "p-old", title: "Old", children: [] },
   ] }];
-  const { projects, idleProjects, machines, active } = workModel(state, { legacyProjects: legacy, hidden: n => n.agentKind === "run" });
+  const { projects, idleProjects, standalone, machines, roles, active } = workModel(state, { legacyProjects: legacy, hidden: n => n.agentKind === "run" });
   assert.deepEqual(projects.map(p => [p.name, p.items.map(i => `${i.title}@${i.tag}`)]), [
     ["homelab", ["A@tau", "B@mac", "pods@op", "fork@op", "Old@cloud"]],
   ]);
   assert.equal(projects[0].items.at(-1).pid, "p-old");
   assert.deepEqual(idleProjects, ["empty"]);
   assert.deepEqual(machines.map(m => [m.device, m.items.map(i => `${i.title}@${i.tag}`)]), [
-    ["mac", ["C@mac"]],
-    ["tau", []],
-  ]);
+    ["mac", ["B@mac", "C@mac"]],
+    ["tau", ["A@tau"]],
+  ], "a machine lists everything running on it, sessions in a project first");
+  assert.deepEqual(standalone.map(i => i.id), ["c"]);
+  assert.deepEqual(roles.map(r => [r.name, r.project, r.items.map(i => i.id)]), [["op", "homelab", ["r", "f"]]]);
   assert.deepEqual(active.map(i => i.id), ["b", "f", "a"], "what needs the user comes before what is only running");
   assert.equal(rollupState([{ unread: true }, { streaming: true }]), "streaming");
   assert.equal(rollupState([{ streaming: true }, { waiting: true }]), "waiting");
@@ -46,6 +48,15 @@ test("a project runs only on machines that can start it, and as its own roles", 
   assert.deepEqual(targetsFor(state, NO_PROJECT).map(t => t.id), ["machine:tau"], "NO_PROJECT offers every spawn-capable machine");
   assert.deepEqual(targetsFor(state, null), []);
   assert.equal(targetsFor({ ...state, roles: [role({ state: "conflict", problem: "Wrong grant." })] }, "homelab")[1].disabled, true);
+});
+
+test("each machine keeps its own colour, whatever order the machines arrive in", () => {
+  const devices = ["macbookpro", "tau", "bryan-mbp-work", "braindeck"];
+  const colors = machineColors({ remoteMachines: devices.map(device => ({ device })) });
+  assert.equal(new Set(colors.values()).size, 4);
+  const reversed = machineColors({ remoteMachines: [...devices].reverse().map(device => ({ device })) });
+  for (const device of devices) assert.equal(reversed.get(device), colors.get(device));
+  assert.equal(machineColors({ remoteMachines: [...devices, "fifth"].map(device => ({ device })) }).size, 5, "more machines than colours still terminates");
 });
 
 test("chats group by age, and one without a date counts as new", () => {
