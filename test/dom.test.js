@@ -1418,9 +1418,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(activePanelText, /Shell triage/);
   assert.doesNotMatch(activePanelText, /~/, "machine panel active rows omit filepaths");
   store.set({ machinePanel: null });
-  work().querySelector("[data-act='project-history'][data-device='tau'][data-project='pi-web-ecosystem']").click();
-  assert.deepEqual(store.state.machinePanel, { device: "tau", tab: "history", project: "pi-web-ecosystem" });
-  store.set({ machinePanel: null });
+  assert.doesNotMatch(work().textContent, /Past sessions/, "the sidebar lists only what is open");
   root.querySelector("pi-sidebar .machines-foot [data-device='readonly-box']").click();
   assert.equal(store.state.machinePanel.device, "readonly-box");
   store.set({ machinePanel: null });
@@ -1474,6 +1472,25 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(browsePanel.textContent, /homelab/, "idle project is reachable from Browse -> Projects");
   browsePanel.querySelector("[data-browse-tab='machines']").click();
   assert.match(browsePanel.textContent, /readonly-box/, "idle machine is reachable from Browse -> Machines");
+  {
+    const baseFetch = globalThis.fetch;
+    const asked = [];
+    globalThis.fetch = async (input, options) => {
+      const url = String(input);
+      if (!/^\/api\/machines\/[^/]+\/history\?/.test(url)) return baseFetch(input, options);
+      const project = new URL(url, "http://x").searchParams.get("project");
+      asked.push(project);
+      return Response.json({ sessions: project && url.includes("/tau/") ? [{ sessionId: "old-eco", title: "Months ago", project }] : [] });
+    };
+    try {
+      browsePanel.querySelector("[data-browse-tab='closed']").click();
+      browsePanel.querySelector("[data-browse-tab='projects']").click();
+      browsePanel.querySelector("[data-act='project-closed'][data-project='pi-web-ecosystem']").click();
+      for (let i = 0; i < 50 && !/Months ago/.test(browsePanel.textContent); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.match(browsePanel.textContent, /Months ago/, "a project's older sessions are asked for by project");
+      assert.ok(asked.includes("pi-web-ecosystem"));
+    } finally { globalThis.fetch = baseFetch; }
+  }
   browsePanel.querySelector("[data-act='close']").click();
   assert.equal(store.state.browsePanel, null);
 
@@ -1678,7 +1695,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.match(panel.textContent, /Opens infra PRs/);
       assert.match(panel.textContent, /example\.com \(read only\)/);
 
-      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }] };
+      const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }], closed: [{ id: "run-0", title: "infra-proposer: Older fix", updatedAt: "2026-01-01T00:00:00Z", children: [] }] };
       store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project], remoteMachines: [{ device: "tau", capabilities: { history: true, spawn: true }, projects: [{ name: "homelab" }] }] });
       store.state.openTree["work:homelab"] = true;
       store.notify("state");
@@ -1707,6 +1724,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.deepEqual([store.state.view, store.state.settingsCategory], ["settings", "workers"]);
       store.set({ view: "chat" });
       store.set({ newPanel: null, workLens: "projects", roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
+      assert.equal(work.querySelector("[data-id='run-0']"), null, "a closed run is off the sidebar");
+      root.querySelector("pi-sidebar [data-act='open-browse']").click();
+      const history = root.querySelector("pi-browse-panel");
+      history.querySelector("[data-browse-source='roles']").click();
+      assert.deepEqual([...history.querySelectorAll(".browse-row-title")].map(el => el.textContent), ["Older fix"]);
+      assert.equal(history.querySelector("[data-act='restore-chat'][data-id='run-0']").dataset.pid, project.id);
+      history.querySelector("[data-browse-tab='roles']").click();
+      assert.match(history.querySelector(".browse-row-sub").textContent, /homelab · 2 runs/);
+      history.querySelector("button[data-act='open-role']").click();
+      assert.equal(store.state.browsePanel, null);
+      assert.deepEqual([...panel.querySelectorAll("[data-act='open-run']")].map(el => [el.dataset.id, el.dataset.closed]), [["run-0", "1"], ["run-1", undefined]]);
+      panel.querySelector("[data-act='open-run'][data-id='run-1']").click();
+      assert.deepEqual([store.state.rolePanel, store.state.sessionId], [null, "run-1"]);
       root.querySelector("pi-sidebar .work-list [data-id='run-1']").click();
       assert.equal(root.querySelector("pi-header .bar-title span").textContent, "Fix it");
       assert.match(root.querySelector("pi-header .bar-sub").textContent, /infra-proposer.*homelab/, "the title bar names the role");
@@ -2283,6 +2313,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
     assert.equal(primeGroup().getAttribute("aria-expanded"), "true", "a prime is a project that is open by default");
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
+    assert.ok(primeGroup().querySelector("[aria-label='Waiting for your answer']"), "open, it shows an approval no listed run accounts for");
     primeGroup().click();
     assert.ok(primeGroup().classList.contains("waiting"), "folded, it still shows that a run needs approval");
     primeGroup().click();
@@ -2290,7 +2321,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const primeRuns = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
     assert.deepEqual(primeRuns.map(row => row.querySelector(".lbl").textContent), ["Standing check"], "only what its runner is doing now");
     assert.equal(primeRuns[0].querySelector(".row-close"), null);
-    const primeRow = root.querySelector("pi-sidebar .row.quiet[data-act='prime-panel'][data-agent='labrat']");
+    assert.doesNotMatch(root.querySelector("pi-sidebar .work-list").textContent, /Runs & memory/);
 
     const bootFetch = globalThis.fetch;
     const approved = [];
@@ -2339,8 +2370,10 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       return bootFetch(input, options);
     };
     try {
-      // Clicking the prime row opens the prime panel directly (no legacy Open chat button).
-      primeRow.click();
+      // A prime's past runs and memory are in History.
+      root.querySelector("pi-sidebar [data-act='open-browse']").click();
+      root.querySelector("pi-browse-panel [data-browse-tab='primes']").click();
+      root.querySelector("pi-browse-panel button[data-act='open-prime'][data-agent='labrat']").click();
       for (let i = 0; i < 50 && !panel().querySelector("[data-act='prime-approve']"); i++) await new Promise(resolve => setTimeout(resolve, 10));
       const dialogNode = panel().querySelector(".session-picker");
       assert.ok(dialogNode, "prime panel opens in the shared sheet shell");

@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { openNew } from "./new-panel.js";
-import { esc, icon, machineDot, newPiProject, openSpawnedRemoteSession, restoreConversation, selectArchivedSession, selectChat, selectSession } from "./shell.js";
-import { NO_PROJECT, workModel } from "./sidebar-model.js";
+import { esc, icon, machineDot, newPiProject, openSpawnedRemoteSession, restoreConversation, roleStateLabel, selectArchivedSession, selectChat, selectSession } from "./shell.js";
+import { NO_PROJECT, roleName, roleRuns, workModel } from "./sidebar-model.js";
 import { setHTML, store } from "./store.js";
 
 function timeValue(value) {
@@ -9,7 +9,7 @@ function timeValue(value) {
   return Number.isFinite(ts) ? ts : 0;
 }
 
-function formatWhen(value) {
+export function formatWhen(value) {
   const ts = timeValue(value);
   if (!ts) return "";
   const mins = Math.max(0, Math.round((Date.now() - ts) / 60_000));
@@ -57,15 +57,17 @@ class PiBrowsePanel extends HTMLElement {
 
   async loadHistory(force = false) {
     const machines = (store.state.remoteMachines || []).filter(m => m.online !== false && m.capabilities?.history);
-    const key = machines.map(m => m.device).sort().join(",");
-    if (!force && (this.history.loading || this.history.loadedKey === key)) return;
+    // Asked for by project, so its older sessions are found too, not only those among each machine's latest.
+    const project = store.state.browsePanel?.project || "";
+    const key = JSON.stringify([project, ...machines.map(m => m.device).sort()]);
+    if (!force && this.history.loadedKey === key) return;
     const reqId = ++this.history.reqId;
     this.history = { loading: machines.length > 0, loadedKey: key, items: [], errors: [], reqId };
     this.renderBody();
     if (!machines.length) return;
     const results = await Promise.allSettled(
       machines.map(async m => {
-        const res = await api.machineHistory(m.device, { limit: 60 });
+        const res = await api.machineHistory(m.device, { project, limit: 60 });
         return (Array.isArray(res?.sessions) ? res.sessions : []).map(item => ({ ...item, device: m.device }));
       }),
     );
@@ -112,8 +114,10 @@ class PiBrowsePanel extends HTMLElement {
       try {
         const res = await restoreConversation(id);
         if (res) {
+          const pid = t.dataset.pid;
           this.close();
-          selectChat(id);
+          if (pid) selectSession(pid, id, { showOperation: true });
+          else selectChat(id);
         }
       } finally {
         this.busyId = null;
@@ -205,6 +209,12 @@ class PiBrowsePanel extends HTMLElement {
       return;
     }
 
+    if (act === "open-role") {
+      this.close();
+      store.set({ rolePanel: t.dataset.id, drawerOpen: false });
+      return;
+    }
+
     if (act === "open-prime") {
       const agent = t.dataset.agent;
       this.close();
@@ -220,9 +230,9 @@ class PiBrowsePanel extends HTMLElement {
     }
     if (!this.shown) {
       this.shown = true;
-      this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker machine-modal browse-panel" role="dialog" aria-modal="true" aria-label="Browse and history">
+      this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker machine-modal browse-panel" role="dialog" aria-modal="true" aria-label="History">
         <div class="session-picker-head">
-          <div class="panel-head-title"><div class="modal-title">Browse</div></div>
+          <div class="panel-head-title"><div class="modal-title">History</div></div>
           <button type="button" class="ghost-btn" data-act="close" aria-label="Close" title="Close">${icon("close")}</button>
         </div>
         <div class="browse-tabs" data-browse-tabs></div>
@@ -243,6 +253,7 @@ class PiBrowsePanel extends HTMLElement {
       ["projects", "Projects"],
       ["machines", "Machines"],
     ];
+    if ((s.roles || []).length > 0) tabs.push(["roles", "Roles"]);
     if ((s.primes || []).length > 0) tabs.push(["primes", "Primes"]);
     const activeTab = tabs.some(([id]) => id === panel.tab) ? panel.tab : "closed";
     setHTML(this.querySelector("[data-browse-tabs]"), `<div class="segmented browse-segmented" role="tablist">${tabs.map(([id, label]) =>
@@ -276,6 +287,11 @@ class PiBrowsePanel extends HTMLElement {
           updatedAt: chat.activityAt || chat.updatedAt || "",
         });
       }
+      for (const role of s.roles || []) {
+        for (const run of roleRuns(s, role)) {
+          if (run.closed) entries.push({ ...run, kind: "run", source: "roles", meta: `${roleName(role)} · ${role.project}`, project: role.project });
+        }
+      }
       for (const item of this.history.items || []) {
         if (!item?.sessionId || liveIds.has(item.sessionId)) continue;
         entries.push({
@@ -301,6 +317,7 @@ class PiBrowsePanel extends HTMLElement {
       const chips = [
         ["all", "All"],
         ["chats", "Chats"],
+        ...((s.roles || []).length ? [["roles", "Roles"]] : []),
         ...machinesWithHistory.map(m => [m.device, m.device]),
       ];
 
@@ -318,9 +335,9 @@ class PiBrowsePanel extends HTMLElement {
 
       const rows = filtered.map(item => {
         const when = formatWhen(item.updatedAt);
-        if (item.kind === "chat") {
+        if (item.kind !== "machine") {
           const busy = this.busyId === item.id;
-          return `<div class="browse-row"><div class="browse-row-main"><div class="browse-row-title">${esc(item.title)}</div><div class="browse-row-sub">${esc([item.meta, when].filter(Boolean).join(" · "))}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-secondary" data-act="restore-chat" data-id="${esc(item.id)}" ${busy ? "disabled" : ""}>${busy ? "Opening…" : "Open"}</button></div></div>`;
+          return `<div class="browse-row"><div class="browse-row-main"><div class="browse-row-title">${esc(item.title)}</div><div class="browse-row-sub">${esc([item.meta, when].filter(Boolean).join(" · "))}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-secondary" data-act="restore-chat" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${busy ? "disabled" : ""}>${busy ? "Opening…" : "Open"}</button></div></div>`;
         }
         const key = `${item.device}:${item.id}`;
         const busy = this.busyId === key;
@@ -384,13 +401,24 @@ class PiBrowsePanel extends HTMLElement {
       return;
     }
 
+    if (tab === "roles") {
+      const rows = (s.roles || []).map(role => ({ role, runs: roleRuns(s, role) }))
+        .sort((a, b) => timeValue(b.runs[0]?.updatedAt) - timeValue(a.runs[0]?.updatedAt))
+        .map(({ role, runs }) => {
+          const sub = [role.project, runs.length ? `${runs.length} run${runs.length === 1 ? "" : "s"}` : "No runs yet", formatWhen(runs[0]?.updatedAt) || (role.workspace ? roleStateLabel(role) : "")].filter(Boolean).join(" · ");
+          return `<div class="browse-row browse-row-clickable" role="button" tabindex="0" data-act="open-role" data-id="${esc(role.id)}"><div class="browse-row-main"><div class="browse-row-title">${esc(roleName(role))}</div><div class="browse-row-sub">${esc(sub)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="open-role" data-id="${esc(role.id)}">Runs &amp; access</button></div></div>`;
+        });
+      setHTML(body, `<div class="browse-list">${rows.join("")}</div>`);
+      return;
+    }
+
     if (tab === "primes") {
       const rows = (s.primes || []).map(p => {
         const name = p.name || p.agent;
         const status = p.pendingApprovals > 0
           ? `${p.pendingApprovals} approval${p.pendingApprovals === 1 ? "" : "s"} waiting`
           : p.running ? "Running" : (p.description || p.schedule || "Idle");
-        return `<div class="browse-row browse-row-clickable" role="button" tabindex="0" data-act="open-prime" data-agent="${esc(name)}"><div class="browse-row-main"><div class="browse-row-title">${esc(name)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="open-prime" data-agent="${esc(name)}">Open</button></div></div>`;
+        return `<div class="browse-row browse-row-clickable" role="button" tabindex="0" data-act="open-prime" data-agent="${esc(name)}"><div class="browse-row-main"><div class="browse-row-title">${esc(name)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="open-prime" data-agent="${esc(name)}">Runs &amp; memory</button></div></div>`;
       });
       setHTML(body, `<div class="browse-list">${rows.join("") || `<div class="panel-empty">No primes configured.</div>`}</div>`);
     }

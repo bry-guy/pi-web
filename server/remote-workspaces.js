@@ -264,8 +264,11 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
     for (const name of streams.keys()) if (!known.has(name)) unsubscribe(name);
     const chatsWorker = all.find(isChats);
     const workspaces = all.filter(w => !isChats(w));
-    // Closed runs are left out of the closed list too.
-    const tag = (w, p, live = false) => ({ ...p, ...(p.sessions ? { sessions: flagged(p.sessions, live) } : {}), ...(p.closed ? { closed: flagged(p.closed.filter(s => agentOf(s.id)?.kind !== "run"), live) } : {}), workspace: w.name, workspaceState: w.state || (w.ready ? "running" : "starting"), workspacePinned: !!w.pinned, workspaceGrant: w.grant || "default", workspaceProblem: w.problem || null });
+    const roles = roleEntries(await roleGrants(), all);
+    const roleWorkers = new Set(roles.map(role => role.workspace).filter(Boolean));
+    // A prime's closed runs are left out: its own panel lists them. A role's are its history.
+    const past = (w, s) => roleWorkers.has(w.name) || agentOf(s.id)?.kind !== "run";
+    const tag = (w, p, live = false) => ({ ...p, ...(p.sessions ? { sessions: flagged(p.sessions, live) } : {}), ...(p.closed ? { closed: flagged(p.closed.filter(s => past(w, s)), live) } : {}), workspace: w.name, workspaceState: w.state || (w.ready ? "running" : "starting"), workspacePinned: !!w.pinned, workspaceGrant: w.grant || "default", workspaceProblem: w.problem || null });
     const chats = chatsWorker ? chatList(chatsWorker) : Promise.resolve([]);
     const lists = await Promise.all(workspaces.map(async w => {
       const running = w.state ? w.state === "running" : w.ready;
@@ -294,7 +297,6 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
       return [tag(w, { id: `workspace:${w.name}`, name: w.name, pending: true, branches: [], sessions: [], contexts: [], worktrees: {}, workspaceStatus: {} })];
     }));
     if (changed) saveSnapshots();
-    const roles = roleEntries(await roleGrants(), all);
     // A project worker names its pi project even before it has repositories (sleeping workers: from the worker name).
     const piProjects = workspaces.filter(w => w.repository?.startsWith("project:")).map(w => {
       const known = (piProjectsByWorker[w.name] || []).find(p => `project:${p.name}` === w.repository);

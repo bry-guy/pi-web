@@ -562,7 +562,9 @@ test("usage: quantities parse, metrics-server pods sum per worker, and missing m
   const forbidden = kubernetesProvider({ kube: { request: async () => ({ status: 403, body: {} }) }, config: kubernetesConfig({}) });
   assert.equal(await forbidden.usage(), null);
   const hung = kubernetesProvider({ kube: { request: () => new Promise(() => {}) }, config: kubernetesConfig({}) });
-  assert.equal(await hung.usage(), null, "a stalled metrics API gives up quickly");
+  // The give-up timer is unref'd, so without this the test process may exit before it fires.
+  const alive = setInterval(() => {}, 1_000);
+  try { assert.equal(await hung.usage(), null, "a stalled metrics API gives up quickly"); } finally { clearInterval(alive); }
 });
 
 // The local provider reads usage from ps; minimal containers ship without it.

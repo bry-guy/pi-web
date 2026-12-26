@@ -80,6 +80,28 @@ test("after a restart with no browser, forwarding a create or a message subscrib
   } finally { answer.stop(); }
 });
 
+test("a role worker's closed runs are listed; a prime's are not", async () => {
+  const cachePath = path.join(mkdtempSync(path.join(tmpdir(), "remote-workspaces-")), "remote-projects.json");
+  const fetchImpl = async url => {
+    const p = new URL(url).pathname.replace(/^\/v1/, "");
+    if (p === "/workspaces") return Response.json({ workspaces: [
+      { name: "role", repository: "project:homelab-op", grant: "op", provider: "openshell", state: "running" },
+      { name: "prime", repository: "project:labrat", state: "running" },
+    ] });
+    if (p === "/grants") return Response.json({ grants: [{ name: "op", role: "infra/op", provider: "openshell", repos: ["project:homelab-op"] }] });
+    if (p.endsWith("/api/state")) return Response.json({ projects: [{ id: "p", sessions: [], closed: [{ id: `run-${p.split("/")[2]}`, title: "x" }] }] });
+    return Response.json({}, { status: 503 });
+  };
+  const remote = createRemoteWorkspaces({ url: "http://w", hub: new EventHub(), fetchImpl, cachePath, modelAuthSyncMs: 0, retryMs: 60_000 });
+  try {
+    remote.markAgent("run-role", "infra/op", "run");
+    remote.markAgent("run-prime", "labrat", "run");
+    const { projects, roles } = await remote.refresh();
+    assert.equal(roles[0]?.workspace, "role");
+    assert.deepEqual(projects.map(p => [p.workspace, p.closed.map(s => s.id)]), [["role", ["run-role"]], ["prime", []]]);
+  } finally { remote.stop(); }
+});
+
 test("agent-sessions.json: an old bare name reads as an agent session, and session nodes carry the flag", async () => {
   const cachePath = path.join(mkdtempSync(path.join(tmpdir(), "remote-workspaces-")), "remote-projects.json");
   writeFileSync(path.join(path.dirname(cachePath), "agent-sessions.json"), JSON.stringify({ a0: "nightly", r0: { agent: "labrat", kind: "run" }, c0: { agent: "labrat", kind: "conversation" } }));
