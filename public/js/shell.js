@@ -3,7 +3,7 @@ import { activeOperations, beginOperation, completeOperation, operationForScope,
 import { setHTML, store, toast } from "./store.js";
 import { hasChoices, openNew } from "./new-panel.js";
 import { openBrowse } from "./browse-panel.js";
-import { chatGroups, itemState, machineColors, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
+import { CLUSTER, chatGroups, itemState, machineColors, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
 
@@ -57,6 +57,7 @@ export const icon = name => {
     chevronRight: '<path d="m7.5 4 6 6-6 6"/>',
     chevronDown: '<path d="m4 7.5 6 6 6-6"/>',
     plus: '<path d="M10 4v12M4 10h12"/>',
+    mic: '<rect x="7.5" y="2.5" width="5" height="9.5" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/>',
     search: '<circle cx="9" cy="9" r="5.5"/><path d="m13 13 4 4"/>',
     close: '<path d="m5 5 10 10M15 5 5 15"/>',
     more: '<circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/>',
@@ -104,6 +105,7 @@ export function openSessionPicker(projectId, { mode = "switch", sourceSessionId 
 /** A machine's dot: its own colour everywhere, hollow while offline. */
 export function machineDot(device) {
   const online = (store.state.remoteMachines || []).some(m => m.device === device && m.online !== false);
+  if (device === CLUSTER) return `<span class="machine-dot cluster" aria-hidden="true"></span>`;
   return `<span class="machine-dot mc-${machineColors(store.state).get(device) ?? 0} ${online ? "online" : "offline"}" aria-hidden="true"></span>`;
 }
 
@@ -692,7 +694,9 @@ class PiSidebar extends HTMLElement {
     else if (act === "remote-row") selectRemoteSession(t.dataset.id);
     else if (act === "project-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: t.dataset.project }, drawerOpen: false });
     else if (act === "machine-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false });
-    else if (act === "prime-row" || act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
+    else if (act === "role-details") store.set({ rolePanel: t.dataset.id, drawerOpen: false });
+    else if (act === "cluster") store.set({ view: "settings", settingsCategory: "workers", drawerOpen: false });
+    else if (act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
   }
 
   clearSearch() {
@@ -771,10 +775,6 @@ class PiSidebar extends HTMLElement {
               <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
               <div class="projects-list"></div>
             </div>
-            <div class="primes-section" hidden>
-              <div class="primes-head"></div>
-              <div class="primes-list"></div>
-            </div>
           </div>
           <div class="side-chats">
             <div class="chats-list"></div>
@@ -852,38 +852,6 @@ class PiSidebar extends HTMLElement {
     }
     this.renderWork(q, machinesMode ? nonPrimeProjects : [], machinesMode);
     this.renderChats(q);
-    const activePrime = s.view === "chat" && !s.chatId ? activePrimeForSession(s.sessionId, store.project()) : null;
-    const primeRows = [];
-    let primeState = "";
-    let primeCount = 0;
-    for (const p of s.primes || []) {
-      const name = p.name || p.agent;
-      if (!name || (q && !fuzzyMatch(name, q))) continue;
-      primeCount++;
-      const sel = s.primePanelAgent === name || activePrime?.prime?.agent === name;
-      const running = !!p.running;
-      const waiting = (p.pendingApprovals || 0) > 0;
-      if (waiting) primeState = "waiting";
-      else if (running && primeState !== "waiting") primeState = "streaming";
-      const dotLabel = waiting ? "Pending approval" : running ? "Running" : "";
-      const dotStyle = streamingPhaseStyle(`prime:${name}`, running && !waiting, p.updatedAt);
-      primeRows.push(`<div class="row-wrap" style="margin-top:1px">
-        <div class="row mono ${sel ? "active " : ""}${running ? "streaming " : ""}${waiting ? "waiting " : ""}" role="button" tabindex="0" data-act="prime-row" data-agent="${esc(name)}" title="Open ${esc(name)} panel">
-          <span class="live-dot"${dotLabel ? ` role="img" aria-label="${dotLabel}"` : ` aria-hidden="true"`}${dotStyle}></span>
-          <span class="lbl">${esc(name)}</span>
-          <button class="row-new row-more" data-act="prime-panel" data-agent="${esc(name)}" data-tip="Runs &amp; memory" aria-label="Runs, workflows, and memory for ${esc(name)}">${icon("more")}</button>
-        </div></div>`);
-    }
-    const primeSection = this.querySelector(".primes-section");
-    if (primeSection) primeSection.hidden = primeRows.length === 0 || (!q && this.lens === "machines");
-    const primesOpen = !!q || (s.openTree["sec:primes"] ?? true);
-    const primeHead = this.querySelector(".primes-head");
-    if (primeHead) setHTML(primeHead, primeRows.length ? this.sectionHeader("sec:primes", "Primes", { open: primesOpen, state: primeState, count: primeCount }) : "");
-    const primeList = this.querySelector(".primes-list");
-    if (primeList) {
-      primeList.hidden = !primesOpen;
-      setHTML(primeList, primeRows.join(""));
-    }
     const projectsSection = this.querySelector(".projects-section");
     if (projectsSection) projectsSection.hidden = machinesMode;
     setHTML(this.querySelector(".projects-list"), projRows.join(""));
@@ -900,24 +868,24 @@ class PiSidebar extends HTMLElement {
   /** One conversation: its name, and a quiet tag (already escaped HTML) for whatever the current grouping leaves out. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
   conversationRow(item, { nested = false, tag = "" } = {}) {
     const s = store.state;
-    const act = { remote: "remote-row", session: "session-row", chat: "chat-row" }[item.kind];
+    const act = { remote: "remote-row", session: "session-row", chat: "chat-row", "prime-run": "prime-panel" }[item.kind];
     const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
     const closing = closesInFlight.has(item.id);
     const state = itemState(item);
     const dot = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state];
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
-    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag].filter(Boolean).join(" · "))}">
+    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${item.prime ? `data-agent="${esc(item.prime)}"` : ""} title="${esc([item.title, item.tag].filter(Boolean).join(" · "))}">
       <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>${tag ? `<span class="row-tag">${tag}</span>` : ""}
-      <button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
+      ${item.kind === "prime-run" ? "" : `<button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>`}
     </div></div>`;
   }
 
   /** A collapsible group and its rows. */
-  groupRows(out, { key, label, kind, items, lead = "", tag = "", count = items.length, q, tagOf, after = "" }) {
+  groupRows(out, { key, label, kind, items, lead = "", tag = "", count = items.length, q, tagOf, after = "", state: whole = rollupState(items) }) {
     const open = !!q || (store.state.openTree[key] ?? true);
-    const state = !open ? rollupState(items) : "";
-    const dot = state ? `<span class="live-dot" role="img" aria-label="${{ waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state]}"></span>` : "";
+    const state = !open ? whole : "";
+    const dot = this.stateDot(state);
     out.push(`<div class="row-wrap"><div class="row ${kind} ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
       <span class="caret">${icon("chevronRight")}</span>${lead}<span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${count}</span></div></div>`);
     if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, tag: tagOf(item) })), after);
@@ -931,9 +899,12 @@ class PiSidebar extends HTMLElement {
       hidden: unlisted,
       streaming: id => store.transcript(id).streaming,
     });
-    const { machines, roles, active } = model;
+    const { machines, roles, workers, primes, active } = model;
+    const cluster = roles.length > 0 || primes.length > 0;
     this.workNeedsYou = active.some(item => item.waiting || item.unread);
-    this.hasMachinesLens = machines.length > 0 || roles.length > 0;
+    // Runs themselves are listed by project only.
+    this.roleNeedsYou = roles.some(r => r.items.some(item => item.waiting || item.unread));
+    this.hasMachinesLens = machines.length > 0 || cluster;
     this.lens = this.hasMachinesLens && s.workLens === "machines" ? "machines" : "projects";
     const out = [];
     // A search goes by project, which lists every session, then adds the machines and roles whose names match.
@@ -943,18 +914,26 @@ class PiSidebar extends HTMLElement {
       out.push(...roles.filter(r => fuzzyMatch(r.name, q)).map(r => this.idleRoleRow(r)));
       out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="browse-search"><span class="lbl">Search closed sessions…</span></div></div>`);
     } else if (this.lens === "machines") this.renderByMachine(out, model);
-    else if (!out.length && machinesMode) out.push(`<div class="side-empty">No open sessions.</div>`);
+    if (!q) this.renderWorkers(out, workers);
+    if (!q && !out.length && machinesMode) out.push(`<div class="side-empty">No open sessions.</div>`);
     setHTML(this.querySelector(".work-list"), out.join(""));
 
     const foot = this.querySelector(".machines-foot");
-    foot.hidden = machines.length === 0;
-    setHTML(foot, machines.map(m => `<button class="machine-chip" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}${m.online ? "" : " (offline)"}">${machineDot(m.device)}${esc(m.device)}</button>`).join(""));
+    foot.hidden = machines.length === 0 && !cluster;
+    const clusterChip = cluster ? `<button class="machine-chip" data-act="cluster" title="Workers on the homelab cluster">${machineDot(CLUSTER)}${CLUSTER}</button>` : "";
+    setHTML(foot, machines.map(m => `<button class="machine-chip" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}${m.online ? "" : " (offline)"}">${machineDot(m.device)}${esc(m.device)}</button>`).join("") + clusterChip);
   }
 
-  renderByProject(out, q, { projects, idleProjects, standalone }) {
+  renderByProject(out, q, { primes, projects, idleProjects, standalone }) {
     const s = store.state;
     const tagOf = item => item.device ? `${machineDot(item.device)}${esc(item.device)}` : esc(item.tag || "");
     const matching = (name, items) => !q || fuzzyMatch(name, q) ? items : items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q));
+    for (const p of primes) {
+      const items = matching(p.name, p.items);
+      if (q && !items.length && !fuzzyMatch(p.name, q)) continue;
+      const own = `<div class="row-wrap"><div class="row nested quiet ${s.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}"><span class="lbl">Runs &amp; memory</span></div></div>`;
+      this.groupRows(out, { key: `prime:${p.name}`, label: p.name, kind: "project prime", items, state: rollupState([p, ...p.items]), count: items.length || "", tag: `<span class="row-tag">prime</span>`, q, tagOf, after: own });
+    }
     for (const p of projects) {
       const items = matching(p.name, p.items);
       if (!items.length) continue;
@@ -969,22 +948,41 @@ class PiSidebar extends HTMLElement {
     }
   }
 
-  renderByMachine(out, { machines, roles }) {
+  renderByMachine(out, { machines, primes }) {
     const tagOf = item => esc(item.project || "");
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
       const after = m.online && m.capabilities?.history ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}"><span class="lbl">Past sessions</span></div></div>` : "";
       this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, count: m.online ? m.items.length : "offline", tagOf, after });
     }
-    if (!roles.length) return;
-    // Roles with nothing running stay folded away until asked for.
-    const runs = roles.flatMap(r => r.items);
-    const open = store.state.openTree["sec:roles"] ?? runs.length > 0;
-    out.push(this.sectionHeader("sec:roles", "Roles", { open, state: rollupState(runs), count: roles.length }));
+    if (!primes.length) return;
+    const key = `machine:${CLUSTER}`;
+    const open = store.state.openTree[key] ?? true;
+    const state = open ? "" : rollupState(primes);
+    out.push(`<div class="row-wrap"><div class="row machine ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${key}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span>${machineDot(CLUSTER)}<span class="lbl">${CLUSTER}</span>${this.stateDot(state)}<span class="count">${primes.length}</span></div></div>`);
+    if (open) for (const p of primes) {
+      const status = itemState(p);
+      out.push(`<div class="row-wrap"><div class="row conversation nested prime ${status} ${store.state.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="lbl">${esc(p.name)}</span><span class="row-tag">prime</span></div></div>`);
+    }
+  }
+
+  stateDot(state) {
+    return state ? `<span class="live-dot" role="img" aria-label="${{ waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state]}"></span>` : "";
+  }
+
+  /** Awake workers, the same in both views: what each works for and where it runs. One opens its latest run, or its details when it has none. */
+  renderWorkers(out, workers) {
+    if (!workers.length) return;
+    const key = "sec:workers";
+    const open = store.state.openTree[key] ?? true;
+    const state = open ? "" : rollupState(workers.flatMap(w => w.items));
+    out.push(`<div class="row-wrap"><div class="row project workers ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${key}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">Workers</span>${this.stateDot(state)}<span class="count">${workers.length}</span></div></div>`);
     if (!open) return;
-    for (const r of roles) {
-      if (!r.items.length) out.push(this.idleRoleRow(r));
-      else this.groupRows(out, { key: `role:${r.id}`, label: r.name, kind: "project", items: r.items, tag: `<span class="row-tag">${esc(r.project)}</span>`, tagOf: () => "" });
+    for (const w of workers) {
+      const status = rollupState(w.items);
+      const latest = w.items.find(item => itemState(item) === status && status) || [...w.items].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
+      const target = latest ? `data-act="session-row" data-id="${esc(latest.id)}" data-pid="${esc(latest.pid)}"` : `data-act="role-details" data-id="${esc(w.id)}"`;
+      out.push(`<div class="row-wrap"><div class="row conversation nested worker ${status}" role="button" tabindex="0" ${target} title="${esc(latest ? `Latest run: ${latest.title}` : `${w.name}: access, run or stop`)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="lbl">${esc(w.name)}</span><span class="row-tag">${esc(w.project)} · ${machineDot(w.host)}${esc(w.host)}</span></div></div>`);
     }
   }
 
@@ -1025,8 +1023,8 @@ class PiSidebar extends HTMLElement {
     // Projects and Machines list the same sessions, so a dot only marks what the shown one leaves out.
     const primeWaiting = (store.state.primes || []).some(p => (p.pendingApprovals || 0) > 0);
     const needsYou = {
-      projects: (side === "chats" && this.lens === "projects" && this.workNeedsYou) || primeWaiting,
-      machines: side === "chats" && this.lens === "machines" && this.workNeedsYou,
+      projects: (side === "chats" && this.lens === "projects" && (this.workNeedsYou || primeWaiting)) || (side !== "chats" && this.lens === "machines" && this.roleNeedsYou),
+      machines: side === "chats" && this.lens === "machines" && (this.workNeedsYou || primeWaiting),
       chats: this.chatsNeedYou,
     };
     for (const name of ["work", "chats"]) this.querySelector(`.side-${name}`).hidden = !q && side !== name;

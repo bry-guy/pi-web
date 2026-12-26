@@ -1581,6 +1581,13 @@ pi-extension-ui { display: block; flex: 0 0 auto; background: var(--bg); }
 .ask-check input { margin: 2px 0 0; accent-color: var(--accent); }
 .ask-check > span { display: grid; gap: 2px; }
 .ask-hint { margin: 0; color: var(--faint); font-size: 11.5px; }
+.mic-btn { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--muted); cursor: pointer; }
+.mic-btn[hidden] { display: none; }
+.mic-btn .icon { width: 19px; height: 19px; }
+.mic-btn:hover, .mic-btn:focus-visible { background: var(--surface-3); color: var(--text); }
+.mic-btn:disabled { opacity: .35; cursor: default; }
+.mic-btn[aria-pressed="true"] { background: var(--pi-orange); color: #fff; animation: piDotBreathe 2.2s ease-in-out infinite; }
+@media (max-width: 760px) { .mic-btn { min-width: 44px; min-height: 44px; } }
 .send-btn.answer { width: auto; padding: 0 14px; font: 600 12.5px var(--sans); }
 .ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
@@ -1956,6 +1963,8 @@ pi-prime-panel { display: contents; }
 .machine-dot.mc-1 { --mc-h: 300; }
 .machine-dot.mc-2 { --mc-h: 135; }
 .machine-dot.mc-3 { --mc-h: 345; }
+/* The cluster is where workspaced puts things, not a machine that signs in: neutral, and square like a rack. */
+.machine-dot.cluster { --mc: var(--muted); border-radius: 2px; }
 .machine-dot.offline { background: transparent; box-shadow: inset 0 0 0 1.5px var(--mc); opacity: .7; }
 .row-tag { flex: 0 100 auto; min-width: 44px; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; color: var(--faint); font-size: 11.5px; font-weight: 400; }
 .row:has(> .row-tag) > .lbl { flex: 1 1 auto; min-width: 0; }
@@ -1974,8 +1983,10 @@ pi-prime-panel { display: contents; }
 .side-switch[hidden], .side-switch button[hidden], .machines-foot[hidden] { display: none; }
 .side-switch button { position: relative; min-height: 32px; padding: 4px 8px; }
 .side-switch button.needs-you::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--orange); vertical-align: 1px; }
-.machines-foot { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 6px 8px 0; border-top: 1px solid var(--hairline); }
-.machine-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: 13px var(--sans); cursor: pointer; }
+/* One line that scrolls sideways; a chip cut off at the edge shows there is more. */
+.machines-foot { display: flex; gap: 4px; padding: 6px 8px 0; border-top: 1px solid var(--hairline); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.machines-foot::-webkit-scrollbar { display: none; }
+.machine-chip { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: 13px var(--sans); cursor: pointer; }
 .machine-chip:hover, .machine-chip:focus-visible { background: var(--hover); color: var(--text); outline: 0; }
 .bar-menu { position: relative; flex: 0 0 auto; }
 .bar-menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 200px; padding: 5px; border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--elevation-2); }

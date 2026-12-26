@@ -43,6 +43,17 @@ test("a project is listed once, deduplicated, with idle projects separated and u
   assert.deepEqual(withoutLegacy.projects[0].items.map(i => i.id), ["a", "b", "r", "f"]);
 });
 
+test("workers are the roles that are awake, and a prime takes in its own project", () => {
+  assert.deepEqual(workModel(state).workers, []);
+  const awake = workModel({ ...state, roles: [role({ state: "running" })] });
+  assert.deepEqual(awake.workers.map(w => [w.name, w.project, w.host, w.items.length]), [["op", "homelab", "cluster", 2]]);
+  assert.deepEqual(awake.projects[0].items.map(i => i.id), ["a", "b", "r", "f"], "their runs stay with the project");
+  const prime = workModel({ ...state, primes: [{ name: "homelab", pendingApprovals: 1 }], primeRuns: [{ run_id: "p", prime: "homelab", workflow: "triage", status: "waiting_approval" }, { run_id: "done", prime: "homelab", status: "completed" }] });
+  assert.deepEqual(prime.projects, []);
+  assert.deepEqual(prime.primes.map(p => [p.name, p.waiting, p.items.map(i => i.id)]), [["homelab", true, ["p", "a", "b", "r", "f"]]]);
+  assert.deepEqual(prime.active.map(i => i.id).slice(0, 2), ["p", "b"]);
+});
+
 test("a project runs only on machines that can start it, and as its own roles", () => {
   assert.deepEqual(targetsFor(state, "homelab").map(t => t.id), ["machine:tau", "role:homelab/op"]);
   assert.deepEqual(targetsFor(state, NO_PROJECT).map(t => t.id), ["machine:tau"], "NO_PROJECT offers every spawn-capable machine");

@@ -104,16 +104,21 @@ A machine's **⋯** menu has a **Sign-ins** tab. It shows whether that machine's
 
 When Pi or an extension asks something (`ask_user_question`, a confirmation, a value to type), it appears as a card above the composer, not a modal: the rest of the app stays usable. Options are buttons with their descriptions and multi-select questions are checkboxes (ticks are kept per question). Anything typed (*Type something.*, a value, extra text for a multi-select) goes in the message box, whose send button reads **Answer** while the question waits, so the draft is kept per conversation like any other. A question belongs to its conversation: switch away and it waits there. It goes away once answered, dismissed (`×` or `Esc`), timed out, or when the turn that asked ends.
 
+## Dictation
+
+On Safari and the iPhone or iPad home-screen app, the message box has a microphone. It uses Apple's speech recognition, so dictation must be on in the device's keyboard settings. Words appear at the cursor as you speak; tap again to stop, or just send. Other browsers send speech to their own cloud service, so they get no microphone.
+
 ## The sidebar
 
 A switch at the top shows **Projects**, **Machines** or **Chats**; a dot on one that isn't shown means something there is waiting for you. Search looks through all of them.
 
-- **Projects** and **Machines** are two views of the same open sessions, and each lists all of them. The view you used last is remembered.
-- **Projects** groups them by what they are about. Projects with nothing open are left out, sessions in no project are under **Standalone**, and primes come last. A tag on each row says which machine or role runs it.
-- **Machines** groups them by where they run. Connected machines are listed even when idle, and a tag on each row names its project. **Roles** come after the machines, folded while none is running; click an idle one to start a run.
+- **Projects** and **Machines** are two views of the same open sessions. The view you used last is remembered.
+- **Projects** groups them by what they are about. Primes come first: a prime is a project that is always listed and open by default, with its sessions, what its runner is doing now, and **Runs & memory**. Other projects with nothing open are left out, and sessions in no project are under **Standalone**. A tag on each row says which machine or role runs it.
+- **Machines** groups them by where they run. Connected machines are listed even when idle, and a tag on each row names its project. **cluster** is the homelab Kubernetes cluster, where workspaced runs primes and most workers; its chip at the bottom opens **Settings → Workers**.
+- **Workers** ends both views while a role's worker is awake, and is gone otherwise. Each says which project it works for and where it runs, and opens its latest run; the title bar's **⋯** menu there has its access and **Stop worker**. Its runs are listed under their project, awake or asleep. Workers that `writ` runs locally on a machine do not report to pi-web, so they are not listed. Start a role from **New**.
 - Each machine has its own dot colour, the same everywhere; a hollow dot means it is offline. The dot on the left of a session is its status instead: working, waiting for you, or unread.
 - Finishing a turn never closes a session or moves it to history; only closing or exiting it does. Its **⋯** menu in the title bar closes it. A mouse also gets a close button on hover; on a phone, swipe the row left.
-- The **Browse** button next to **New** opens closed sessions (chats and machine history), all projects (including ones with nothing open), all machines, and primes. The machine chips at the bottom remain a quick shortcut into each machine's history, sign-ins, and new session modal.
+- The **Browse** button next to **New** opens closed sessions (chats and machine history), all projects (including ones with nothing open), all machines, and primes. The machine chips at the bottom (they scroll sideways) remain a quick shortcut into each machine's history, sign-ins, and new session modal.
 
 On a phone, drag from the left edge to pull the sidebar out. Switching conversations there adds no Back step, so Back only closes what is on top (a file, steps, settings). On a desktop, Back and Forward move between conversations.
 
