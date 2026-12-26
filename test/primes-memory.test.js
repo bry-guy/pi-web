@@ -418,3 +418,97 @@ test("prime.yaml composes SHA-256 pinned permissions from WORKSPACED_AGENT_GRANT
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("consolidator routes google-ai-ultra, antigravity, and expired-Anthropic fallback to pi-web-google-ai-ultra", async () => {
+  const gPolicy = consolidatePolicy("google-ai-ultra");
+  assert.deepEqual(Object.keys(gPolicy.network_policies), ["google-ai-ultra"]);
+  assert.equal(gPolicy.network_policies["google-ai-ultra"].endpoints[0].host, "generativelanguage.googleapis.com");
+
+  const gArgs = consolidateCreateArgs({
+    name: "labrat",
+    config: CONFIG,
+    policyFile: "/tmp/p.yaml",
+    modelName: "google-ai-ultra/gemini-4-hydrogen",
+    providerAuthKey: "google-ai-ultra",
+  });
+  assert.equal(gArgs[gArgs.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
+  assert.ok(gArgs.includes("PI_CANONICAL_MEMORY_PROVIDER=google-ai-ultra"));
+
+  const calls = [];
+  const exec = async (_bin, args) => {
+    calls.push(args);
+    if (args[0] === "provider" && args[1] === "get") {
+      if (args[2] === "pi-web-google-ai-ultra" || args[2] === "pi-web-anthropic") return { stdout: "", stderr: "" };
+      throw Object.assign(new Error("missing"), { stderr: "not found" });
+    }
+    if (args[0] === "sandbox" && args[1] === "exec") {
+      return { stdout: `${JSON.stringify({ consolidated: 1, committed: true })}\n`, stderr: "" };
+    }
+    return { stdout: "", stderr: "" };
+  };
+  const kube = { request: async () => ({ status: 200, body: {} }) };
+  const provider = openshellProvider({ kube, config: CONFIG, exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  // Anthropic expired, Google AI Ultra valid: both antigravity/* and anthropic/* fall back to google-ai-ultra.
+  await provider.setModelAuth(JSON.stringify({
+    anthropic: { type: "oauth", access: "sk-ant-expired", refresh: "refreshed-by-workspaced", expires: Date.now() - 1000 },
+    "google-ai-ultra": { type: "oauth", access: "ya29.valid", refresh: "refreshed-by-workspaced", expires: Date.now() + 3_600_000 },
+  }));
+  await provider.settled();
+
+  calls.length = 0;
+  await provider.consolidate("labrat", { model: "antigravity/gemini-4-neon" });
+  const agyCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  assert.equal(agyCreate[agyCreate.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
+  assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_PROVIDER=google-ai-ultra"));
+  assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_MODEL=gemini-4-hydrogen"));
+
+  calls.length = 0;
+  await provider.consolidate("labrat", { model: "anthropic/claude-opus-5-5" });
+  const fallbackCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  assert.equal(fallbackCreate[fallbackCreate.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
+});
+
+test("runConsolidateMemory consolidates inbox via Google AI Ultra Interactions SSE and commits local git repo", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-mem-google-"));
+  try {
+    await appendNote(dir, "Witness key expiry disabled on tailnet.", { tags: ["tailscale"] });
+    const payloadJson = JSON.stringify({
+      core: "# Core\n\n- Witness tailnet key expiry disabled.\n",
+      topics: {
+        tailscale: { summary: "Tailnet host status", content: "## Hosts\n\nWitness key expiry disabled.\n" },
+      },
+      deleteTopics: [],
+    });
+    const sse = [
+      `event: step.start\ndata: ${JSON.stringify({ event_type: "step.start", index: 0, step: { type: "model_output" } })}\n\n`,
+      `event: step.delta\ndata: ${JSON.stringify({ event_type: "step.delta", index: 0, delta: { type: "text", text: payloadJson } })}\n\n`,
+      `event: step.stop\ndata: ${JSON.stringify({ event_type: "step.stop", index: 0 })}\n\n`,
+      `event: interaction.completed\ndata: ${JSON.stringify({ event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } })}\n\n`,
+    ].join("");
+    let captured = null;
+    const fetchImpl = async (url, init) => {
+      captured = { url, headers: init.headers, body: JSON.parse(init.body) };
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const placeholdersFile = path.join(dir, "placeholders.json");
+    writeFileSync(placeholdersFile, JSON.stringify({ "google-ai-ultra": "os-google-placeholder-99" }));
+
+    const result = await runConsolidateMemory({
+      dir,
+      env: {
+        PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile,
+        PI_CANONICAL_MEMORY_PROVIDER: "google-ai-ultra",
+        PI_CANONICAL_MEMORY_MODEL: "google-ai-ultra/gemini-4-hydrogen",
+      },
+      fetchImpl,
+    });
+    assert.equal(captured.url, "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota");
+    assert.equal(captured.headers.authorization, "Bearer os-google-placeholder-99");
+    assert.equal(captured.body.model, "gemini-4-hydrogen");
+    assert.equal(result.consolidated, 1);
+    assert.equal(result.committed, true);
+    assert.match(readFileSync(path.join(dir, "canonical", "core.md"), "utf8"), /Witness/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

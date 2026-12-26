@@ -727,6 +727,11 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
     return { status: res.status, body: await res.json().catch(() => ({})) };
   }
 
+  async function workerDelete(name, rest) {
+    const res = await call(workerPath(name, rest), { method: "DELETE" });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  }
+
   // The run door's session create (run-door.js), as forward does for the browser's.
   async function createSession(name, projectId, body) {
     const res = await call(workerPath(name, `/projects/${encodeURIComponent(projectId)}/sessions`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -738,7 +743,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
   return {
     list, waitReady, createSession, roleRuns,
     sessionTitle: id => sessionNode(id)?.title || null,
-    wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost,
+    wake, sessionExportJsonl, sessionPost, sessionGet, agentOf, markAgent, markReported, runIds, unreportedRuns, runsOf, conversationOf, workerGet, workerPost, workerDelete,
     projects, refresh, createChat, chatsPost, isChatSession, owner, forward, createProject, pushModelAuth, setPinned, grants, setGrant, inventory, workspaceAction, reloadAwake, remove,
     stop() {
       stopped = true;
@@ -799,6 +804,29 @@ export function registerRemoteRoutes(api, remote) {
   api.put("/remote-workspaces/:name/grant", async c => {
     const body = await c.req.json().catch(() => ({}));
     const { status, body: out } = await remote.setGrant(c.req.param("name"), body.grant);
+    return c.json(out, status);
+  });
+  // Worker-scoped provider OAuth flows (e.g. signing an OpenShell prime/role sandbox into agy through oauth-middleware).
+  api.post("/remote-workspaces/:name/providers/:id/login", async c => {
+    const body = await c.req.json().catch(() => ({}));
+    const { status, body: out } = await remote.workerPost(c.req.param("name"), `/providers/${encodeURIComponent(c.req.param("id"))}/login`, body);
+    return c.json(out, status);
+  });
+  api.post("/remote-workspaces/:name/providers/:id/logout", async c => {
+    const { status, body: out } = await remote.workerPost(c.req.param("name"), `/providers/${encodeURIComponent(c.req.param("id"))}/logout`, {});
+    return c.json(out, status);
+  });
+  api.get("/remote-workspaces/:name/auth-flows/:id", async c => {
+    const { status, body: out } = await remote.workerGet(c.req.param("name"), `/auth-flows/${encodeURIComponent(c.req.param("id"))}`);
+    return c.json(out, status);
+  });
+  api.post("/remote-workspaces/:name/auth-flows/:id/input", async c => {
+    const body = await c.req.json().catch(() => ({}));
+    const { status, body: out } = await remote.workerPost(c.req.param("name"), `/auth-flows/${encodeURIComponent(c.req.param("id"))}/input`, body);
+    return c.json(out, status);
+  });
+  api.delete("/remote-workspaces/:name/auth-flows/:id", async c => {
+    const { status, body: out } = await remote.workerDelete(c.req.param("name"), `/auth-flows/${encodeURIComponent(c.req.param("id"))}`);
     return c.json(out, status);
   });
   registerRoleRoutes(api, remote.roleRuns);

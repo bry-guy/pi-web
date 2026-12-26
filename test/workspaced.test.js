@@ -958,3 +958,72 @@ test("an OpenShell sandbox worker gets a marker login file in place of the link,
     [["PI_ANTHROPIC_PLACEHOLDER_FILE", saved[0]], ["OPENSHELL_ANTHROPIC_PLACEHOLDER", saved[1]]].forEach(([k, v]) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; });
   }
 });
+
+test("OpenShell sandbox writes only fed provider markers and swaps Google AI Ultra placeholder from JSON file", async () => {
+  const { copyModelAuth, SANDBOX_MODEL_MARKERS, sandboxModelAuthFor } = await import("../server/index.js");
+  const dir = mkdtempSync(path.join(tmpdir(), "sandbox-auth-multi-"));
+  const placeholdersFile = path.join(dir, "openshell-placeholders.json");
+  writeFileSync(placeholdersFile, JSON.stringify({ "google-ai-ultra": "openshell:resolve:env:v1_OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" }));
+
+  copyModelAuth({ PI_CODING_AGENT_DIR: dir, PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile }, { watch: false });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "auth.json"), "utf8")), sandboxModelAuthFor(["google-ai-ultra"]));
+
+  const seen = [];
+  const original = globalThis.fetch;
+  const saved = [process.env.PI_MODEL_PLACEHOLDERS_FILE, process.env.PI_ANTHROPIC_PLACEHOLDER_FILE];
+  globalThis.fetch = async (input, init) => { seen.push(new Headers(init?.headers).get("authorization")); return new Response("{}"); };
+  delete globalThis.__openshellOauth;
+  try {
+    delete process.env.PI_ANTHROPIC_PLACEHOLDER_FILE;
+    process.env.PI_MODEL_PLACEHOLDERS_FILE = placeholdersFile;
+    (await import("../server/extensions/openshell-oauth.js")).default();
+    await fetch("https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota", {
+      headers: { authorization: `Bearer ${SANDBOX_MODEL_MARKERS["google-ai-ultra"]}` },
+    });
+    writeFileSync(placeholdersFile, JSON.stringify({
+      anthropic: "openshell:resolve:env:v3_OPENSHELL_ANTHROPIC_PLACEHOLDER",
+      "google-ai-ultra": "openshell:resolve:env:v2_OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER",
+    }));
+    await fetch("https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota", {
+      headers: { authorization: `Bearer ${SANDBOX_MODEL_MARKERS["google-ai-ultra"]}` },
+    });
+    await fetch("https://api.anthropic.com/v1/messages", {
+      headers: { authorization: `Bearer ${SANDBOX_MODEL_MARKERS.anthropic}` },
+    });
+    assert.deepEqual(seen, [
+      "Bearer openshell:resolve:env:v1_OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER",
+      "Bearer openshell:resolve:env:v2_OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER",
+      "Bearer openshell:resolve:env:v3_OPENSHELL_ANTHROPIC_PLACEHOLDER",
+    ]);
+  } finally {
+    globalThis.fetch = original;
+    delete globalThis.__openshellOauth;
+    [["PI_MODEL_PLACEHOLDERS_FILE", saved[0]], ["PI_ANTHROPIC_PLACEHOLDER_FILE", saved[1]]].forEach(([k, v]) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  }
+});
+
+test("registerRemoteRoutes forwards workspace-scoped provider OAuth flows to the named worker", async () => {
+  const { Hono } = await import("hono");
+  const { registerRemoteRoutes } = await import("../server/remote-workspaces.js");
+  const calls = [];
+  const fakeRemote = {
+    roleRuns: { list: async () => [], get: async () => null, start: async () => ({}), cancel: async () => ({}) },
+    workerPost: async (name, rest, body) => { calls.push(["POST", name, rest, body]); return { status: 202, body: { flow: { id: "f1" } } }; },
+    workerGet: async (name, rest) => { calls.push(["GET", name, rest]); return { status: 200, body: { flow: { id: "f1", status: "waiting" } } }; },
+    workerDelete: async (name, rest) => { calls.push(["DELETE", name, rest]); return { status: 200, body: { ok: true } }; },
+  };
+  const api = new Hono();
+  registerRemoteRoutes(api, fakeRemote);
+  assert.equal((await api.request("/remote-workspaces/labrat/providers/antigravity/login", { method: "POST", body: JSON.stringify({ type: "oauth" }) })).status, 202);
+  assert.equal((await api.request("/remote-workspaces/labrat/auth-flows/f1")).status, 200);
+  assert.equal((await api.request("/remote-workspaces/labrat/auth-flows/f1/input", { method: "POST", body: JSON.stringify({ promptId: "p1", value: "code" }) })).status, 202);
+  assert.equal((await api.request("/remote-workspaces/labrat/auth-flows/f1", { method: "DELETE" })).status, 200);
+  assert.equal((await api.request("/remote-workspaces/labrat/providers/antigravity/logout", { method: "POST" })).status, 202);
+  assert.deepEqual(calls, [
+    ["POST", "labrat", "/providers/antigravity/login", { type: "oauth" }],
+    ["GET", "labrat", "/auth-flows/f1"],
+    ["POST", "labrat", "/auth-flows/f1/input", { promptId: "p1", value: "code" }],
+    ["DELETE", "labrat", "/auth-flows/f1"],
+    ["POST", "labrat", "/providers/antigravity/logout", {}],
+  ]);
+});

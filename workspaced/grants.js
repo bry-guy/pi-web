@@ -22,10 +22,12 @@ const HOST = /^[A-Za-z0-9*]([A-Za-z0-9*.-]{0,252})$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GATEWAY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-// The gateway provider workspaced feeds the model login into, attached to every sandbox when fed.
+// Gateway providers workspaced feeds model logins into, attached to every sandbox when fed.
 export const MODEL_PROVIDER = "pi-web-anthropic";
+export const GOOGLE_AI_ULTRA_MODEL_PROVIDER = "pi-web-google-ai-ultra";
+export const MODEL_PROVIDERS = [MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER];
 // Sandbox variables workspaced sets itself, beside workerEnv.
-export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE"];
+export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_MODEL_PLACEHOLDERS_FILE", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE"];
 const RESERVED_ENV = new Set([...workerEnv({ name: "x", repository: "project:x" }).map(e => e.name), ...SANDBOX_ENV]);
 const KNOWN_KEYS = new Set(["anyProject", "repos", "env", "namespace", "serviceAccount", "runtimeClass", "provider", "egress", "description", "providers", "environment", "packages", "role", "middlewares", "memory"]);
 const OPENSHELL_ONLY = ["providers", "environment", "packages", "role", "middlewares", "memory"];
@@ -37,7 +39,9 @@ const HTTP_METHOD = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE)$/;
 function parseSandboxFields(name, g) {
   const providers = g.providers ?? [];
   if (!Array.isArray(providers) || !providers.every(p => typeof p === "string" && GATEWAY_NAME.test(p))) fail(`${name}.providers must be gateway provider names`);
-  if (providers.includes(MODEL_PROVIDER)) fail(`${name}.providers: ${MODEL_PROVIDER} is attached by workspaced; remove it`);
+  for (const mp of MODEL_PROVIDERS) {
+    if (providers.includes(mp)) fail(`${name}.providers: ${mp} is attached by workspaced; remove it`);
+  }
   const environment = g.environment ?? {};
   if (!environment || typeof environment !== "object" || Array.isArray(environment)) fail(`${name}.environment must be an object of strings`);
   for (const [k, v] of Object.entries(environment)) {

@@ -547,6 +547,8 @@ test("grants: OpenShell grants take providers, environment and packages; others 
   for (const k of ["HOME", "PI_WEB_PACKAGES", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_WEB_SANDBOX", "HOST", "PI_WEB_PROJECT"]) assert.throws(bad({ provider: "openshell", environment: { [k]: "1" } }), /is reserved/, k);
   assert.throws(bad({ provider: "openshell", environment: { A: 1 } }), /string value/);
   assert.throws(bad({ provider: "openshell", providers: ["pi-web-anthropic"] }), /attached by workspaced/);
+  assert.throws(bad({ provider: "openshell", providers: ["pi-web-google-ai-ultra"] }), /attached by workspaced/);
+  assert.throws(bad({ provider: "openshell", environment: { PI_MODEL_PLACEHOLDERS_FILE: "1" } }), /is reserved/);
   assert.throws(bad({ provider: "openshell", providers: ["a b"] }), /gateway provider names/);
   assert.throws(bad({ provider: "openshell", packages: ["./local"] }), /pi package sources/);
   const logs = [];
@@ -885,4 +887,38 @@ test("withOpenShell routes upgrade to OpenShell for sandboxes and to the primary
   assert.equal(primaryUpgrades, 1);
   assert.ok(cli.calls.some(a => a[1] === "delete" && a[2] === "ws-agent"));
   assert.ok(cli.calls.some(a => a[1] === "create"));
+});
+
+test("google-ai-ultra feeds independently when Anthropic is expired and flags existing sandboxes outdated", async () => {
+  const logs = [];
+  const TOKEN_G = "ya29.REAL-GOOGLE-ULTRA";
+  const cli = fakeCli([sandbox("agent", "Ready", { "pi-web-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) })]);
+  const provider = openshellProvider({ kube: fakeKube(), config: CONFIG, grants: () => GRANTS, exec: cli.exec, log: m => logs.push(m), reconcileMs: 0, pollMs: 1 });
+  const expiredAnthropicAndValidGoogle = JSON.stringify({
+    anthropic: { type: "oauth", access: "sk-ant-oat01-EXPIRED", refresh: "refreshed-by-workspaced", expires: Date.now() - 10_000 },
+    "google-ai-ultra": { type: "oauth", access: TOKEN_G, refresh: "refreshed-by-workspaced", expires: Date.now() + 3_600_000 },
+  });
+  await provider.setModelAuth(expiredAnthropicAndValidGoogle);
+  await provider.settled();
+
+  assert.equal(cli.gateway.providers.get("pi-web-google-ai-ultra"), TOKEN_G);
+  assert.equal(cli.gateway.providers.has("pi-web-anthropic"), false);
+  assert.ok(logs.includes("workspaced: OpenShell model feed skipped: the Anthropic login has expired"));
+  assert.ok(logs.includes("workspaced: OpenShell gateway has the current Google AI Ultra model login"));
+  assert.ok(!logs.some(l => l.includes(TOKEN_G)) && !cli.calls.flat().some(a => a.includes(TOKEN_G)));
+
+  // Existing sandbox created before google-ai-ultra was fed is now outdated.
+  assert.equal((await provider.list())[0].outdated, true);
+
+  // Creating a new sandbox attaches pi-web-google-ai-ultra, generativelanguage.googleapis.com egress, and PI_MODEL_PLACEHOLDERS_FILE.
+  await provider.create({ name: "gemini", repository: "project:gemini", grant: GRANTS.sandboxed });
+  const createCall = cli.calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  assert.deepEqual(createCall.flatMap((a, i) => a === "--provider" ? [createCall[i + 1]] : []), ["pi-web-google-ai-ultra"]);
+  const env = createCall.flatMap((a, i) => a === "--env" ? [createCall[i + 1]] : []);
+  assert.ok(env.includes("PI_MODEL_PLACEHOLDERS_FILE=/data/pi-agent/openshell-placeholders.json"));
+  assert.ok(!env.some(e => e.startsWith("PI_ANTHROPIC_PLACEHOLDER_FILE=")));
+  assert.deepEqual(cli.policies[0].network_policies["google-ai-ultra"].endpoints, [
+    { protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, access: "read-write" },
+  ]);
+  assert.equal(cli.policies[0].network_policies.anthropic, undefined);
 });

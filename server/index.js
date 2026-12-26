@@ -17,20 +17,60 @@ import { publicError } from "./pi-configuration.js";
 import { writeLog } from "./logging.js";
 import { BUILD_ID } from "./version.js";
 
-// An OpenShell sandbox worker's Claude login: the access "token" is a marker the openshell-oauth extension swaps
+// OpenShell sandbox marker logins: each access "token" is a marker the openshell-oauth extension swaps
 // for the gateway's placeholder, and the gateway swaps for the real token. Nothing real is stored in the sandbox.
-export const SANDBOX_MODEL_AUTH = { anthropic: { type: "oauth", access: "sk-ant-oat01-openshell", refresh: "refreshed-by-pi-web", expires: 4102444800000 } };
+export const SANDBOX_MODEL_MARKERS = {
+  anthropic: "sk-ant-oat01-openshell",
+  "google-ai-ultra": "ya29.openshell-google-ai-ultra",
+};
+
+export function sandboxModelAuthFor(providers = ["anthropic"]) {
+  const out = {};
+  for (const id of providers) {
+    const marker = SANDBOX_MODEL_MARKERS[id];
+    if (!marker) continue;
+    out[id] = { type: "oauth", access: marker, refresh: "refreshed-by-pi-web", expires: 4102444800000 };
+  }
+  return out;
+}
+
+export const SANDBOX_MODEL_AUTH = sandboxModelAuthFor(["anthropic"]);
+
+function detectSandboxModelProviders(env) {
+  const found = new Set();
+  if (env.PI_MODEL_PLACEHOLDERS_FILE) {
+    try {
+      const parsed = JSON.parse(readFileSync(env.PI_MODEL_PLACEHOLDERS_FILE, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string" && v.trim() && SANDBOX_MODEL_MARKERS[k]) found.add(k);
+        }
+      }
+    } catch { /* placeholder file may not be written yet */ }
+  }
+  if (env.OPENSHELL_ANTHROPIC_PLACEHOLDER?.trim()) found.add("anthropic");
+  if (env.OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER?.trim()) found.add("google-ai-ultra");
+  if (!found.size && env.PI_ANTHROPIC_PLACEHOLDER_FILE) found.add("anthropic");
+  return [...found];
+}
 
 // Workers borrow web's model logins from a read-only secret file. Pi locks a file beside auth.json (following links),
 // so workers get a writable copy, refreshed whenever web republishes the secret.
 export function copyModelAuth(env = process.env, { watch = true } = {}) {
   const target = env.PI_WEB_MODEL_AUTH_FILE;
   const dir = env.PI_CODING_AGENT_DIR;
-  if (env.PI_ANTHROPIC_PLACEHOLDER_FILE && dir) {
-    mkdirSync(dir, { recursive: true });
+  if ((env.PI_MODEL_PLACEHOLDERS_FILE || env.PI_ANTHROPIC_PLACEHOLDER_FILE) && dir) {
     const file = path.join(dir, "auth.json");
-    writeFileSync(`${file}.tmp`, JSON.stringify(SANDBOX_MODEL_AUTH, null, 2), { mode: 0o600 });
-    renameSync(`${file}.tmp`, file); // replaces a link without writing through it
+    const writeSandboxAuth = () => {
+      try {
+        mkdirSync(dir, { recursive: true });
+        const providers = detectSandboxModelProviders(env);
+        writeFileSync(`${file}.tmp`, JSON.stringify(sandboxModelAuthFor(providers), null, 2), { mode: 0o600 });
+        renameSync(`${file}.tmp`, file); // replaces a link without writing through it
+      } catch (error) { console.error(`pi-web: could not write sandbox model auth: ${error.message}`); }
+    };
+    writeSandboxAuth();
+    if (watch && env.PI_MODEL_PLACEHOLDERS_FILE) watchFile(env.PI_MODEL_PLACEHOLDERS_FILE, { interval: 5_000 }, writeSandboxAuth).unref();
     return;
   }
   if (!target || !dir) return;
