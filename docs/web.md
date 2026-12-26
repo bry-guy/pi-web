@@ -102,10 +102,13 @@ When Pi or an extension asks something (`ask_user_question`, a confirmation, a v
 
 ## The sidebar
 
-A switch at the top shows **Work** or **Chats**; a dot on the other one means something there is waiting for you. Search looks through both.
+A switch at the top shows **Projects**, **Machines** or **Chats**; a dot on one that isn't shown means something there is waiting for you. Search looks through all of them.
 
-- **Work** groups your live open sessions into collapsible **Projects**, **Machines**, and **Primes** sections (each persists its collapsed state and shows a rollup status dot when collapsed). **Projects** only lists projects that currently have open sessions; **Machines** lists connected machines (including idle ones) and holds their unattached open sessions. Finishing a turn never closes a session or moves it to history — only closing or exiting it does.
-- Rows carry only the session's name. The title bar says which machine or role runs it, and its **⋯** menu closes it. A mouse also gets a close button on hover; on a phone, swipe the row left.
+- **Projects** and **Machines** are two views of the same open sessions, and each lists all of them. The view you used last is remembered.
+- **Projects** groups them by what they are about. Projects with nothing open are left out, sessions in no project are under **Standalone**, and primes come last. A tag on each row says which machine or role runs it.
+- **Machines** groups them by where they run. Connected machines are listed even when idle, and a tag on each row names its project. **Roles** come after the machines, folded while none is running; click an idle one to start a run.
+- Each machine has its own dot colour, the same everywhere; a hollow dot means it is offline. The dot on the left of a session is its status instead: working, waiting for you, or unread.
+- Finishing a turn never closes a session or moves it to history; only closing or exiting it does. Its **⋯** menu in the title bar closes it. A mouse also gets a close button on hover; on a phone, swipe the row left.
 - The **Browse** button next to **New** opens closed sessions (chats and machine history), all projects (including ones with nothing open), all machines, and primes. The machine chips at the bottom remain a quick shortcut into each machine's history, sign-ins, and new session modal.
 
 On a phone, drag from the left edge to pull the sidebar out. Switching conversations there adds no Back step, so Back only closes what is on top (a file, steps, settings). On a desktop, Back and Forward move between conversations.

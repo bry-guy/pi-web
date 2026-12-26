@@ -3,7 +3,7 @@ import { activeOperations, beginOperation, completeOperation, operationForScope,
 import { setHTML, store, toast } from "./store.js";
 import { hasChoices, openNew } from "./new-panel.js";
 import { openBrowse } from "./browse-panel.js";
-import { chatGroups, itemState, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
+import { chatGroups, itemState, machineColors, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
 
@@ -101,6 +101,12 @@ export function openSessionPicker(projectId, { mode = "switch", sourceSessionId 
  * Sidebar entries: a pi project's repositories (projects sharing a `group`) show as one entry named after it,
  * listing all their sessions; each session node keeps its own project id in `pid`.
  */
+/** A machine's dot: its own colour everywhere, hollow while offline. */
+export function machineDot(device) {
+  const online = (store.state.remoteMachines || []).some(m => m.device === device && m.online !== false);
+  return `<span class="machine-dot mc-${machineColors(store.state).get(device) ?? 0} ${online ? "online" : "offline"}" aria-hidden="true"></span>`;
+}
+
 export function sidebarProjects(projects = store.state.projects) {
   const out = [];
   const groups = new Map();
@@ -643,7 +649,15 @@ class PiSidebar extends HTMLElement {
       const id = t.dataset.id;
       if (id) void restoreConversation(id).then(res => { if (res) selectChat(id); });
     }
-    else if (act === "side") store.set({ sideTab: t.dataset.side });
+    else if (act === "side") {
+      if (t.dataset.side === "chats") store.set({ sideTab: "chats" });
+      else store.setWorkLens(t.dataset.side);
+    }
+    else if (act === "role-row") {
+      const role = (store.state.roles || []).find(r => r.id === t.dataset.id);
+      if (role?.state === "conflict") store.set({ rolePanel: role.id, drawerOpen: false });
+      else if (role) openNew({ project: role.project, target: `role:${role.id}` });
+    }
     else if (act === "work-toggle") {
       store.setOpenTree(t.dataset.key, t.dataset.open !== "1");
     }
@@ -748,7 +762,7 @@ class PiSidebar extends HTMLElement {
           <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
         </div>
         <div class="side-switch segmented" role="group" aria-label="Show">
-          <button type="button" data-act="side" data-side="work">Work</button><button type="button" data-act="side" data-side="chats">Chats</button>
+          <button type="button" data-act="side" data-side="projects">Projects</button><button type="button" data-act="side" data-side="machines">Machines</button><button type="button" data-act="side" data-side="chats">Chats</button>
         </div>
         <div class="rail-scroll">
           <div class="side-work">
@@ -861,7 +875,7 @@ class PiSidebar extends HTMLElement {
         </div></div>`);
     }
     const primeSection = this.querySelector(".primes-section");
-    if (primeSection) primeSection.hidden = primeRows.length === 0;
+    if (primeSection) primeSection.hidden = primeRows.length === 0 || (!q && this.lens === "machines");
     const primesOpen = !!q || (s.openTree["sec:primes"] ?? true);
     const primeHead = this.querySelector(".primes-head");
     if (primeHead) setHTML(primeHead, primeRows.length ? this.sectionHeader("sec:primes", "Primes", { open: primesOpen, state: primeState, count: primeCount }) : "");
@@ -883,8 +897,8 @@ class PiSidebar extends HTMLElement {
     return `<div class="sec-head sec-toggle ${!open ? state : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="sec-label">${esc(label)}</span>${dot}${badge}</div>`;
   }
 
-  /** One conversation, by name only: the title bar says which machine or role runs it. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
-  conversationRow(item, { nested = false } = {}) {
+  /** One conversation: its name, and a quiet tag (already escaped HTML) for whatever the current grouping leaves out. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
+  conversationRow(item, { nested = false, tag = "" } = {}) {
     const s = store.state;
     const act = { remote: "remote-row", session: "session-row", chat: "chat-row" }[item.kind];
     const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
@@ -894,88 +908,92 @@ class PiSidebar extends HTMLElement {
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
     return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} title="${esc([item.title, item.tag].filter(Boolean).join(" · "))}">
-      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>
+      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>${tag ? `<span class="row-tag">${tag}</span>` : ""}
       <button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>
     </div></div>`;
   }
 
+  /** A collapsible group and its rows. */
+  groupRows(out, { key, label, kind, items, lead = "", tag = "", q, tagOf, after = "" }) {
+    const open = !!q || (store.state.openTree[key] ?? true);
+    const state = !open ? rollupState(items) : "";
+    const dot = state ? `<span class="live-dot" role="img" aria-label="${{ waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state]}"></span>` : "";
+    out.push(`<div class="row-wrap"><div class="row ${kind} ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
+      <span class="caret">${icon("chevronRight")}</span>${lead}<span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${items.length}</span></div></div>`);
+    if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, tag: tagOf(item) })), after);
+  }
+
   renderWork(q, legacyProjects, machinesMode = false) {
     const s = store.state;
-    const { projects, idleProjects, machines, active } = workModel(s, {
+    const model = workModel(s, {
       legacyProjects,
       includeLegacy: !machinesMode,
       hidden: unlisted,
       streaming: id => store.transcript(id).streaming,
     });
+    const { machines, roles, active } = model;
     this.workNeedsYou = active.some(item => item.waiting || item.unread);
+    this.hasMachinesLens = machines.length > 0 || roles.length > 0;
+    this.lens = this.hasMachinesLens && s.workLens === "machines" ? "machines" : "projects";
     const out = [];
-
-    const shownProjects = projects.map(p => {
-      const direct = !q || fuzzyMatch(p.name, q);
-      return { ...p, items: direct ? p.items : p.items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q)), direct };
-    }).filter(p => p.items.length > 0);
-    const matchedIdleProjects = q ? idleProjects.filter(name => fuzzyMatch(name, q)) : [];
-
-    if (shownProjects.length || matchedIdleProjects.length) {
-      const projectsOpen = !!q || (s.openTree["sec:projects"] ?? true);
-      const projectItems = shownProjects.flatMap(p => p.items);
-      out.push(this.sectionHeader("sec:projects", "Projects", { open: projectsOpen, state: rollupState(projectItems), count: projectItems.length }));
-      if (projectsOpen) {
-        for (const p of shownProjects) {
-          const key = `work:${p.name}`;
-          const open = !!q || (s.openTree[key] ?? true);
-          const groupState = !open ? rollupState(p.items) : "";
-          const groupDot = groupState ? `<span class="live-dot" role="img" aria-label="${groupState === "waiting" ? "Waiting for your answer" : groupState === "streaming" ? "Running" : "Unread reply"}"></span>` : "";
-          out.push(`<div class="row-wrap"><div class="row project ${groupState}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
-            <span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(p.name)}</span>${groupDot}<span class="count">${p.items.length}</span></div></div>`);
-          if (!open) continue;
-          out.push(...p.items.map(item => this.conversationRow(item, { nested: true })));
-          const past = (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
-          if (past && !q) out.push(`<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>`);
-        }
-        for (const name of matchedIdleProjects) {
-          out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" data-act="open-idle-project" data-project="${esc(name)}"><span class="lbl">${esc(name)}</span><span class="count">New</span></div></div>`);
-        }
-      }
-    }
-
-    const shownMachines = machines.map(m => {
-      const direct = !q || fuzzyMatch(m.device, q);
-      return { ...m, items: direct ? m.items : m.items.filter(item => fuzzyMatch(item.title, q)), direct };
-    }).filter(m => !q || m.direct || m.items.length > 0);
-
-    if (shownMachines.length) {
-      const machinesOpen = !!q || (s.openTree["sec:machines"] ?? true);
-      const machineItems = shownMachines.flatMap(m => m.items);
-      out.push(this.sectionHeader("sec:machines", "Machines", { open: machinesOpen, state: rollupState(machineItems), count: machineItems.length }));
-      if (machinesOpen) {
-        for (const m of shownMachines) {
-          if (m.items.length === 0) {
-            const sub = m.online ? (m.allCount ? `${m.allCount}` : "idle") : "offline";
-            out.push(`<div class="row-wrap"><div class="row machine quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}"><span class="machine-dot ${m.online ? "online" : "offline"}" aria-hidden="true"></span><span class="lbl">${esc(m.device)}</span><span class="count">${esc(sub)}</span></div></div>`);
-            continue;
-          }
-          const key = `machine:${m.device}`;
-          const open = !!q || (s.openTree[key] ?? true);
-          const groupState = !open ? rollupState(m.items) : "";
-          const groupDot = groupState ? `<span class="live-dot" role="img" aria-label="${groupState === "waiting" ? "Waiting for your answer" : groupState === "streaming" ? "Running" : "Unread reply"}"></span>` : "";
-          out.push(`<div class="row-wrap"><div class="row machine ${groupState}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
-            <span class="caret">${icon("chevronRight")}</span><span class="machine-dot ${m.online ? "online" : "offline"}" aria-hidden="true"></span><span class="lbl">${esc(m.device)}</span>${groupDot}<span class="count">${m.items.length}</span></div></div>`);
-          if (!open) continue;
-          out.push(...m.items.map(item => this.conversationRow(item, { nested: true })));
-        }
-      }
-    }
-
+    // A search goes by project, which lists every session, then adds the machines and roles whose names match.
+    if (q || this.lens === "projects") this.renderByProject(out, q, model);
     if (q) {
+      out.push(...machines.filter(m => fuzzyMatch(m.device, q)).map(m => this.idleMachineRow(m)));
+      out.push(...roles.filter(r => fuzzyMatch(r.name, q)).map(r => this.idleRoleRow(r)));
       out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="browse-search"><span class="lbl">Search closed sessions…</span></div></div>`);
-    }
-
+    } else if (this.lens === "machines") this.renderByMachine(out, model);
+    else if (!out.length && machinesMode) out.push(`<div class="side-empty">No open sessions.</div>`);
     setHTML(this.querySelector(".work-list"), out.join(""));
 
     const foot = this.querySelector(".machines-foot");
     foot.hidden = machines.length === 0;
-    setHTML(foot, machines.map(m => `<button class="machine-chip ${m.online ? "online" : "offline"}" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}"><i aria-hidden="true"></i>${esc(m.device)}</button>`).join(""));
+    setHTML(foot, machines.map(m => `<button class="machine-chip" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}${m.online ? "" : " (offline)"}">${machineDot(m.device)}${esc(m.device)}</button>`).join(""));
+  }
+
+  renderByProject(out, q, { projects, idleProjects, standalone }) {
+    const s = store.state;
+    const tagOf = item => item.device ? `${machineDot(item.device)}${esc(item.device)}` : esc(item.tag || "");
+    const matching = (name, items) => !q || fuzzyMatch(name, q) ? items : items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q));
+    for (const p of projects) {
+      const items = matching(p.name, p.items);
+      if (!items.length) continue;
+      const past = !q && (s.remoteMachines || []).find(m => m.capabilities?.history && (m.projects || []).some(x => x.name === p.name));
+      const after = past ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="project-history" data-device="${esc(past.device)}" data-project="${esc(p.name)}"><span class="lbl">Past sessions</span></div></div>` : "";
+      this.groupRows(out, { key: `work:${p.name}`, label: p.name, kind: "project", items, q, tagOf, after });
+    }
+    const loose = matching("Standalone", standalone);
+    if (loose.length) this.groupRows(out, { key: "work-standalone", label: "Standalone", kind: "project standalone", items: loose, q, tagOf });
+    for (const name of q ? idleProjects.filter(name => fuzzyMatch(name, q)) : []) {
+      out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" data-act="open-idle-project" data-project="${esc(name)}"><span class="lbl">${esc(name)}</span><span class="count">New</span></div></div>`);
+    }
+  }
+
+  renderByMachine(out, { machines, roles }) {
+    const tagOf = item => esc(item.project || "");
+    for (const m of machines) {
+      if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
+      const after = m.online && m.capabilities?.history ? `<div class="row-wrap"><div class="row nested quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}"><span class="lbl">Past sessions</span></div></div>` : "";
+      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", lead: machineDot(m.device), items: m.items, tagOf, after });
+    }
+    if (!roles.length) return;
+    // Roles with nothing running stay folded away until asked for.
+    const runs = roles.flatMap(r => r.items);
+    const open = store.state.openTree["sec:roles"] ?? runs.length > 0;
+    out.push(this.sectionHeader("sec:roles", "Roles", { open, state: rollupState(runs), count: roles.length }));
+    if (!open) return;
+    for (const r of roles) {
+      if (!r.items.length) out.push(this.idleRoleRow(r));
+      else this.groupRows(out, { key: `role:${r.id}`, label: r.name, kind: "project", items: r.items, tag: `<span class="row-tag">${esc(r.project)}</span>`, tagOf: () => "" });
+    }
+  }
+
+  idleMachineRow(m) {
+    return `<div class="row-wrap"><div class="row machine quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}">${machineDot(m.device)}<span class="lbl">${esc(m.device)}</span><span class="count">${m.online ? m.items.length || "idle" : "offline"}</span></div></div>`;
+  }
+
+  idleRoleRow(r) {
+    return `<div class="row-wrap"><div class="row role quiet" role="button" tabindex="0" data-act="role-row" data-id="${esc(r.id)}" title="${esc(r.state === "conflict" ? `What is wrong with ${r.name}` : `Run ${r.name} in ${r.project}`)}"><span class="lbl">${esc(r.name)}</span><span class="row-tag">${esc(r.project)}</span></div></div>`;
   }
 
   renderChats(q) {
@@ -1003,12 +1021,21 @@ class PiSidebar extends HTMLElement {
   // Both sides stay rendered; the switch only shows one. A search looks through both.
   renderSides(q) {
     const side = store.state.sideTab === "chats" ? "chats" : "work";
+    const shown = side === "chats" ? "chats" : this.lens;
+    // Projects and Machines list the same sessions, so a dot only marks what the shown one leaves out.
+    const primeWaiting = (store.state.primes || []).some(p => (p.pendingApprovals || 0) > 0);
+    const needsYou = {
+      projects: (side === "chats" && this.lens === "projects" && this.workNeedsYou) || primeWaiting,
+      machines: side === "chats" && this.lens === "machines" && this.workNeedsYou,
+      chats: this.chatsNeedYou,
+    };
     for (const name of ["work", "chats"]) this.querySelector(`.side-${name}`).hidden = !q && side !== name;
     this.querySelector(".side-switch").hidden = !!q;
     for (const button of this.querySelectorAll("[data-side]")) {
-      const on = button.dataset.side === side;
+      const on = button.dataset.side === shown;
+      if (button.dataset.side === "machines") button.hidden = !this.hasMachinesLens;
       button.setAttribute("aria-pressed", String(on));
-      button.classList.toggle("needs-you", !on && (button.dataset.side === "work" ? this.workNeedsYou : this.chatsNeedYou));
+      button.classList.toggle("needs-you", !on && !!needsYou[button.dataset.side]);
     }
   }
 }

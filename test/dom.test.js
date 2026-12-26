@@ -1327,7 +1327,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(runGroup().open, true);
   folder.sessions.length = 1;
 
-  // Work lists each project once, whichever machine or role runs its sessions.
+  // Projects and Machines are two views of the same sessions, each complete.
   const prevSync = store.state.sync;
   const prevRemoteSessions = store.state.remoteSessions;
   store.set({
@@ -1358,16 +1358,31 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const labels = () => [...work().querySelectorAll(".row.project .lbl")].map(label => label.textContent);
   const machineLabels = () => [...work().querySelectorAll(".row.machine .lbl")].map(label => label.textContent);
   assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "local projects step aside when machines are active");
-  assert.deepEqual(labels(), ["extra-proj", "pi-web-ecosystem"], "only projects with open sessions appear in Projects");
-  assert.deepEqual(machineLabels(), ["readonly-box", "tau"], "connected machines appear under Machines, even when idle");
+  const lens = name => root.querySelector(`pi-sidebar [data-side='${name}']`).click();
+  const ids = () => [...work().querySelectorAll("[data-act='remote-row']")].map(row => row.dataset.id).sort();
+  const tagText = id => work().querySelector(`[data-act='remote-row'][data-id='${id}'] .row-tag`)?.textContent;
+  assert.deepEqual(labels(), ["extra-proj", "pi-web-ecosystem", "Standalone"], "only projects with open sessions, then those in none");
+  assert.deepEqual(machineLabels(), []);
+  assert.equal(tagText("rs-eco"), "tau", "by project, a row says where it runs");
+  const byProject = ids();
+  lens("machines");
+  assert.deepEqual(labels(), []);
+  assert.deepEqual(machineLabels(), ["readonly-box", "tau"], "connected machines appear even when idle");
+  assert.deepEqual(ids(), byProject, "both views list every session once");
+  assert.equal(tagText("rs-eco"), "pi-web-ecosystem", "by machine, a row says what it is about");
+  assert.equal(tagText("rs-home"), undefined, "a session in no project has no tag");
+  const dotColor = device => root.querySelector(`pi-sidebar .machines-foot [data-device='${device}'] .machine-dot`).className.match(/mc-\d/)[0];
+  assert.notEqual(dotColor("tau"), dotColor("readonly-box"));
+  work().querySelector("[data-act='remote-row'][data-id='rs-eco']").click();
+  assert.equal(root.querySelector("[data-side='machines']").getAttribute("aria-pressed"), "true", "opening a session keeps the view");
+  lens("projects");
   assert.equal(work().querySelectorAll("button:not(.row-close)").length, 0, "rows carry no controls");
   const ecoRow = work().querySelector("[data-act='remote-row'][data-id='rs-eco']");
   assert.ok(ecoRow);
   assert.doesNotMatch(ecoRow.getAttribute("title") || "", /\/|~/, "remote row tooltip omits filepath");
-  // Collapsing a section hides its rows and shows a rollup status dot when active.
-  work().querySelector("[data-key='sec:projects']").click();
+  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
   assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"), null);
-  work().querySelector("[data-key='sec:projects']").click();
+  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
   assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"));
   // Remote/archived headers and machine panel rows omit filepaths.
   store.set({ view: "chat", remoteSessionId: "rs-home", remoteSessionMeta: null, archivedSession: null, chatId: null, sessionId: null, projectId: null });
@@ -1394,8 +1409,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const side = name => root.querySelector(`pi-sidebar .side-${name}`);
   store.set({ sideTab: "chats", remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-eco" ? { ...r, waiting: true } : r) });
   assert.deepEqual([side("work").hidden, side("chats").hidden], [true, false]);
-  assert.ok(root.querySelector("[data-side='work']").classList.contains("needs-you"));
-  root.querySelector("[data-side='work']").click();
+  assert.ok(root.querySelector("[data-side='projects']").classList.contains("needs-you"));
+  assert.equal(root.querySelector("[data-side='machines']").classList.contains("needs-you"), false, "one dot, not one per view");
+  lens("projects");
   assert.equal(side("work").hidden, false);
   const waitingRow = work().querySelector(".row.waiting");
   assert.match(waitingRow.textContent, /Eco task/);
@@ -1418,10 +1434,12 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const idleRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
   assert.equal(idleRow.firstElementChild.className, "live-dot");
   assert.equal(idleRow.firstElementChild.getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
+  lens("machines");
   work().querySelector("[data-key='machine:tau']").click();
   assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-home']"), null);
   work().querySelector("[data-key='machine:tau']").click();
   assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-home']"));
+  lens("projects");
   store.set({ query: "homelab" });
   assert.ok(work().querySelector("[data-act='open-idle-project'][data-project='homelab']"), "search surfaces idle projects");
   store.set({ query: "eco" });
@@ -1646,8 +1664,17 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       store.notify("state");
       const run = root.querySelector("pi-sidebar .work-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']");
       assert.equal(run.querySelector(".lbl").textContent, "Fix it");
-      assert.doesNotMatch(run.textContent, /infra-proposer/, "a row names the session, not the role");
-      run.click();
+      assert.equal(run.querySelector(".row-tag").textContent, "infra-proposer", "the tag says which role runs it");
+      store.set({ workLens: "machines" });
+      const roleGroup = root.querySelector("pi-sidebar .work-list [data-key='role:homelab/infra-proposer']");
+      assert.ok(roleGroup, "a role with runs is a group beside the machines");
+      store.set({ roles: [{ ...role, workspace: null, state: "none" }] });
+      assert.equal(root.querySelector("pi-sidebar .work-list [data-act='role-row']"), null, "idle roles stay folded");
+      root.querySelector("pi-sidebar .work-list [data-key='sec:roles']").click();
+      root.querySelector("pi-sidebar .work-list [data-act='role-row']").click();
+      assert.deepEqual(store.state.newPanel, { project: "homelab", target: "role:homelab/infra-proposer" }, "an idle role offers a run");
+      store.set({ newPanel: null, workLens: "projects", roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
+      root.querySelector("pi-sidebar .work-list [data-id='run-1']").click();
       assert.equal(root.querySelector("pi-header .bar-title span").textContent, "Fix it");
       assert.match(root.querySelector("pi-header .bar-sub").textContent, /infra-proposer.*homelab/, "the title bar names the role");
       panel.querySelector("[data-act='reset']").click();

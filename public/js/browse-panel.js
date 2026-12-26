@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { openNew } from "./new-panel.js";
-import { esc, icon, newPiProject, openSpawnedRemoteSession, restoreConversation, selectArchivedSession, selectChat, selectSession } from "./shell.js";
+import { esc, icon, machineDot, newPiProject, openSpawnedRemoteSession, restoreConversation, selectArchivedSession, selectChat, selectSession } from "./shell.js";
 import { NO_PROJECT, workModel } from "./sidebar-model.js";
 import { setHTML, store } from "./store.js";
 
@@ -374,11 +374,11 @@ class PiBrowsePanel extends HTMLElement {
     if (tab === "machines") {
       const { machines } = workModel(s, { includeLegacy: false, streaming: id => store.transcript(id).streaming });
       const rows = machines.map(m => {
-        const status = m.online ? (m.allCount ? `Online · ${m.allCount} open` : "Online · idle") : "Offline";
+        const status = m.online ? (m.items.length ? `Online · ${m.items.length} open` : "Online · idle") : "Offline";
         const newBtn = m.online && m.capabilities?.spawn
           ? `<button type="button" class="btn btn-secondary" data-act="machine-new" data-device="${esc(m.device)}">New session</button>`
           : "";
-        return `<div class="browse-row"><div class="browse-row-main"><div class="browse-row-title"><span class="machine-dot ${m.online ? "online" : "offline"}" aria-hidden="true"></span>${esc(m.device)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="machine-panel" data-device="${esc(m.device)}">History</button>${newBtn}</div></div>`;
+        return `<div class="browse-row"><div class="browse-row-main"><div class="browse-row-title">${machineDot(m.device)}${esc(m.device)}</div><div class="browse-row-sub">${esc(status)}</div></div><div class="browse-row-actions"><button type="button" class="btn btn-ghost" data-act="machine-panel" data-device="${esc(m.device)}">History</button>${newBtn}</div></div>`;
       });
       setHTML(body, `<div class="browse-list">${rows.join("") || `<div class="panel-empty">No machines connected.</div>`}</div><div class="browse-footer"><button type="button" class="btn btn-secondary" data-act="connect-machine">Connect machine…</button></div>`);
       return;
