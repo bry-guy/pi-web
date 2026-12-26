@@ -17,6 +17,7 @@ const SHELL = [
   "./js/new-panel.js",
   "./js/browse-panel.js",
   "./js/gestures.js",
+  "./js/dictation.js",
   "./js/push.js",
   "./js/sidebar-model.js",
   "./js/settings.js",

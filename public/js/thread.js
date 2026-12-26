@@ -1,7 +1,8 @@
 import { api, BASE, openTranscript, refreshState, transcriptLoading } from "./api.js";
 import { extractFileAttachments, renderMarkdown } from "./markdown.js";
 import { cutText, fadeNewText, patchBlocks, Reveal, tidyMarkdown } from "./reveal.js";
-import { setHTML, store } from "./store.js";
+import { Dictation, insertSpoken, speechRecognizer } from "./dictation.js";
+import { setHTML, store, toast } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
 
 // A role's worker is named after its role too; people know the project.
@@ -1359,6 +1360,7 @@ class PiComposer extends HTMLElement {
         <pi-context-meter></pi-context-meter>
         <pi-model-picker data-mode="session" data-variant="composer"></pi-model-picker>
         <pi-thinking-picker></pi-thinking-picker>
+        <button class="mic-btn" type="button" aria-pressed="false" hidden></button>
         <button class="stop-btn hidden" type="button" aria-label="Stop" title="Stop"><span class="sq" aria-hidden="true"></span>Stop</button>
         <button class="send-btn" type="button" title="Send" aria-label="Send message">↑</button>
       </div>
@@ -1378,7 +1380,9 @@ class PiComposer extends HTMLElement {
     this.ta.after(this.measure);
     this.sendBtn = this.querySelector(".send-btn");
 
+    this.initDictation();
     this.ta.addEventListener("input", () => {
+      this.dictation?.cancel(); // typing takes over; what was heard so far stays
       const id = store.activeKey();
       store.setDraft(this.ta.value, id);
       this.resizeEditor();
@@ -1473,8 +1477,47 @@ class PiComposer extends HTMLElement {
     this.commandSessionId = null;
     this.sync();
   }
+  /** The microphone, where the browser has Apple's speech recognition. Spoken words go in at the cursor. */
+  initDictation() {
+    const Recognizer = speechRecognizer(this.ownerDocument?.defaultView);
+    if (!Recognizer) return;
+    this.micBtn = this.querySelector(".mic-btn");
+    this.micBtn.innerHTML = icon("mic");
+    this.micBtn.hidden = false;
+    let before = "", after = "", id = null;
+    const show = listening => {
+      this.micBtn.setAttribute("aria-pressed", String(listening));
+      this.micBtn.title = listening ? "Stop dictating" : "Dictate";
+      this.micBtn.setAttribute("aria-label", this.micBtn.title);
+    };
+    this.dictation = new Dictation(Recognizer, {
+      lang: navigator.language,
+      onState: show,
+      onProblem: message => toast(message),
+      onText: spoken => {
+        if (id !== store.activeKey()) return;
+        const { text, caret } = insertSpoken(before, spoken, after);
+        this.ta.value = text;
+        this.ta.setSelectionRange?.(caret, caret);
+        store.setDraft(text, id);
+        this.resizeEditor();
+        this.ta.scrollTop = this.ta.scrollHeight;
+      },
+    });
+    this.micBtn.addEventListener("click", () => {
+      if (this.dictation.listening) { this.dictation.stop(); return; }
+      id = store.activeKey();
+      if (!id) return;
+      before = this.ta.value.slice(0, this.ta.selectionStart);
+      after = this.ta.value.slice(this.ta.selectionEnd);
+      this.dictation.start();
+    });
+    show(false);
+  }
+
   disconnectedCallback() {
     this.unsub?.();
+    this.dictation?.cancel();
     const view = this.ownerDocument?.defaultView;
     view?.removeEventListener("resize", this.onViewportResize);
     view?.visualViewport?.removeEventListener("resize", this.onViewportResize);
@@ -1750,6 +1793,7 @@ class PiComposer extends HTMLElement {
   }
 
   async send(forcedMode) {
+    this.dictation?.cancel();
     const id = store.activeKey();
     const text = this.ta.value.trim();
     const rawText = this.ta.value;
@@ -1828,6 +1872,7 @@ class PiComposer extends HTMLElement {
     const activeId = store.activeKey();
     const draft = store.draft(activeId);
     if (activeId !== this.draftSessionId) {
+      this.dictation?.cancel();
       this.attachments = store.draftAttachments(activeId).slice();
       this.renderAttachments();
     }
@@ -1869,6 +1914,7 @@ class PiComposer extends HTMLElement {
     // Keep the editor enabled while a send POST is in flight so focus is preserved and follow-up typing is never blocked;
     // sendingIds prevents duplicate submissions.
     this.ta.disabled = readOnly;
+    if (this.micBtn) this.micBtn.disabled = readOnly;
     this.imageInput.disabled = !!draftState?.sending || readOnly;
     this.sendBtn.disabled = compacting || watching || !!draftState?.sending || !!draftState?.pendingAttachments || readOnly;
     this.sendBtn.setAttribute("aria-busy", String(!!draftState?.sending));

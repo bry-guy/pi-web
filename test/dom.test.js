@@ -1686,17 +1686,31 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.equal(run.querySelector(".lbl").textContent, "Fix it");
       assert.equal(run.querySelector(".row-tag").textContent, "infra-proposer", "the tag says which role runs it");
       store.set({ workLens: "machines" });
-      const roleGroup = root.querySelector("pi-sidebar .work-list [data-key='role:homelab/infra-proposer']");
-      assert.ok(roleGroup, "a role with runs is a group beside the machines");
-      store.set({ roles: [{ ...role, workspace: null, state: "none" }] });
-      assert.equal(root.querySelector("pi-sidebar .work-list [data-act='role-row']"), null, "idle roles stay folded");
-      root.querySelector("pi-sidebar .work-list [data-key='sec:roles']").click();
-      root.querySelector("pi-sidebar .work-list [data-act='role-row']").click();
-      assert.deepEqual(store.state.newPanel, { project: "homelab", target: "role:homelab/infra-proposer" }, "an idle role offers a run");
+      const work = root.querySelector("pi-sidebar .work-list");
+      const awake = { ...role, workspace: "homelab-infra-proposer", state: "running" };
+      assert.equal(work.querySelector("[data-key='sec:workers']"), null, "a sleeping worker is not listed");
+      assert.equal(work.querySelector("[data-id='run-1']"), null, "and its runs are running nowhere");
+      assert.doesNotMatch(work.textContent, /infra-proposer/, "roles without a worker are not listed");
+      store.set({ roles: [awake] });
+      assert.ok(work.querySelector("[data-key='sec:workers']"));
+      const worker = () => work.querySelector(".row.worker");
+      assert.match(worker().textContent, /infra-proposer.*homelab · cluster/, "a worker says what it is for and where it runs");
+      assert.equal(worker().dataset.id, "run-1", "it opens its latest run");
+      store.set({ workLens: "projects" });
+      assert.ok(worker(), "awake workers are in both views");
+      assert.equal(work.querySelectorAll(".row.conversation:not(.worker)[data-id='run-1']").length, 1, "the run itself stays with its project");
+      store.set({ projects: before.projects });
+      worker().click();
+      assert.equal(store.state.rolePanel, "homelab/infra-proposer", "with no runs it opens the worker's details");
+      store.set({ rolePanel: null, projects: [...before.projects, project] });
+      root.querySelector("pi-sidebar .machines-foot [data-act='cluster']").click();
+      assert.deepEqual([store.state.view, store.state.settingsCategory], ["settings", "workers"]);
+      store.set({ view: "chat" });
       store.set({ newPanel: null, workLens: "projects", roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
       root.querySelector("pi-sidebar .work-list [data-id='run-1']").click();
       assert.equal(root.querySelector("pi-header .bar-title span").textContent, "Fix it");
       assert.match(root.querySelector("pi-header .bar-sub").textContent, /infra-proposer.*homelab/, "the title bar names the role");
+      store.set({ rolePanel: "homelab/infra-proposer" });
       panel.querySelector("[data-act='reset']").click();
       assert.equal(calls.length, 1, "reset asks first");
       panel.querySelector("[data-act='reset-confirmed']").click();
@@ -2257,9 +2271,9 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.match(report.textContent, /All quiet\./);
     assert.equal(report.querySelector("a").getAttribute("href"), "/?s=run1");
 
-    const section = () => root.querySelector(".primes-section");
+    const primeGroup = () => root.querySelector("pi-sidebar .row.prime[data-key='prime:labrat']");
     const panel = () => root.querySelector("pi-prime-panel");
-    assert.equal(section().hidden, true, "no primes, no section");
+    assert.equal(primeGroup(), null);
     const setPrimes = (primes, extra = {}) => {
       state.primes = primes;
       store.set({ primes, ...extra });
@@ -2267,11 +2281,16 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
     store.state.projects.push(labratProj);
     setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
-    assert.equal(section().hidden, false);
+    assert.equal(primeGroup().getAttribute("aria-expanded"), "true", "a prime is a project that is open by default");
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
-    const primeRow = section().querySelector("[data-act='prime-row'][data-agent='labrat']");
-    assert.ok(primeRow.classList.contains("streaming"), "running prime run lights the prime row dot");
-    assert.equal(section().querySelector("[data-act='prime-run']"), null, "prime runs are hidden from the sidebar");
+    primeGroup().click();
+    assert.ok(primeGroup().classList.contains("waiting"), "folded, it still shows that a run needs approval");
+    primeGroup().click();
+    store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
+    const primeRuns = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
+    assert.deepEqual(primeRuns.map(row => row.querySelector(".lbl").textContent), ["Standing check"], "only what its runner is doing now");
+    assert.equal(primeRuns[0].querySelector(".row-close"), null);
+    const primeRow = root.querySelector("pi-sidebar .row.quiet[data-act='prime-panel'][data-agent='labrat']");
 
     const bootFetch = globalThis.fetch;
     const approved = [];
@@ -2345,7 +2364,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       assert.match(panel().textContent, /Labrat Core/);
     } finally { globalThis.fetch = bootFetch; }
 
-    setPrimes([], { primePanelAgent: null });
+    setPrimes([], { primePanelAgent: null, primeRuns: [] });
     store.state.projects.splice(store.state.projects.indexOf(labratProj), 1);
     p1.sessions.splice(-3);
   }

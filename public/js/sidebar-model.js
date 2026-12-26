@@ -16,9 +16,16 @@ export function rollupState(items = []) {
   return state;
 }
 
+/** Where workspaced runs its workers and primes: the homelab Kubernetes cluster. It is a place, not a pi-sync machine. */
+export const CLUSTER = "cluster";
+const AWAKE = new Set(["running", "starting"]);
+const ACTIVE_PRIME_RUN = new Set(["running", "waiting_approval"]);
+const PRIME_RUN_NAMES = { __brief__: "Standing check", __follow_up__: "Follow-up" };
+
 /**
- * Every open session, seen two ways: by what it is about (projects, then standalone) and by where it runs (machines and roles).
- * Each view is complete, so a session is in both but only once in each.
+ * Every open session, seen two ways: by what it is about (primes, projects, then standalone) and by where it runs (machines,
+ * then workers). `workers` are the roles whose worker is awake; their runs are
+ * listed under the project they are for.
  */
 export function workModel(s, { legacyProjects = [], includeLegacy = true, streaming = () => false, hidden = () => false } = {}) {
   const byProject = new Map();
@@ -26,6 +33,7 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   const byMachine = new Map();
   const standalone = [];
   const seenIds = new Set();
+  const primeNames = new Set((s.primes || []).map(p => p.name || p.agent).filter(Boolean));
 
   const itemsOfProject = name => {
     knownProjects.add(name);
@@ -88,7 +96,7 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   for (const role of s.roles || []) {
     const name = roleName(role);
     const runs = [];
-    roles.push({ id: role.id, name, project: role.project, state: role.state, items: runs });
+    roles.push({ id: role.id, name, project: role.project, state: role.state, host: CLUSTER, items: runs });
     if (!role.workspace) continue;
     for (const p of s.projects || []) {
       if (p.workspace !== role.workspace) continue;
@@ -130,13 +138,13 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   }
 
   const projects = [...byProject]
-    .filter(([, items]) => items.length > 0)
+    .filter(([name, items]) => items.length > 0 && !primeNames.has(name))
     .map(([name, items]) => ({ name, items }))
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
   const activeNames = new Set(projects.map(p => p.name));
   const idleProjects = [...knownProjects]
-    .filter(name => !activeNames.has(name))
+    .filter(name => !activeNames.has(name) && !primeNames.has(name))
     .sort((a, b) => a.localeCompare(b));
 
   const machines = [...byMachine.values()]
@@ -145,11 +153,23 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
 
   roles.sort((a, b) => a.name.localeCompare(b.name) || String(a.project).localeCompare(String(b.project)));
 
-  const allItems = [...projects.flatMap(p => p.items), ...standalone];
+  // A prime is a project that is always there: its sessions, plus whatever its runner is doing now.
+  const primes = (s.primes || []).filter(p => p.name || p.agent).map(p => {
+    const name = p.name || p.agent;
+    const runs = (s.primeRuns || []).filter(r => r.prime === name && ACTIVE_PRIME_RUN.has(r.status)).map(r => ({
+      id: r.run_id, kind: "prime-run", prime: name, title: PRIME_RUN_NAMES[r.workflow] || r.workflow || "Run",
+      waiting: r.status === "waiting_approval", streaming: r.status === "running", updatedAt: r.created_at,
+    }));
+    const state = { waiting: (p.pendingApprovals || 0) > 0, streaming: !!p.running };
+    return { name, ...state, updatedAt: p.updatedAt, items: [...runs, ...(byProject.get(name) || [])] };
+  });
+  const workers = roles.filter(r => AWAKE.has(r.state));
+
+  const allItems = [...primes.flatMap(p => p.items), ...projects.flatMap(p => p.items), ...standalone];
   const needsYou = item => item.waiting || item.unread;
   const active = allItems.filter(item => needsYou(item) || item.streaming).sort((a, b) => needsYou(b) - needsYou(a));
 
-  return { projects, idleProjects, standalone, machines, roles, active };
+  return { projects, idleProjects, standalone, primes, machines, roles, workers, active };
 }
 
 const MACHINE_COLORS = 4;
