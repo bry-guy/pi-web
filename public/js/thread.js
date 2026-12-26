@@ -1,5 +1,6 @@
 import { api, BASE, openTranscript, refreshState, transcriptLoading } from "./api.js";
 import { extractFileAttachments, renderMarkdown } from "./markdown.js";
+import { cutText, fadeNewText, patchBlocks, Reveal, tidyMarkdown } from "./reveal.js";
 import { setHTML, store } from "./store.js";
 import { closeConversation, esc, isDraft, icon, mobile, newChat, newProjectSession, selectChat, selectSession } from "./shell.js";
 
@@ -130,13 +131,20 @@ class PiThread extends HTMLElement {
     this.renderCache = new WeakMap();
     // Follow streaming output only while the reader stays at the bottom; any upward scroll stops it.
     this.follow = true;
-    this.onTouch = e => { this.touching = e.type === "touchstart"; };
+    this.reveal = new Reveal();
+    this.fresh = [];
+    this.queuedTexts = new Set();
+    this.onVisibility = () => { if (document.visibilityState === "hidden") this.leave(); };
+    document.addEventListener("visibilitychange", this.onVisibility);
+    this.onTouch = e => { this.touching = e.type === "touchstart"; if (!this.touching) this.animate(); };
     this.onScroll = () => {
       const scroller = this.scroller;
       if (!scroller || this.keepPlace()) return;
       const top = scroller.scrollTop;
-      if (top < (this.lastTop ?? top) - 1) this.follow = false;
-      else if (scroller.scrollHeight - top - scroller.clientHeight < 24) this.follow = true;
+      const below = scroller.scrollHeight - top - scroller.clientHeight;
+      // Up but still at the very bottom: the content got shorter, the reader did not scroll.
+      if (top < (this.lastTop ?? top) - 1 && below >= 1) this.follow = false;
+      else if (below < 24) { if (!this.follow) this.leftAt = null; this.follow = true; }
       this.lastTop = top;
       this.syncScrollButton();
       if (this.inSteps) return;
@@ -171,6 +179,7 @@ class PiThread extends HTMLElement {
   disconnectedCallback() {
     this.unsub?.();
     window.removeEventListener("popstate", this.onPopState);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.resizeObserver?.disconnect();
     for (const type of ["scroll", "touchstart", "touchend", "touchcancel"]) this.scroller?.removeEventListener(type, type === "scroll" ? this.onScroll : this.onTouch);
   }
@@ -194,6 +203,7 @@ class PiThread extends HTMLElement {
     if (!scroller || width === this.placeWidth) return false;
     const measured = this.placeWidth !== undefined;
     this.placeWidth = width;
+    if (measured) this.leftAt = null;
     const place = this.place;
     if (!measured || !width || this.inSteps || place?.key !== this.renderedKey) return false;
     if (!place.bottom) return this.restoreScroll(place);
@@ -238,30 +248,94 @@ class PiThread extends HTMLElement {
 
   isOpen(id) { return store.state.openTools[id] ?? false; }
 
+  /** Text came for the running reply; the animation loop puts it on screen. */
   applyDelta() {
-    if (this.deltaFrame !== undefined) return;
-    const now = globalThis.performance?.now?.() || Date.now();
-    const elapsed = now - (this.lastDeltaRender || 0);
-    if (elapsed < 32) {
-      const run = () => { this.deltaFrame = undefined; this.applyDeltaNow(); };
-      this.deltaFrame = globalThis.requestAnimationFrame ? requestAnimationFrame(run) : setTimeout(run, 32 - elapsed);
-      return;
-    }
-    this.applyDeltaNow();
+    if (!this.reveal.wake()) { this.scheduleRender(); return; }
+    this.animate();
   }
 
-  applyDeltaNow() {
-    this.lastDeltaRender = globalThis.performance?.now?.() || Date.now();
-    const recs = store.transcript().records;
-    const last = [...recs].reverse().find(r => r.role === "assistant" && r.streaming);
-    const holders = this.querySelectorAll("[data-live-text]");
-    const holder = holders[holders.length - 1];
-    if (!holder || !last || (holder.dataset.liveText && holder.dataset.liveText !== last.id)) return this.render();
-    const body = holder.querySelector(".markdown-content");
-    if (!body) return this.render();
-    body.innerHTML = renderMarkdown(last.text, { sessionId: store.activeKey(), base: BASE });
+  /** One loop types new text and eases the chat down to it; it stops when both are done. */
+  animate() {
+    if (this.animation || !globalThis.requestAnimationFrame) return;
+    let last = performance.now();
+    const frame = () => {
+      this.animation = 0;
+      if (!this.isConnected) return;
+      const now = performance.now();
+      const seconds = Math.min(0.05, (now - last) / 1000); // the page may have been asleep
+      last = now;
+      const typing = this.type(seconds, now);
+      const moving = this.glide(seconds);
+      if (typing || moving) this.animation = requestAnimationFrame(frame);
+      else if (this.caughtUp) { this.caughtUp = false; this.leftAt = null; }
+    };
+    this.animation = requestAnimationFrame(frame);
+  }
+
+  type(seconds, now) {
+    const reveal = this.reveal;
+    if (!reveal.tip || this.inSteps) return false;
+    const live = () => [...this.querySelectorAll("[data-live-text]")].find(el => el.dataset.liveText === reveal.tip.record.id);
+    const holder = live();
+    // Nobody watches text land below the screen.
+    const unseen = holder && !this.follow && holder.getBoundingClientRect().bottom > this.scroller.getBoundingClientRect().bottom + 40;
+    if (unseen) reveal.finish();
+    else reveal.step(seconds, now, this.leftAt != null);
+    // A slow phone paints a long reply less often rather than falling behind.
+    if (!reveal.done && now - (this.paintedAt || 0) < Math.max(32, 3 * (this.paintCost || 0))) return true;
+    this.paintedAt = now;
+    if (reveal.done && (this.holding || !reveal.tip.record.streaming)) {
+      this.render(); // the finished reply, and whatever waited behind it
+      return !!reveal.tip;
+    }
+    const { record, n } = reveal.tip;
+    const text = reveal.done ? record.text : tidyMarkdown(cutText(record.text, n));
+    const body = holder?.querySelector(".markdown-content");
+    if (this.freshIn !== record.id) { this.freshIn = record.id; this.fresh = body ? [] : [{ from: 0, at: now }]; }
+    if (body) this.paintText(body, text, now);
+    else if (text) this.render();
+    this.paintCost = performance.now() - now;
+    if (!reveal.done) return true;
+    reveal.tip = null; // caught up with a reply still being written
+    return false;
+  }
+
+  paintText(body, text, now) {
+    const before = body.textContent.length;
+    patchBlocks(body, renderMarkdown(text, { sessionId: store.activeKey(), base: BASE }));
+    const after = body.textContent.length;
+    if (after > before) this.fresh.push({ from: before, at: now });
+    fadeNewText(body, this.fresh, now);
     this.__html = null; // streamed text changed the DOM outside render()
-    this.autoscroll();
+  }
+
+  /** Eases down while the reader follows. After time away it stops where they left off, so they read on from there. */
+  glide(seconds) {
+    const scroller = this.scroller;
+    if (!scroller || !this.follow || this.touching || this.inSteps) return false;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    const target = Math.min(end, this.leftAt ?? end);
+    const gap = target - scroller.scrollTop;
+    if (gap >= 1) {
+      const from = scroller.scrollTop;
+      const jump = this.leftAt == null && gap > 2 * scroller.clientHeight;
+      scroller.scrollTop = jump || this.reveal.instant ? target : from + Math.max(1, gap * (1 - Math.exp(-seconds / 0.09)));
+      this.lastTop = scroller.scrollTop;
+      this.syncScrollButton();
+      if (scroller.scrollTop > from) return true;
+    }
+    if (end - target > 24) { this.follow = false; this.leftAt = null; }
+    this.syncScrollButton();
+    return false;
+  }
+
+  /** Remembers what was last on screen when the app goes away. */
+  leave() {
+    this.leftAt = null;
+    const last = [...this.querySelectorAll("[data-rec]")].at(-1);
+    if (!last || !this.follow || !this.scroller || this.inSteps) return;
+    const bottom = last.getBoundingClientRect().bottom - this.scroller.getBoundingClientRect().top + this.scroller.scrollTop;
+    this.leftAt = Math.max(0, bottom - 72); // its last lines stay in view
   }
 
   syncScrollButton() {
@@ -276,6 +350,7 @@ class PiThread extends HTMLElement {
   scrollToBottom({ smooth = true } = {}) {
     const sc = this.scroller || this.closest(".scrollable") || this;
     this.follow = true;
+    this.leftAt = null;
     if (smooth && typeof sc.scrollTo === "function") {
       try { sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); }
       catch { sc.scrollTop = sc.scrollHeight; }
@@ -289,14 +364,14 @@ class PiThread extends HTMLElement {
   autoscroll(force = false) {
     const sc = this.closest(".scrollable") || this;
     if (!force && (!this.follow || this.touching)) { this.syncScrollButton(); return; }
+    if (!force) { this.animate(); return; }
     this.follow = true;
+    this.leftAt = null;
     sc.scrollTop = sc.scrollHeight;
     this.lastTop = sc.scrollTop;
     this.syncScrollButton();
-    if (force) {
-      const raf = globalThis.requestAnimationFrame || this.ownerDocument?.defaultView?.requestAnimationFrame?.bind(this.ownerDocument.defaultView);
-      raf?.(() => { if (this.isConnected) { sc.scrollTop = sc.scrollHeight; this.syncScrollButton(); } });
-    }
+    const raf = globalThis.requestAnimationFrame || this.ownerDocument?.defaultView?.requestAnimationFrame?.bind(this.ownerDocument.defaultView);
+    raf?.(() => { if (this.isConnected) { sc.scrollTop = sc.scrollHeight; this.syncScrollButton(); } });
   }
 
   saveScroll() {
@@ -386,11 +461,15 @@ class PiThread extends HTMLElement {
     const activeKey = store.activeKey();
     const t = activeKey ? (store.state.transcripts[activeKey] || store.transcript(activeKey)) : null;
     let anchor = null;
+    let whole = false;
     if (activeKey !== this.renderedKey || t !== this.renderedTranscript) {
       // A background reload of the open transcript keeps the reader where they are.
       const background = activeKey === this.renderedKey && t?.scrollToLatest === false;
-      if (background) anchor = this.scrollAnchor();
+      if (background) anchor = this.follow ? { bottom: true } : this.scrollAnchor();
       else this.historyLimit = HISTORY_PAGE_SIZE;
+      whole = !background || !this.reveal.known.size;
+      if (whole) this.fresh = [];
+      else if (document.visibilityState !== "hidden") this.caughtUp = true;
       this.renderedKey = activeKey;
       this.renderedTranscript = t;
       this.scrollOnNextRender = !background;
@@ -399,6 +478,7 @@ class PiThread extends HTMLElement {
     const stepsId = store.state.stepsTurn?.sessionId === activeKey ? store.state.stepsTurn.turnId : null;
     const openTurn = stepsId ? turnsOf(t.records).find(turn => turnKey(turn) === stepsId) : null;
     if (openTurn) {
+      this.reveal.sync(this.visibleRecords(t.records), true);
       const entering = !this.inSteps;
       if (entering) { this.chatScrollTop = this.scroller?.scrollTop ?? 0; this.chatKey = activeKey; this.inSteps = true; }
       setHTML(this, this.renderSteps(openTurn));
@@ -412,7 +492,13 @@ class PiThread extends HTMLElement {
       this.pendingScroll = this.chatKey === activeKey ? this.chatScrollTop : undefined;
     }
     const visibleRecords = this.visibleRecords(t.records);
-    const busy = t.streaming ? this.renderBusy(activeKey) : "";
+    this.reveal.instant = reducedMotion();
+    this.reveal.sync(visibleRecords, whole);
+    const queue = store.state.queued[activeKey];
+    if (queue) this.queuedTexts = new Set([...queue.steering, ...queue.followUp]);
+    const { shown, held } = this.reveal.view(visibleRecords, performance.now());
+    const running = t.streaming || !!this.reveal.tip; // a reply still being typed has not finished for the reader
+    const busy = running ? this.renderBusy(activeKey) : "";
     const activity = this.renderActivity(t.records);
     const notice = this.renderCommandNotice();
     const restore = this.scrollOnNextRender && visibleRecords.length ? savedScroll(activeKey) : anchor;
@@ -420,7 +506,7 @@ class PiThread extends HTMLElement {
       const index = visibleRecords.findIndex(record => record.id === restore.rec);
       if (index >= 0) this.historyLimit = Math.max(this.historyLimit || HISTORY_PAGE_SIZE, visibleRecords.length - index + 1);
     }
-    const history = this.historyRecords(visibleRecords);
+    const history = this.historyRecords(shown);
     // Before the first prompt, extension activity (observational memory, advisor, …) and notices
     // sit under the greeting instead of replacing it.
     if (!busy && visibleRecords.every(record => record.role === "activity")) {
@@ -431,15 +517,21 @@ class PiThread extends HTMLElement {
       setHTML(this, `<div class="empty-pi${hadEmpty ? " settled" : ""}"><div class="tile">π</div><h1 class="empty-greeting">What shall we <em>build</em>?</h1>${loading}</div>` + visibleRecords.map(m => this.renderRecordCached(m)).join("") + activity + notice);
       return;
     }
-    const turns = turnsOf(visibleRecords);
-    const doneRows = this.doneRows(turns, t.streaming);
-    const replies = replyLayout(turns, t.streaming);
+    const turns = turnsOf(shown);
+    const doneRows = this.doneRows(turns, running);
+    const replies = replyLayout(turns, running);
     const records = history.records.map(m => {
       const html = this.renderRecordCached(m, replies.get(m.id));
       const row = m.id ? doneRows.get(m.id) || "" : "";
       return (m.id && html.startsWith("<div ") ? `<div data-rec="${esc(m.id)}" ${html.slice(5)}` : html) + row;
     }).join("");
-    setHTML(this, records + busy + this.renderQueue(activeKey) + activity + notice);
+    setHTML(this, records + busy + this.renderQueue(activeKey, held) + activity + notice);
+    this.holding = held.length > 0;
+    if (this.reveal.tip) this.animate();
+    if (this.fresh.length) {
+      const body = [...this.querySelectorAll("[data-rec]")].find(el => el.dataset.rec === this.freshIn)?.querySelector(".markdown-content");
+      if (body) fadeNewText(body, this.fresh, performance.now());
+    }
     if (this.pendingScroll != null) {
       // Back from the steps view: return to where the chat was, not the bottom.
       const top = this.pendingScroll;
@@ -448,7 +540,7 @@ class PiThread extends HTMLElement {
       return;
     }
     if (anchor) {
-      if (!(anchor.rec && this.restoreScroll(anchor))) this.autoscroll(!!anchor.bottom);
+      if (!(anchor.rec && this.restoreScroll(anchor))) this.autoscroll();
       delete t.scrollToLatest;
       return;
     }
@@ -464,12 +556,14 @@ class PiThread extends HTMLElement {
   }
 
   /** Messages waiting for the running turn, dimmed, with one control that drops them all. */
-  renderQueue(sessionId) {
+  renderQueue(sessionId, held = []) {
     const queue = store.state.queued[sessionId];
-    if (!queue) return "";
     const bubble = text => `<div class="msg queued-msg"><div class="msg-user-row"><div class="user-message-content"><div class="bubble"><div>${esc(text)}</div></div></div></div></div>`;
+    // Delivered while the reply before it is still being typed: it stays queued for the reader.
+    const waiting = held.filter(record => record.role === "user" && this.queuedTexts.has(record.text)).map(record => bubble(record.text)).join("");
+    if (!queue) return waiting;
     const count = queue.steering.length + queue.followUp.length;
-    return [...queue.steering, ...queue.followUp].map(bubble).join("")
+    return waiting + [...queue.steering, ...queue.followUp].map(bubble).join("")
       + `<div class="msg queued-actions"><button type="button" class="turn-done-row" data-act="clear-queue">${count} queued · Clear queue<span aria-hidden="true">›</span></button></div>`;
   }
 
@@ -775,7 +869,7 @@ class PiThread extends HTMLElement {
     }
     if (m.role === "user") {
       const delivery = m.deliveryError ? "ERROR: Unable to send." : "";
-      return `<div class="msg ${m.deliveryError ? "delivery-failed" : ""}">
+      return `<div class="msg ${m.deliveryError ? "delivery-failed" : ""}${m.arrived && this.queuedTexts.has(m.text) ? "arrived" : ""}">
         <div class="msg-user-row">
           <div class="user-message-content"><div class="bubble" data-copy-reveal>${(m.images || []).map(image => `<img class="message-image" src="data:${esc(image.mimeType)};base64,${esc(image.data)}" alt="Attached image">`).join("")}${m.text ? `<div>${esc(m.text)}</div>` : ""}</div>${delivery ? `<div class="delivery-status">${esc(delivery)}</div>` : ""}${m.text ? copyButton("user") : ""}</div>
         </div></div>`;
@@ -789,7 +883,7 @@ class PiThread extends HTMLElement {
       const sessionId = store.activeKey();
       const final = !m.streaming && (reply?.final ?? true);
       const attachments = !m.streaming ? renderFileAttachments(m.text, sessionId) : "";
-      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? `data-live-text="${esc(m.id || "")}"` : ""}><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${m.streaming ? `<span class="caret-bar"></span>` : ""}${attachments}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
+      return `<div class="msg${final ? "" : " reply-mid"}"><div class="assist" ${m.streaming ? `data-live-text="${esc(m.id || "")}"` : ""}><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}</div>${final ? copyButton("assistant", reply?.replies) : ""}</div>`;
     }
     // Tool calls, diffs, and summaries belong to the turn's steps view, not the chat.
     if (m.role === "tool" || m.role === "diff" || m.role === "summary") return "";

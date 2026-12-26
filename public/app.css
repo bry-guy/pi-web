@@ -406,10 +406,6 @@ header.bar {
 .file-attachment-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .file-attachment-btn.primary:hover { filter: brightness(1.08); }
 .file-attachment-btn .icon { width: 14px; height: 14px; }
-.caret-bar {
-  display: inline-block; width: 8px; height: 16px; background: var(--pi-orange); border-radius: 1px;
-  vertical-align: -3px; margin-left: 2px; animation: piBlink 1.05s steps(1) infinite;
-}
 .pi-think {
   display: flex; align-items: center; justify-content: flex-start; gap: 4px;
   width: 40px; height: 30px;
@@ -494,6 +490,10 @@ header.bar {
 .turn-error { width: 100%; color: var(--red); font: 12px var(--mono); line-height: 1.5; white-space: pre-wrap; }
 .delivery-failed .bubble { opacity: .72; }
 .queued-msg .bubble { opacity: .7; border: 1px dashed var(--faint); background: transparent; }
+/* A queued message is delivered: its bubble fills in where it stood. */
+.msg.arrived .bubble { animation: piArrive .45s var(--ease); }
+@keyframes piArrive { from { opacity: .7; background: transparent; box-shadow: inset 0 0 0 1px var(--faint); } }
+.fresh-text { animation: piFade .28s linear both; }
 .queued-actions { display: flex; justify-content: flex-end; margin: -12px 0 22px; }
 .command-notice { display: grid; gap: 4px; width: 100%; margin: 8px 0 14px; padding: 9px 12px; border-radius: var(--radius-md); background: var(--surface-2); color: var(--muted); font-size: 12px; line-height: 1.45; }
 .command-notice strong { color: var(--text); font-weight: 500; }
@@ -1251,7 +1251,6 @@ header.bar { background: color-mix(in oklch, var(--bg) 82%, transparent); backdr
 .pi-think span { background: var(--accent); }
 .pi-think span:nth-child(2) { background: var(--pi-orange); }
 .pi-think span:nth-child(3) { background: var(--orange); }
-.caret-bar { background: var(--accent); width: 3px; border-radius: var(--radius-sm); }
 
 /* composer */
 .composer-outer { background: linear-gradient(to bottom, transparent, var(--bg) 22px); }

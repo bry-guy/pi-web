@@ -1172,7 +1172,27 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector(".markdown-content strong")?.textContent, "bold");
   assert.equal(root.querySelectorAll(".markdown-content li").length, 2);
   applyEvent({ v: 1, seq: 102, sessionId: "s1", type: "text_delta", messageId: "md1", delta: "\n\n> Streaming stays formatted." });
+  for (let i = 0; i < 100 && !/stays formatted/.test(root.querySelector(".markdown-content blockquote")?.textContent || ""); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.match(root.querySelector(".markdown-content blockquote")?.textContent || "", /Streaming stays formatted/);
+  assert.ok(root.querySelector(".fresh-text"), "new words fade in");
+
+  // The app was away while the reply finished and the queued message was answered: the chat plays it in order.
+  store.state.queued.s1 = { steering: ["And then?"], followUp: [] };
+  store.notify("transcript");
+  await new Promise(resolve => setTimeout(resolve, 40));
+  delete store.state.queued.s1;
+  store.state.transcripts.s1 = {
+    records: [{ id: "md1", role: "assistant", text: `${store.transcript("s1").records[0].text}\n\nThe end.` }, { id: "u-next", role: "user", text: "And then?" }, { id: "md2", role: "assistant", text: "Then this." }],
+    streaming: false, seq: 102, scrollToLatest: false,
+  };
+  store.notify("transcript");
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(root.querySelector(".queued-msg")?.textContent, "And then?", "still queued while the reply before it finishes");
+  assert.doesNotMatch(root.querySelector("pi-thread").textContent, /Then this/);
+  assert.ok(root.querySelector(".busy-row"));
+  for (let i = 0; i < 300 && root.querySelector(".busy-row"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(root.querySelector(".queued-msg"), null);
+  assert.match(root.querySelector("pi-thread").textContent, /The end\.\s*And then\?\s*Then this\./);
 
   store.state.unread = {};
   store.set({ view: "settings" });
@@ -1783,7 +1803,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   store.set({ view: "chat", projectId: "p1", sessionId: "s1", chatId: null });
 
   // One copy row per turn, on its last reply; "Copy Turn" only when the turn had several.
-  store.state.transcripts.s1.streaming = false;
+  store.state.transcripts.s1 = { ...store.state.transcripts.s1, streaming: false };
   store.state.transcripts.s1.records = [
     { id: "u1", role: "user", text: "go" },
     { id: "r1", role: "assistant", text: "First note." },
@@ -2193,6 +2213,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       { id: "sum-b2", role: "summary", text: "Updated thread view", toolCallIds: ["tb2"], at: T2 + 3500 },
       { id: "a:u2", role: "assistant", text: "Done.", at: T2 + 4000 },
     );
+    store.state.transcripts.s1 = { ...store.state.transcripts.s1 }; // opened, not streamed
     store.notify("transcript");
     thread.querySelector('[data-steps-open="u2"]').click();
     const stepChildren = [...thread.querySelector(".steps-body").children];
