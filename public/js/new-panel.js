@@ -1,7 +1,7 @@
 // The one place to start anything: a chat, a session on a machine, or a role's run.
 import { api, refreshState } from "./api.js";
 import { esc, icon, newChat, openSpawnedRemoteSession, selectSession } from "./shell.js";
-import { targetsFor } from "./sidebar-model.js";
+import { NO_PROJECT, targetsFor } from "./sidebar-model.js";
 import { setHTML, store, toast } from "./store.js";
 
 const RECENT_KEY = "pi-web:new-recent";
@@ -26,20 +26,23 @@ function projectNames() {
   return [...names].sort((a, b) => (used[b]?.at || 0) - (used[a]?.at || 0) || a.localeCompare(b));
 }
 
+const spawnMachines = () => (store.state.remoteMachines || []).filter(m => m.capabilities?.spawn);
+
 /** Without machines or roles there is nothing to choose, so New makes a chat straight away. */
-export const hasChoices = () => projectNames().length > 0;
+export const hasChoices = () => projectNames().length > 0 || spawnMachines().length > 0;
 
 function currentProject() {
   const s = store.state;
   if (s.sideTab === "chats" || s.chatId) return null;
   const remote = store.remoteSession() || s.remoteSessionMeta;
-  if (s.remoteSessionId) return remote?.project || null;
+  if (s.remoteSessionId) return remote?.project || (spawnMachines().length > 0 ? NO_PROJECT : null);
   const workspace = s.projects.find(p => p.id === s.projectId)?.workspace;
   return (s.roles || []).find(r => r.workspace && r.workspace === workspace)?.project || null;
 }
 
 export function openNew({ project = currentProject(), target = null } = {}) {
-  store.set({ newPanel: { project: projectNames().includes(project) ? project : null, target }, drawerOpen: false });
+  const valid = project === NO_PROJECT ? spawnMachines().length > 0 : projectNames().includes(project);
+  store.set({ newPanel: { project: valid ? project : null, target }, drawerOpen: false });
 }
 
 // A spawned session takes a few seconds to come online; what the user typed must survive that failing.
@@ -130,12 +133,13 @@ class PiNewPanel extends HTMLElement {
           store.setError(`Your message was not sent: ${err.message || err}`);
         });
       } else if (target.kind === "machine") {
-        const res = await api.spawnOnMachine(target.device, { project });
+        const isProject = project !== NO_PROJECT;
+        const res = await api.spawnOnMachine(target.device, isProject ? { project } : {});
         if (!res?.sessionId) throw new Error(`${target.device} did not start a session.`);
         if (text) void sendWhenLive(res.sessionId, text, target.device);
-        if (!stillHere()) { toast(`Started a session in ${project} on ${target.device}`); return; }
+        if (!stillHere()) { toast(isProject ? `Started a session in ${project} on ${target.device}` : `Started a session on ${target.device}`); return; }
         store.set({ newPanel: null });
-        openSpawnedRemoteSession({ sessionId: res.sessionId, device: target.device, cwd: res.cwd || "", project, title: text.split("\n")[0].slice(0, 80) || project });
+        openSpawnedRemoteSession({ sessionId: res.sessionId, device: target.device, cwd: res.cwd || "", project: isProject ? project : null, title: text.split("\n")[0].slice(0, 80) || (isProject ? project : "New session") });
       } else {
         const { role } = target;
         let { run } = await api.startRoleRun({ project, role: role.role, task: text, model });
@@ -174,18 +178,20 @@ class PiNewPanel extends HTMLElement {
     }
     const { project } = panel;
     const names = projectNames();
+    const hasMachines = spawnMachines().length > 0;
     const shown = this.allProjects ? names : names.slice(0, SHOWN_PROJECTS);
-    if (project && !shown.includes(project)) shown.push(project);
+    if (project && project !== NO_PROJECT && !shown.includes(project)) shown.push(project);
     const off = this.busy ? "disabled" : "";
     const chip = (value, label, on) => `<button type="button" class="choice-chip" data-act="about" data-project="${esc(value)}" aria-pressed="${on}" ${off}>${esc(label)}</button>`;
-    setHTML(this.querySelector("[data-about]"), `<div class="choice-label">About</div><div class="choice-chips">${chip("", "Just a chat", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}</div>`);
+    setHTML(this.querySelector("[data-about]"), `<div class="choice-label">About</div><div class="choice-chips">${chip("", "Just a chat", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}${hasMachines ? chip(NO_PROJECT, "No project", project === NO_PROJECT) : ""}</div>`);
 
     const targets = targetsFor(store.state, project);
     const target = this.target();
+    const emptyTargets = project === NO_PROJECT ? "No machine online can start a session right now." : `Nothing online can run ${esc(project)} right now.`;
     setHTML(this.querySelector("[data-targets]"), !project ? "" : `<div class="choice-label">Run on</div>${targets.map(t => `<div class="choice-row">
       <button type="button" class="choice-option" data-act="target" data-target="${esc(t.id)}" aria-pressed="${t.id === target?.id}" ${t.disabled ? "disabled" : off}><i class="choice-radio" aria-hidden="true"></i><span><strong>${esc(t.label)}</strong><small>${esc(t.detail)}</small></span></button>
       ${t.kind === "role" ? `<button type="button" class="choice-details" data-act="role-details" data-id="${esc(t.role.id)}" aria-label="What ${esc(t.label)} can reach">Details</button>` : ""}</div>`).join("")
-      || `<div class="panel-empty">Nothing online can run ${esc(project)} right now.</div>`}`);
+      || `<div class="panel-empty">${emptyTargets}</div>`}`);
 
     if (target?.kind === "role" && this.models.target !== target.id) void this.loadModels(target);
     const models = target?.kind === "role" ? this.models.list : [];

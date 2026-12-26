@@ -356,6 +356,9 @@ class PiMachinePanel extends HTMLElement {
       this.signIns = { device: null, loading: false, error: null, status: null };
       this.historyState.key = null;
       this.historyState.device = null;
+      // A load still running is dropped, so the next open must start its own.
+      this.historyState.loading = false;
+      this.historyReqId = (this.historyReqId || 0) + 1;
       this.spawnState.key = null;
       this.clearFrame();
       return;

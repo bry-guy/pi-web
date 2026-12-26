@@ -1391,7 +1391,29 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.ok(root.querySelector("[data-side='work']").classList.contains("needs-you"));
   root.querySelector("[data-side='work']").click();
   assert.equal(side("work").hidden, false);
-  assert.match(work().querySelector(".row.waiting").textContent, /Eco task/);
+  const waitingRow = work().querySelector(".row.waiting");
+  assert.match(waitingRow.textContent, /Eco task/);
+  assert.equal(waitingRow.firstElementChild.className, "live-dot", "status dot sits on the left before the session label");
+  // Idle rows keep a blank aligned dot slot; streaming beats unread and carries a turn-start animation-delay.
+  store.set({
+    unread: { ...store.state.unread, "rs-home": true, "rs-ad-hoc": true },
+    remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-ad-hoc" ? { ...r, streaming: true, updatedAt: "2026-12-25T10:00:00.400Z" } : r),
+  });
+  const streamingRow = work().querySelector("[data-act='remote-row'][data-id='rs-ad-hoc']");
+  assert.equal(streamingRow.classList.contains("streaming"), true, "streaming takes precedence over unread");
+  assert.match(streamingRow.querySelector(".live-dot").getAttribute("style") || "", /animation-delay:-\d+ms/);
+  const unreadRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
+  assert.equal(unreadRow.classList.contains("unread"), true);
+  assert.equal(unreadRow.firstElementChild.className, "live-dot");
+  store.set({
+    unread: Object.fromEntries(Object.entries(store.state.unread).filter(([k]) => k !== "rs-home" && k !== "rs-ad-hoc")),
+    remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-ad-hoc" ? { ...r, streaming: false } : r),
+  });
+  work().querySelector("[data-key='work:']").click();
+  const idleRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
+  assert.equal(idleRow.firstElementChild.className, "live-dot");
+  assert.equal(idleRow.firstElementChild.getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
+  work().querySelector("[data-key='work:']").click();
   store.set({ query: "eco" });
   assert.deepEqual([side("work").hidden, side("chats").hidden], [false, false]);
   store.set({ query: "" });
@@ -1431,6 +1453,19 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     store.set({ remoteSessions: [...store.state.remoteSessions, { id: "rs-spawned-1", device: "tau", project: "pi-web-ecosystem", title: "Tidy up" }] });
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.deepEqual(messages, ["Tidy up"]);
+
+    // New -> No project can start an ad-hoc session on any spawn-capable machine (even one with 0 projects).
+    spawnRequests.length = 0;
+    root.querySelector(".rail [data-act='new-chat']").click();
+    const noProjBtn = panel.querySelector("[data-act='about'][data-project='__no_project__']");
+    assert.ok(noProjBtn, "No project chip is offered when a spawn-capable machine is online");
+    noProjBtn.click();
+    assert.deepEqual([...panel.querySelectorAll("[data-act='target']")].map(t => t.dataset.target), ["machine:tau"]);
+    submit();
+    assert.deepEqual(spawnRequests, [{}], "No project spawn omits project field");
+    resolveSpawn();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(store.state.newPanel, null);
 
     // The open session's menu holds what its row used to.
     root.querySelector("pi-header [data-act='conversation-menu']").click();
