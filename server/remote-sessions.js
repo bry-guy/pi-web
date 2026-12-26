@@ -326,6 +326,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
         st.turnId = `rt:${sessionId}:${Date.now().toString(36)}`;
         if (meta) { meta.streaming = true; meta.updatedAt = new Date().toISOString(); }
         emitEvent(sessionId, "turn_start", { turnId: st.turnId });
+        emitSessions();
         break;
       case "message_start":
         if (evt.role === "assistant") {
@@ -976,6 +977,8 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
   api.post("/sessions/:id/close", async (c, next) => {
     const id = c.req.param("id");
     if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
+    const body = await c.req.raw.clone().json().catch(() => ({}));
+    if (body?.kind === "session" || body?.kind === "chat") return next();
     const { status, body: out } = await remoteSessions.close(id);
     return c.json(out, status);
   });

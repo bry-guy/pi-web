@@ -30,6 +30,21 @@ function showHiddenFilesFromStorage() {
   try { return globalThis.localStorage?.getItem(SHOW_HIDDEN_FILES_KEY) !== "false"; } catch { return true; }
 }
 
+const OPEN_TREE_STORAGE_KEY = "pi-web:open-tree";
+function openTreeFromStorage() {
+  try {
+    const value = JSON.parse(globalThis.localStorage?.getItem(OPEN_TREE_STORAGE_KEY) || "{}");
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).filter(([, open]) => typeof open === "boolean"))
+      : {};
+  } catch {
+    return {};
+  }
+}
+function persistOpenTree(openTree) {
+  try { globalThis.localStorage?.setItem(OPEN_TREE_STORAGE_KEY, JSON.stringify(openTree)); } catch {}
+}
+
 const UNREAD_STORAGE_KEY = "pi-web:unread";
 function unreadFromStorage() {
   try {
@@ -76,7 +91,7 @@ export const store = {
     remoteSessionMeta: null, // last-seen { device, cwdShort, title } so offline banner stays readable
     railOpen: true,
     drawerOpen: false,
-    openTree: {},
+    openTree: openTreeFromStorage(),
     openTools: {},
     primePanelAgent: null,
     openActivity: {},
@@ -133,6 +148,7 @@ export const store = {
     archivedSession: null,   // { device, sessionId, title, cwd, cwdShort, project, model }
     roles: [],               // granted roles: { id, project, role, workspace, state, … }
     newPanel: null,          // { project, target } while New is open
+    browsePanel: null,
     sideTab: "work",         // the sidebar side shown: "work" | "chats"
     rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
@@ -163,6 +179,11 @@ export const store = {
   listeners: new Set(),
   set(patch) {
     Object.assign(this.state, typeof patch === "function" ? patch(this.state) : patch);
+    this.notify("state");
+  },
+  setOpenTree(key, open) {
+    this.state.openTree[key] = !!open;
+    persistOpenTree(this.state.openTree);
     this.notify("state");
   },
   isReading(id) {

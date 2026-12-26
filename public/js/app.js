@@ -19,7 +19,8 @@ class PiApp extends HTMLElement {
       const s = store.state;
       if (s.confirm) {
         if (!this.querySelector("pi-confirm")?.busy) store.set({ confirm: null });
-      } else if (s.newPanel) store.set({ newPanel: null });
+      } else if (s.browsePanel) store.set({ browsePanel: null });
+      else if (s.newPanel) store.set({ newPanel: null });
       else if (s.rolePanel) store.set({ rolePanel: null });
       else if (s.machinePanel || s.graduateChat) store.set({ machinePanel: null, graduateChat: null });
       else if (s.projectMenu) store.set({ projectMenu: null });
@@ -57,6 +58,7 @@ class PiApp extends HTMLElement {
         <pi-project-menu></pi-project-menu>
         <pi-machine-panel></pi-machine-panel>
         <pi-new-panel></pi-new-panel>
+        <pi-browse-panel></pi-browse-panel>
         <pi-role-panel></pi-role-panel>
         <pi-prime-panel></pi-prime-panel>
         <pi-logs></pi-logs>
@@ -212,7 +214,7 @@ class PiApp extends HTMLElement {
 
   sync() {
     const v = store.state.view;
-    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.newPanel || store.state.rolePanel || store.state.machinePanel || store.state.graduateChat || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
+    const modalOpen = !!(store.state.repoPickerOpen || store.state.sessionPicker || store.state.projectMenu || store.state.newPanel || store.state.browsePanel || store.state.rolePanel || store.state.machinePanel || store.state.graduateChat || store.state.primePanelAgent || store.state.logsOpen || store.state.confirm);
     document.body?.classList.toggle("modal-open", modalOpen);
     const previewBanner = this.querySelector("[data-preview-banner]");
     const preview = store.state.uiConfig?.preview === true;

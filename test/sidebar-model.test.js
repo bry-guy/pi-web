@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatGroups, NO_PROJECT, targetsFor, workModel } from "../public/js/sidebar-model.js";
+import { chatGroups, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
 
 const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
 const state = {
@@ -18,16 +18,27 @@ const state = {
   unread: { f: true },
 };
 
-test("a project is listed once, with its sessions from every machine and role", () => {
-  const legacy = [{ id: "group:homelab", group: "homelab", name: "homelab", sessions: [{ id: "old", pid: "p-old", title: "Old", children: [] }] }];
-  const { projects, active } = workModel(state, { legacyProjects: legacy, hidden: n => n.agentKind === "run" });
+test("a project is listed once, deduplicated, with idle projects separated and unattached sessions under Machines", () => {
+  const legacy = [{ id: "group:homelab", group: "homelab", name: "homelab", sessions: [
+    { id: "a", pid: "p-dup", title: "Stale A", children: [] },
+    { id: "old", pid: "p-old", title: "Old", children: [] },
+  ] }];
+  const { projects, idleProjects, machines, active } = workModel(state, { legacyProjects: legacy, hidden: n => n.agentKind === "run" });
   assert.deepEqual(projects.map(p => [p.name, p.items.map(i => `${i.title}@${i.tag}`)]), [
-    ["empty", []],
     ["homelab", ["A@tau", "B@mac", "pods@op", "fork@op", "Old@cloud"]],
-    [null, ["C@mac"]],
   ]);
-  assert.equal(projects[1].items.at(-1).pid, "p-old");
+  assert.equal(projects[0].items.at(-1).pid, "p-old");
+  assert.deepEqual(idleProjects, ["empty"]);
+  assert.deepEqual(machines.map(m => [m.device, m.items.map(i => `${i.title}@${i.tag}`)]), [
+    ["mac", ["C@mac"]],
+    ["tau", []],
+  ]);
   assert.deepEqual(active.map(i => i.id), ["b", "f", "a"], "what needs the user comes before what is only running");
+  assert.equal(rollupState([{ unread: true }, { streaming: true }]), "streaming");
+  assert.equal(rollupState([{ streaming: true }, { waiting: true }]), "waiting");
+
+  const withoutLegacy = workModel(state, { legacyProjects: legacy, includeLegacy: false, hidden: n => n.agentKind === "run" });
+  assert.deepEqual(withoutLegacy.projects[0].items.map(i => i.id), ["a", "b", "r", "f"]);
 });
 
 test("a project runs only on machines that can start it, and as its own roles", () => {

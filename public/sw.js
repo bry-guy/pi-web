@@ -1,4 +1,4 @@
-const CACHE_NAME = "pi-web-shell-v4";
+const CACHE_NAME = "pi-web-shell-v5";
 const SHELL = [
   "./",
   "./manifest.webmanifest",
@@ -14,6 +14,7 @@ const SHELL = [
   "./js/machine-panel.js",
   "./js/role-panel.js",
   "./js/new-panel.js",
+  "./js/browse-panel.js",
   "./js/gestures.js",
   "./js/sidebar-model.js",
   "./js/settings.js",

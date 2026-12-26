@@ -1,51 +1,150 @@
-// What the sidebar's Work side lists: each project once, with its sessions from every machine and role together.
 export const NO_PROJECT = "__no_project__";
 export const roleName = role => role.role.split("/").pop();
-/** A run is named "<role>: <task>"; where the role already shows, only the task is worth reading. */
 export const runTitle = (title, role) => role && title?.startsWith(`${roleName(role)}: `) ? title.slice(roleName(role).length + 2) : title;
 const flatten = nodes => (nodes || []).flatMap(n => [n, ...flatten(n.children)]);
 
-/**
- * `legacyProjects`: projects still served by old cloud workers. `hidden(node)`: sessions the lists leave out.
- * Returns { projects: [{ name, items }], active: [item] }; sessions outside a project come last, under name null.
- */
-export function workModel(s, { legacyProjects = [], streaming = () => false, hidden = () => false } = {}) {
-  const byName = new Map();
-  const itemsOf = name => {
-    if (!byName.has(name)) byName.set(name, []);
-    return byName.get(name);
-  };
-  const add = (project, item) => itemsOf(project).push({ ...item, project, streaming: !!item.streaming || !!streaming(item.id), unread: !!s.unread?.[item.id] });
+export const itemState = item => (item?.waiting ? "waiting" : item?.streaming ? "streaming" : item?.unread ? "unread" : "");
 
-  for (const machine of s.remoteMachines || []) for (const p of machine.projects || []) if (p?.name) itemsOf(p.name);
-  for (const r of s.remoteSessions || []) {
-    add(r.project || null, { id: r.id, kind: "remote", title: r.title, tag: r.device, device: r.device, cwd: r.cwd, updatedAt: r.updatedAt, streaming: r.streaming, waiting: !!(r.waiting || r.waitingDialog) });
+export function rollupState(items = []) {
+  let state = "";
+  for (const item of items) {
+    const s = itemState(item);
+    if (s === "waiting") return "waiting";
+    if (s === "streaming") state = "streaming";
+    else if (s === "unread" && !state) state = "unread";
   }
+  return state;
+}
+
+export function workModel(s, { legacyProjects = [], includeLegacy = true, streaming = () => false, hidden = () => false } = {}) {
+  const byProject = new Map();
+  const knownProjects = new Set();
+  const byMachine = new Map();
+  const allMachineCount = new Map();
+  const seenIds = new Set();
+
+  const itemsOfProject = name => {
+    knownProjects.add(name);
+    if (!byProject.has(name)) byProject.set(name, []);
+    return byProject.get(name);
+  };
+
+  const machineOf = (device, seed = null) => {
+    if (!byMachine.has(device)) {
+      byMachine.set(device, {
+        device,
+        online: seed ? seed.online !== false : false,
+        capabilities: seed?.capabilities || {},
+        projects: seed?.projects || [],
+        items: [],
+        allCount: 0,
+      });
+    } else if (seed) {
+      const m = byMachine.get(device);
+      m.online = seed.online !== false;
+      m.capabilities = seed.capabilities || m.capabilities;
+      m.projects = seed.projects || m.projects;
+    }
+    return byMachine.get(device);
+  };
+
+  const enrich = (project, item) => ({
+    ...item,
+    project,
+    streaming: !!item.streaming || !!streaming(item.id),
+    unread: !!s.unread?.[item.id],
+  });
+
+  for (const machine of s.remoteMachines || []) {
+    if (machine?.device) machineOf(machine.device, machine);
+    for (const p of machine.projects || []) if (p?.name) knownProjects.add(p.name);
+  }
+  for (const role of s.roles || []) if (role?.project) knownProjects.add(role.project);
+  for (const pp of s.piProjects || []) if (pp?.name) knownProjects.add(pp.name);
+
+  for (const r of s.remoteSessions || []) {
+    if (!r?.id || seenIds.has(r.id)) continue;
+    seenIds.add(r.id);
+    if (r.device) allMachineCount.set(r.device, (allMachineCount.get(r.device) || 0) + 1);
+    const entry = enrich(r.project || null, {
+      id: r.id,
+      kind: "remote",
+      title: r.title,
+      tag: r.device,
+      device: r.device,
+      cwd: r.cwd,
+      updatedAt: r.updatedAt,
+      streaming: r.streaming,
+      waiting: !!(r.waiting || r.waitingDialog),
+    });
+    if (r.project) {
+      itemsOfProject(r.project).push(entry);
+    } else if (r.device) {
+      machineOf(r.device).items.push(entry);
+    }
+  }
+
   for (const role of s.roles || []) {
-    itemsOf(role.project);
     if (!role.workspace) continue;
     const name = roleName(role);
     for (const p of s.projects || []) {
       if (p.workspace !== role.workspace) continue;
-      // Runs a prime started are hidden elsewhere, but a role's runs belong with its project.
       for (const n of flatten(p.sessions)) {
-        if (hidden({ ...n, agentKind: null })) continue;
-        add(role.project, { id: n.id, kind: "session", pid: p.id, title: runTitle(n.title, role), tag: name, branch: n.branch, updatedAt: n.activityAt || n.updatedAt });
+        if (hidden({ ...n, agentKind: null }) || seenIds.has(n.id)) continue;
+        seenIds.add(n.id);
+        itemsOfProject(role.project).push(enrich(role.project, {
+          id: n.id,
+          kind: "session",
+          pid: p.id,
+          title: runTitle(n.title, role),
+          tag: name,
+          branch: n.branch,
+          updatedAt: n.activityAt || n.updatedAt,
+        }));
       }
     }
   }
-  for (const p of legacyProjects) for (const n of flatten(p.sessions)) {
-    if (!hidden(n)) add(p.group || p.name, { id: n.id, kind: "session", pid: n.pid || p.id, title: n.title, tag: "cloud", branch: n.branch, updatedAt: n.activityAt || n.updatedAt });
+
+  for (const p of legacyProjects) {
+    const projectName = p.group || p.name;
+    if (projectName) knownProjects.add(projectName);
+    if (!includeLegacy) continue;
+    for (const n of flatten(p.sessions)) {
+      if (hidden(n) || seenIds.has(n.id)) continue;
+      seenIds.add(n.id);
+      itemsOfProject(projectName).push(enrich(projectName, {
+        id: n.id,
+        kind: "session",
+        pid: n.pid || p.id,
+        title: n.title,
+        tag: "cloud",
+        branch: n.branch,
+        updatedAt: n.activityAt || n.updatedAt,
+      }));
+    }
   }
 
-  const projects = [...byName].map(([name, items]) => ({ name, items }))
-    .sort((a, b) => (a.name === null) - (b.name === null) || String(a.name).localeCompare(String(b.name)));
+  const projects = [...byProject]
+    .filter(([, items]) => items.length > 0)
+    .map(([name, items]) => ({ name, items }))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+  const activeNames = new Set(projects.map(p => p.name));
+  const idleProjects = [...knownProjects]
+    .filter(name => !activeNames.has(name))
+    .sort((a, b) => a.localeCompare(b));
+
+  const machines = [...byMachine.values()]
+    .map(m => ({ ...m, allCount: allMachineCount.get(m.device) || m.items.length }))
+    .sort((a, b) => Number(b.online) - Number(a.online) || a.device.localeCompare(b.device));
+
+  const allItems = [...projects.flatMap(p => p.items), ...machines.flatMap(m => m.items)];
   const needsYou = item => item.waiting || item.unread;
-  const active = projects.flatMap(p => p.items).filter(item => needsYou(item) || item.streaming).sort((a, b) => needsYou(b) - needsYou(a));
-  return { projects, active };
+  const active = allItems.filter(item => needsYou(item) || item.streaming).sort((a, b) => needsYou(b) - needsYou(a));
+
+  return { projects, idleProjects, machines, active };
 }
 
-/** Where a project (or an ad-hoc machine session via NO_PROJECT) can run. */
 export function targetsFor(s, project) {
   if (!project) return [];
   if (project === NO_PROJECT) {
@@ -61,12 +160,10 @@ export function targetsFor(s, project) {
   return [...machines, ...roles];
 }
 
-/** Chats by age, newest first: [[heading, chats]]. */
 export function chatGroups(chats, now = Date.now()) {
   const today = new Date(now).setHours(0, 0, 0, 0);
   const groups = [["Today", []], ["Last 7 days", []], ["Older", []]];
   for (const chat of chats) {
-    // One without a date was just made here.
     const at = Date.parse(chat.activityAt || chat.updatedAt || "") || now;
     groups[at >= today ? 0 : at >= today - 6 * 86_400_000 ? 1 : 2][1].push(chat);
   }

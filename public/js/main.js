@@ -7,6 +7,7 @@ import "./project-menu.js";
 import "./machine-panel.js";
 import "./role-panel.js";
 import "./new-panel.js";
+import "./browse-panel.js";
 import { settingsRoute } from "./settings.js";
 import "./files.js";
 import "./repo-picker.js";

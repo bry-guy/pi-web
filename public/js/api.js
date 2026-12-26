@@ -632,6 +632,10 @@ function applyUiEvent(evt) {
       const t = store.state.transcripts[prev.id];
       if (t && !nextIds.has(prev.id)) t.streaming = false;
     }
+    for (const r of next) {
+      const t = store.state.transcripts[r.id] ||= { records: [], streaming: false, seq: -1 };
+      t.streaming = !!r.streaming;
+    }
     const activeRemoteId = store.state.remoteSessionId;
     const archived = store.state.archivedSession;
     const promoted = archived && next.find(item => item.id === archived.sessionId);
@@ -641,10 +645,7 @@ function applyUiEvent(evt) {
       ...(promoted ? { archivedSession: null, remoteSessionId: promoted.id, remoteSessionMeta: promoted, ...(promoted.model ? { model: promoted.model } : {}) } : {}),
       ...(activeNext ? { remoteSessionMeta: activeNext, ...(activeNext.model ? { model: activeNext.model } : {}) } : {}),
     });
-    for (const r of next) {
-      const t = store.state.transcripts[r.id] ||= { records: [], streaming: false, seq: -1 };
-      t.streaming = !!r.streaming;
-    }
+    store.notify("transcript");
     if (promoted) {
       void openTranscript(promoted.id, { scrollToLatest: false });
     } else if (activeRemoteId && !prevOnline && activeNext) {

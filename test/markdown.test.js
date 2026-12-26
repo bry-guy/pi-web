@@ -88,9 +88,9 @@ test("assistant Markdown drops raw HTML and sanitizes unsafe links", () => withM
   assert.equal(root.querySelector("a[href^='https://example.com']")?.textContent, "normal link");
 }));
 
-test("assistant Markdown opens plain paths to a machine's files, and leaves other links alone", () => withMarkdownDom(document => {
-  const md = "See [mock](/home/brain/Desktop/a%20b.png), [deck](</Users/brain/my deck.html>), [docs](/home), [api](/api/state) and [web](https://example.com/home/x).";
-  assert.deepEqual(extractFileAttachments(md, { sessionId: "s1" }).map(file => file.path), ["/home/brain/Desktop/a b.png", "/Users/brain/my deck.html"]);
+test("assistant Markdown opens plain paths to a machine's files, and only cards explicit attachments", () => withMarkdownDom(document => {
+  const md = "See [mock](/home/brain/Desktop/a%20b.png?attach), [deck](</Users/brain/my deck.html>), [docs](/home), [api](/api/state) and [web](https://example.com/home/x).";
+  assert.deepEqual(extractFileAttachments(md, { sessionId: "s1" }).map(file => file.path), ["/home/brain/Desktop/a b.png"]);
   document.body.innerHTML = renderMarkdown(md, { sessionId: "s1" });
   assert.deepEqual([...document.querySelectorAll("a")].map(link => link.getAttribute("href")), [
     "/api/sessions/s1/file?path=%2Fhome%2Fbrain%2FDesktop%2Fa+b.png",
@@ -99,18 +99,18 @@ test("assistant Markdown opens plain paths to a machine's files, and leaves othe
   ]);
 }));
 
-test("assistant Markdown rewrites file:// links for a session and extracts deduped file attachments", () => withMarkdownDom(document => {
-  const md = `Review [plan.html](file:///Users/brain/dev/docs/plan.html) and [notes.md](file:///Users/brain/dev/docs/notes.md#L10-L20), plus [plan again](file:///Users/brain/dev/docs/plan.html).
+test("assistant Markdown rewrites file:// links for a session and only extracts opted-in file attachments", () => withMarkdownDom(document => {
+  const md = `Review [plan.html](file:///Users/brain/dev/docs/plan.html?attach) and [notes.md](file:///Users/brain/dev/docs/notes.md?download=1#L10-L20), plus [plan again](file:///Users/brain/dev/docs/plan.html?attach) and [code.ts](file:///Users/brain/dev/code.ts).
 
 \`\`\`markdown
-[ignore-me.html](file:///tmp/in-code-block.html)
+[ignore-me.html](file:///tmp/in-code-block.html?attach)
 \`\`\``;
   const html = renderMarkdown(md, { sessionId: "s-42", base: "/pi/" });
   const root = document.createElement("div");
   root.innerHTML = html;
 
   const links = [...root.querySelectorAll("a[href]")];
-  assert.equal(links.length, 3);
+  assert.equal(links.length, 4);
   assert.equal(links[0].getAttribute("href"), "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fplan.html");
   assert.equal(links[1].getAttribute("href"), "/pi/api/sessions/s-42/file?path=%2FUsers%2Fbrain%2Fdev%2Fdocs%2Fnotes.md");
 
