@@ -139,7 +139,7 @@ export function sandboxResources(env = process.env, warnings = []) {
     packages = parsed;
   } catch (error) { warnings.push(`Ignored PI_WEB_PACKAGES: ${error.message}`); }
   const extensions = [];
-  if (env.PI_ANTHROPIC_PLACEHOLDER_FILE) extensions.push(OPENSHELL_OAUTH_EXTENSION);
+  if (env.PI_MODEL_PLACEHOLDERS_FILE || env.PI_ANTHROPIC_PLACEHOLDER_FILE) extensions.push(OPENSHELL_OAUTH_EXTENSION);
   if (env.PI_CANONICAL_MEMORY_DIR && fs.existsSync(CANONICAL_MEMORY_EXTENSION)) extensions.push(CANONICAL_MEMORY_EXTENSION);
   return { packages, extensions };
 }

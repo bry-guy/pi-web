@@ -1,0 +1,21 @@
+# Gateway profile for the Google AI Ultra access token workspaced feeds from model auth.
+# The gateway holds only the access token: workspaced stays the only refresher (DPoP stays off the sandbox).
+id: pi-web-google-ai-ultra
+display_name: pi-web Google AI Ultra access token
+description: fed by workspaced from model auth; sandboxes hold only a placeholder
+category: inference
+inference_capable: true
+credentials:
+  - name: access_token
+    description: Google AI Ultra OAuth access token copied from model auth
+    env_vars: [OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: generativelanguage.googleapis.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/node]

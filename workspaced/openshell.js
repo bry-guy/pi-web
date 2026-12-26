@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import YAML from "yaml";
-import { DEFAULT_GRANT, grantError, MODEL_PROVIDER } from "./grants.js";
+import { DEFAULT_GRANT, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER } from "./grants.js";
 import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
 // Workers as NVIDIA OpenShell sandboxes (CLI 0.1.10), driven through the `openshell` CLI. A sandbox
@@ -20,19 +20,67 @@ import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspace
 // everything the worker runs (pi, git, the bash tool).
 const NODE = "/usr/local/bin/node";
 
-/** Short hash of a sandbox's creation inputs; stable while image and grant are unchanged. */
-export function sandboxSpec(image, grant) {
-  return createHash("sha256").update(JSON.stringify({ image, grant: grant || null })).digest("hex").slice(0, 16);
+// Gateway model providers workspaced feeds from model auth. Each provider is tracked independently so
+// an expired Anthropic login never blocks Google AI Ultra (and vice versa).
+export const FED_MODEL_PROVIDERS = [
+  {
+    authKey: "anthropic",
+    label: "Anthropic",
+    provider: MODEL_PROVIDER,
+    envVar: "OPENSHELL_ANTHROPIC_PLACEHOLDER",
+    profileFile: fileURLToPath(new URL("./pi-web-anthropic.yaml", import.meta.url)),
+    policyKey: "anthropic",
+    host: "api.anthropic.com",
+    port: 443,
+    defaultConsolidateModel: "claude-sonnet-4-5",
+  },
+  {
+    authKey: "google-ai-ultra",
+    label: "Google AI Ultra",
+    provider: GOOGLE_AI_ULTRA_MODEL_PROVIDER,
+    envVar: "OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER",
+    profileFile: fileURLToPath(new URL("./pi-web-google-ai-ultra.yaml", import.meta.url)),
+    policyKey: "google-ai-ultra",
+    host: "generativelanguage.googleapis.com",
+    port: 443,
+    defaultConsolidateModel: "gemini-4-hydrogen",
+  },
+];
+const FED_BY_KEY = Object.fromEntries(FED_MODEL_PROVIDERS.map(p => [p.authKey, p]));
+
+export function resolveModelProviders({ model = false, modelProviders = null } = {}) {
+  if (Array.isArray(modelProviders)) {
+    return [...new Set(modelProviders.filter(k => k in FED_BY_KEY))].sort();
+  }
+  return model === true ? ["anthropic"] : [];
 }
-// Model login (docs/workspaced.md#model-login): the gateway provider MODEL_PROVIDER holds the Claude access
-// token; a sandbox sees only a placeholder in this variable, which the worker's shim sends as the bearer.
+
+/** Short hash of a sandbox's creation inputs; stable while image, grant, and attached model providers are unchanged. */
+export function sandboxSpec(image, grant, modelProviders = []) {
+  const normalized = Array.isArray(modelProviders) ? [...new Set(modelProviders.filter(k => k in FED_BY_KEY))].sort() : [];
+  return createHash("sha256").update(JSON.stringify({
+    image,
+    grant: grant || null,
+    ...(normalized.length ? { modelProviders: normalized } : {}),
+  })).digest("hex").slice(0, 16);
+}
+// Model login (docs/workspaced.md#model-login): gateway providers hold OAuth access tokens; sandboxes
+// see only placeholders, which the worker's shim sends as the bearer.
 const PLACEHOLDER_VAR = "OPENSHELL_ANTHROPIC_PLACEHOLDER";
 // In the worker's agent dir (workerEnv's PI_CODING_AGENT_DIR). The shim prefers it over its env.
 export const PLACEHOLDER_FILE = DEFAULT_NAMING.placeholderFile;
-const PROFILE_FILE = fileURLToPath(new URL("./pi-web-anthropic.yaml", import.meta.url));
+export const PLACEHOLDERS_FILE = DEFAULT_NAMING.placeholdersFile;
 // Placeholders are versioned and a running process keeps the one it started with; a new process (this exec)
-// sees the current one, so writing it to the file moves the running worker to it.
-const writePlaceholderScript = file => `[ -n "$${PLACEHOLDER_VAR}" ] || exit 0; mkdir -p ${path.posix.dirname(file)} && printenv ${PLACEHOLDER_VAR} > ${file}.tmp && mv ${file}.tmp ${file}`;
+// sees the current one, so writing them atomically moves the running worker to the latest versions.
+const writePlaceholderScript = (legacyFile, jsonFile = DEFAULT_NAMING.placeholdersFile) => {
+  const dir = path.posix.dirname(legacyFile);
+  return [
+    `[ -n "$OPENSHELL_ANTHROPIC_PLACEHOLDER" ] || [ -n "$OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" ] || exit 0`,
+    `mkdir -p ${dir}`,
+    `if [ -n "$OPENSHELL_ANTHROPIC_PLACEHOLDER" ]; then printenv OPENSHELL_ANTHROPIC_PLACEHOLDER > ${legacyFile}.tmp && mv ${legacyFile}.tmp ${legacyFile}; fi`,
+    `{ printf '{'; sep=''; if [ -n "$OPENSHELL_ANTHROPIC_PLACEHOLDER" ]; then printf '%s"anthropic":"%s"' "$sep" "$OPENSHELL_ANTHROPIC_PLACEHOLDER"; sep=','; fi; if [ -n "$OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" ]; then printf '%s"google-ai-ultra":"%s"' "$sep" "$OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER"; sep=','; fi; printf '}\\n'; } > ${jsonFile}.tmp && mv ${jsonFile}.tmp ${jsonFile}`,
+  ].join("; ");
+};
 const PHASE_STATE = { Ready: "running", Stopped: "sleeping", Stopping: "sleeping", Suspended: "sleeping", Suspending: "sleeping", Error: "failed" };
 // OpenShell 0.1.10 caps sandbox names at 19 characters (its workspace PVC is workspace-<ws>--<sandbox>).
 const MAX_SANDBOX_NAME = 19;
@@ -53,8 +101,9 @@ export function consolidateSandboxName(name) {
   return prefix ? `mc-${prefix}-${hash}` : `mc-${hash}`;
 }
 
-/** Policy for the out-of-band memory consolidator sandbox: /data/memory RW and api.anthropic.com only. */
-export function consolidatePolicy() {
+/** Policy for the out-of-band memory consolidator sandbox: /data/memory RW and the chosen model API only. */
+export function consolidatePolicy(providerAuthKey = "anthropic") {
+  const entry = FED_BY_KEY[providerAuthKey] || FED_BY_KEY.anthropic;
   return {
     version: 1,
     filesystem_policy: {
@@ -64,20 +113,22 @@ export function consolidatePolicy() {
     },
     landlock: { compatibility: "best_effort" },
     network_policies: {
-      anthropic: {
-        name: "anthropic",
-        endpoints: [{ protocol: "rest", enforcement: "enforce", host: "api.anthropic.com", port: 443, access: "read-write" }],
+      [entry.policyKey]: {
+        name: entry.policyKey,
+        endpoints: [{ protocol: "rest", enforcement: "enforce", host: entry.host, port: entry.port, access: "read-write" }],
         binaries: [{ path: NODE }],
       },
     },
   };
 }
 
-/** Argv for creating the one-shot memory consolidator sandbox (ws-<name> /memory RW + MODEL_PROVIDER only). */
-export function consolidateCreateArgs({ name, config, policyFile, modelName = null }) {
+/** Argv for creating the one-shot memory consolidator sandbox (ws-<name> /memory RW + chosen model provider only). */
+export function consolidateCreateArgs({ name, config, policyFile, modelName = null, providerAuthKey = "anthropic" }) {
   const naming = config?.naming || DEFAULT_NAMING;
+  const entry = FED_BY_KEY[providerAuthKey] || FED_BY_KEY.anthropic;
   const env = [
     { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
+    { name: "PI_CANONICAL_MEMORY_PROVIDER", value: entry.authKey },
     ...(modelName ? [{ name: "PI_CANONICAL_MEMORY_MODEL", value: modelName }] : []),
   ];
   const driver = { kubernetes: {
@@ -87,7 +138,7 @@ export function consolidateCreateArgs({ name, config, policyFile, modelName = nu
   return [
     "sandbox", "create", "--name", consolidateSandboxName(name), "--from", config.image, "--policy", policyFile,
     "--detach", "--no-tty", "--restart-policy", "never", "--no-auto-providers",
-    "--provider", MODEL_PROVIDER,
+    "--provider", entry.provider,
     "--label", `${naming.openshellManagedLabel}=${naming.managedBy}-consolidator`, "--label", `${naming.openshellNameLabel}=${name}`,
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -117,9 +168,10 @@ export function openshellConfig(env = process.env) {
 }
 
 // Base (as the spike's worker-policy.yaml: the app read-only, /data the only writable data) plus the
-// grant's egress rules, the model API when the model login is attached, and npm for grant packages.
+// grant's egress rules, fed model APIs when attached, and npm for grant packages.
 // No rule, no network: OpenShell denies by default.
-export function sandboxPolicy(grant, { model = false } = {}) {
+export function sandboxPolicy(grant, { model = false, modelProviders = null } = {}) {
+  const activeModels = resolveModelProviders({ model, modelProviders });
   const policy = {
     version: 1,
     filesystem_policy: {
@@ -146,7 +198,10 @@ export function sandboxPolicy(grant, { model = false } = {}) {
       }],
       binaries: (r.binaries || [NODE]).map(p => ({ path: p })),
     }])),
-    ...(model ? { anthropic: named("anthropic", { host: "api.anthropic.com", port: 443, access: "read-write" }) } : {}),
+    ...Object.fromEntries(activeModels.map(key => {
+      const entry = FED_BY_KEY[key];
+      return [entry.policyKey, named(entry.policyKey, { host: entry.host, port: entry.port, access: "read-write" })];
+    })),
     // Scoped package names are %2F-encoded in registry paths; git:/https: packages also run npm install.
     ...(grant?.packages?.length ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),
   };
@@ -159,14 +214,16 @@ export function sandboxPolicy(grant, { model = false } = {}) {
 }
 
 // The argv after `openshell` that creates a worker's sandbox (flags as in the spike's run.sh t3).
-// model: attach the fed model login (MODEL_PROVIDER) and tell the worker where its placeholder file is.
-export function createArgs({ name, repository, grant, config, policyFile, model = false }) {
+// model / modelProviders: attach fed gateway model providers and tell the worker where its placeholder files are.
+export function createArgs({ name, repository, grant, config, policyFile, model = false, modelProviders = null }) {
   const naming = config?.naming || DEFAULT_NAMING;
+  const activeModels = resolveModelProviders({ model, modelProviders });
   const env = [
     ...workerEnv({ name, repository, naming }), { name: "HOST", value: "127.0.0.1" },
     // Mark OpenShell workers so sandbox-specific paths can detect them.
     { name: "PI_WEB_SANDBOX", value: "1" },
-    ...(model ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: naming.placeholderFile }] : []),
+    ...(activeModels.includes("anthropic") ? [{ name: "PI_ANTHROPIC_PLACEHOLDER_FILE", value: naming.placeholderFile }] : []),
+    ...(activeModels.length ? [{ name: "PI_MODEL_PLACEHOLDERS_FILE", value: naming.placeholdersFile }] : []),
     ...(grant?.packages?.length ? [{ name: "PI_WEB_PACKAGES", value: JSON.stringify(grant.packages) }] : []),
     ...(grant?.memory ? [
       { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
@@ -174,7 +231,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     ] : []),
     ...Object.entries(grant?.environment || {}).map(([n, value]) => ({ name: n, value })),
   ];
-  const providers = [...(model ? [MODEL_PROVIDER] : []), ...(grant?.providers || [])];
+  const providers = [...activeModels.map(key => FED_BY_KEY[key].provider), ...(grant?.providers || [])];
   // When canonical memory is enabled, mount /data/memory RO and overlay /data/memory/inbox RW via
   // Kubernetes sub_path bind mounts so workers can append notes but cannot tamper with canonical/,
   // archive/, or the local memory git repository.
@@ -195,7 +252,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     ...providers.flatMap(p => ["--provider", p]),
     "--label", `${naming.openshellManagedLabel}=${naming.managedBy}`, "--label", `${naming.openshellNameLabel}=${name}`,
     "--annotation", `${naming.openshellGrantAnnotation}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${naming.openshellImageAnnotation}=${config.image}`,
-    "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant)}`,
+    "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant, activeModels)}`,
     ...(repository ? ["--annotation", `${naming.openshellRepoAnnotation}=${repository}`] : []),
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -284,22 +341,29 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
   // shortcut: pins live in memory (the CLI cannot change a sandbox's annotations); persist them if pinning sandboxes matters.
   const pinned = new Set();
 
-  // secret: the model access token, for the one call that stores it; the CLI reads it from its env.
+  // secret: { key, value } (or string defaulting to PLACEHOLDER_VAR) for the one call that stores it; CLI reads from env.
   async function run(args, timeout = 120_000, secret = null) {
+    const secretKey = typeof secret === "object" && secret ? secret.key : PLACEHOLDER_VAR;
+    const secretVal = typeof secret === "object" && secret ? secret.value : secret;
     try {
-      return (await exec(config.bin, args, { env: secret ? { ...env, [PLACEHOLDER_VAR]: secret } : env, timeout, maxBuffer: 16 * 1024 * 1024 })).stdout;
+      return (await exec(config.bin, args, { env: secretVal ? { ...env, [secretKey]: secretVal } : env, timeout, maxBuffer: 16 * 1024 * 1024 })).stdout;
     } catch (e) {
       let detail = String(e.stderr || (e.killed ? "timed out" : `exit ${e.code ?? "unknown"}`)).replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").filter(Boolean).pop();
-      if (secret) detail = String(detail).replaceAll(secret, "[redacted]");
+      if (secretVal) detail = String(detail).replaceAll(secretVal, "[redacted]");
       throw httpError(`openshell ${args.slice(0, 2).join(" ")} failed: ${detail}`, 502, "openshell_error");
     }
   }
   const succeeds = args => run(args, 30_000).then(() => true, () => false);
 
-  // The model feed. modelAuth is the last auth.json web shared with this process (none after a restart until web
-  // shares a changed one); fed is the access token this process last stored on the gateway.
-  // feedError: the last feed attempt's error, null once one succeeds.
-  let modelAuth = null, fed = null, providerExists = false, skipped = null, feedError = null, failures = 0, retry = null;
+  // Per-provider model feed state. modelAuth is the last auth.json shared with this process.
+  // Each provider tracks fed/providerExists/skipped/feedError independently so one expired login never blocks another.
+  let modelAuth = null, feedError = null, failures = 0, retry = null, noLoginLogged = false;
+  const providerState = Object.fromEntries(FED_MODEL_PROVIDERS.map(p => [p.authKey, {
+    fed: null,
+    providerExists: false,
+    skipped: null,
+    feedError: null,
+  }]));
   let queue = Promise.resolve();
   const serial = fn => (queue = queue.then(fn, fn));
   // True if promise settles within ms; never rejects.
@@ -308,41 +372,93 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
     const done = () => { clearTimeout(timer); resolve(true); };
     promise.then(done, done);
   });
-  function accessToken() {
-    let a = null;
-    try { a = JSON.parse(modelAuth || "{}")?.anthropic; } catch { /* not JSON: no login */ }
-    const why = a?.type !== "oauth" || typeof a.access !== "string" || !a.access ? "no Anthropic OAuth login" : !(a.expires > Date.now()) ? "the Anthropic login has expired" : null;
-    if (why && why !== skipped) log(`workspaced: OpenShell model feed skipped: ${why}`);
-    skipped = why;
-    return why ? null : a.access;
+  function parseModelAuth() {
+    try {
+      const parsed = JSON.parse(modelAuth || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
   }
-  // Stores the access token on the gateway; true when it did.
-  async function feed() {
-    const token = accessToken();
-    if (!token || token === fed) return false;
-    providerExists ||= await succeeds(["provider", "get", MODEL_PROVIDER]);
-    if (providerExists) {
+  function accessTokenFor(entry, parsed) {
+    const a = parsed?.[entry.authKey];
+    if (a?.type !== "oauth" || typeof a.access !== "string" || !a.access) {
+      return { token: null, present: false, expired: false, why: `no ${entry.label} OAuth login` };
+    }
+    if (!(a.expires > Date.now())) {
+      return { token: null, present: true, expired: true, why: `the ${entry.label} login has expired` };
+    }
+    return { token: a.access, present: true, expired: false, why: null };
+  }
+  const activeModelProviders = () => FED_MODEL_PROVIDERS
+    .filter(p => providerState[p.authKey].fed !== null || providerState[p.authKey].providerExists)
+    .map(p => p.authKey);
+
+  // Stores one provider's access token on the gateway; true when it did.
+  async function feedOne(entry, token) {
+    const st = providerState[entry.authKey];
+    if (!token || token === st.fed) return false;
+    st.providerExists ||= await succeeds(["provider", "get", entry.provider]);
+    if (st.providerExists) {
       // Look again next time if this fails: the provider may have been deleted on the gateway.
-      try { await run(["provider", "update", MODEL_PROVIDER, "--credential", PLACEHOLDER_VAR, "--wait", "--timeout", "60"], 120_000, token); } catch (e) {
+      try {
+        await run(["provider", "update", entry.provider, "--credential", entry.envVar, "--wait", "--timeout", "60"], 120_000, { key: entry.envVar, value: token });
+      } catch (e) {
         // The CLI ends with this ("provider readiness wait did not complete for every selected sandbox; …") only after
         // the gateway stored the update, when an attached sandbox did not confirm it in time (a stopped one never does);
         // placeholders are rewritten by reconcile and settle, not by this wait.
-        if (!e.message.includes("inspect the reported outcomes")) { providerExists = false; throw e; }
+        if (!e.message.includes("inspect the reported outcomes")) { st.providerExists = false; throw e; }
         log("workspaced: OpenShell stored the model login; some attached sandboxes did not confirm it (stopped ones never do; they get it on wake)");
       }
     } else {
-      // shortcut: an existing profile is never re-imported; delete it on the gateway if pi-web-anthropic.yaml changes.
-      if (!await succeeds(["profile", "describe", MODEL_PROVIDER])) await run(["profile", "import", "-f", PROFILE_FILE]);
-      await run(["provider", "create", "--name", MODEL_PROVIDER, "--type", MODEL_PROVIDER, "--credential", PLACEHOLDER_VAR], 120_000, token);
-      providerExists = true;
+      // shortcut: an existing profile is never re-imported; delete it on the gateway if the profile YAML changes.
+      if (!await succeeds(["profile", "describe", entry.provider])) await run(["profile", "import", "-f", entry.profileFile]);
+      await run(["provider", "create", "--name", entry.provider, "--type", entry.provider, "--credential", entry.envVar], 120_000, { key: entry.envVar, value: token });
+      st.providerExists = true;
     }
-    fed = token;
-    log("workspaced: OpenShell gateway has the current model login");
+    st.fed = token;
+    st.feedError = null;
+    log(entry.authKey === "anthropic"
+      ? "workspaced: OpenShell gateway has the current model login"
+      : `workspaced: OpenShell gateway has the current ${entry.label} model login`);
     return true;
   }
-  const placeholderArgs = name => ["sandbox", "exec", "-n", sandboxName(name), "--no-login-shell", "--timeout", "60", "--", "sh", "-c", writePlaceholderScript(naming.placeholderFile)];
+
+  // Stores all valid access tokens on the gateway independently; true when any changed.
+  async function feed() {
+    const parsed = parseModelAuth();
+    const checks = FED_MODEL_PROVIDERS.map(entry => ({ entry, ...accessTokenFor(entry, parsed) }));
+    const anyPresent = checks.some(c => c.present);
+    if (!anyPresent) {
+      if (!noLoginLogged) {
+        log("workspaced: OpenShell model feed skipped: no Anthropic OAuth login");
+        noLoginLogged = true;
+      }
+      for (const { entry } of checks) providerState[entry.authKey].skipped = null;
+      return false;
+    }
+    noLoginLogged = false;
+    let changed = false;
+    let firstError = null;
+    for (const { entry, token, expired, why } of checks) {
+      const st = providerState[entry.authKey];
+      if (!token) {
+        if (expired && why !== st.skipped) log(`workspaced: OpenShell model feed skipped: ${why}`);
+        st.skipped = expired ? why : null;
+        continue;
+      }
+      st.skipped = null;
+      try {
+        if (await feedOne(entry, token)) changed = true;
+      } catch (e) {
+        st.feedError = e;
+        if (!firstError) firstError = e;
+      }
+    }
+    if (firstError) throw firstError;
+    return changed;
+  }
+  const placeholderArgs = name => ["sandbox", "exec", "-n", sandboxName(name), "--no-login-shell", "--timeout", "60", "--", "sh", "-c", writePlaceholderScript(naming.placeholderFile, naming.placeholdersFile)];
   async function reconcile() {
-    if (fed === null) return;
+    if (!FED_MODEL_PROVIDERS.some(p => providerState[p.authKey].fed !== null)) return;
     for (const w of (await list()).filter(x => x.state === "running")) {
       await run(placeholderArgs(w.name), 90_000).catch(e => log(`workspaced: could not refresh the model placeholder in ws-${w.name}: ${e.message}`));
     }
@@ -380,15 +496,35 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
   if (reconcileMs) setInterval(tick, reconcileMs).unref?.();
   // Before a worker is created or woken: if the gateway may lack the current login, feed now, waiting at most feedWaitMs.
   async function feedFirst(name) {
-    if (!feedError && (fed !== null || !modelAuth)) return;
+    const anyFed = FED_MODEL_PROVIDERS.some(p => providerState[p.authKey].fed !== null);
+    if (!feedError && (anyFed || !modelAuth)) return;
     if (!await within(feedAttempt(), feedWaitMs) || feedError) log(`workspaced: ws-${name} has no model login yet (the OpenShell model feed is failing); it gets one when a retry succeeds`);
+  }
+  async function probeGatewayProviders() {
+    for (const p of FED_MODEL_PROVIDERS) {
+      const st = providerState[p.authKey];
+      if (st.fed === null && !st.providerExists) {
+        st.providerExists = await succeeds(["provider", "get", p.provider]);
+      }
+    }
+    return activeModelProviders();
   }
   // A sandbox just created or started accepts exec only after a few seconds; until then its worker uses its env.
   // Resolves once the placeholder is written or given up on. Skipped only when the gateway has no model provider: after a
   // restart this process has fed nothing yet, so it asks the gateway rather than trusting its own state.
   function settle(name) {
     return (async () => {
-      if (fed === null && !(providerExists ||= await succeeds(["provider", "get", MODEL_PROVIDER]))) return;
+      let anyReady = FED_MODEL_PROVIDERS.some(p => providerState[p.authKey].fed !== null || providerState[p.authKey].providerExists);
+      if (!anyReady) {
+        for (const p of FED_MODEL_PROVIDERS) {
+          if (await succeeds(["provider", "get", p.provider])) {
+            providerState[p.authKey].providerExists = true;
+            anyReady = true;
+            break;
+          }
+        }
+      }
+      if (!anyReady) return;
       for (let i = 0; i < 30; i++) {
         try { await run(placeholderArgs(name), 90_000); return; } catch { await new Promise(r => setTimeout(r, pollMs)); }
       }
@@ -400,7 +536,8 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
     const out = JSON.parse(await run(["sandbox", "list", "-o", "json", "--selector", `${naming.openshellManagedLabel}=${naming.managedBy}`], 10_000) || "{}");
     // shortcut: one page (100 sandboxes); follow next_page_token if a gateway ever holds more workers.
     const all = (typeof grants === "function" ? grants() : grants) || null;
-    const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g]) : null) };
+    const currentModels = activeModelProviders();
+    const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g], currentModels) : null) };
     return (out.sandboxes || []).map(s => toWorkspace(s, current, naming)).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
   }
   async function mustFind(name) {
@@ -461,22 +598,21 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
         return existing;
       }
       await ensurePvc(name, repository);
-      // First sandbox since this process started: store the model login first, or attach one an earlier process stored.
+      // First sandbox since this process started: store any valid model logins first, or attach ones already on the gateway.
       await feedFirst(name);
-      providerExists ||= fed === null && await succeeds(["provider", "get", MODEL_PROVIDER]);
-      const model = fed !== null || providerExists;
-      if (!model) log(`workspaced: ws-${name} starts without a model login (pi-web has not shared one with this workspaced yet)`);
+      const modelProviders = await probeGatewayProviders();
+      if (!modelProviders.length) log(`workspaced: ws-${name} starts without a model login (pi-web has not shared one with this workspaced yet)`);
       const dir = mkdtempSync(path.join(tmpdir(), "openshell-policy-"));
       try {
         const policyFile = path.join(dir, "policy.yaml");
-        writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { model })));
+        writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders })));
         // --detach returns once OpenShell has the sandbox (~7 s), not when the worker answers; wake waits for it.
-        await run(createArgs({ name, repository, grant, config, policyFile, model }), 600_000);
+        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders }), 600_000);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
       // Before create returns (and so before the worker is listed and reported ready).
-      if (model) await within(settle(name), settleWaitMs);
+      if (modelProviders.length) await within(settle(name), settleWaitMs);
       // What the gateway will list, until it does.
       return toWorkspace({ phase: "Provisioning", labels: { [naming.openshellNameLabel]: name }, annotations: { [naming.openshellGrantAnnotation]: grant?.name || DEFAULT_GRANT, [naming.openshellImageAnnotation]: config.image, ...(repository ? { [naming.openshellRepoAnnotation]: repository } : {}) } }, null, naming);
     },
@@ -537,21 +673,67 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       attempt = null;
       feedAttempt();
     },
-    // Out-of-band memory consolidation on ws-<name>'s PVC using a dedicated sandbox with MODEL_PROVIDER only.
+    // Out-of-band memory consolidation on ws-<name>'s PVC using a dedicated sandbox with the chosen model provider only.
     async consolidate(name, { model: modelName = null } = {}) {
       const pvc = await kube.request("GET", `${pvcs}/ws-${name}`);
       if (pvc.status === 404) throw httpError("no such workspace pvc", 404, "no_such_workspace");
       if (pvc.status !== 200) throw httpError(`kubernetes ${pvc.status}`, 502, "kubernetes_error");
       await feedFirst(name);
-      providerExists ||= fed === null && await succeeds(["provider", "get", MODEL_PROVIDER]);
-      if (fed === null && !providerExists) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
+      const available = await probeGatewayProviders();
+      if (!available.length) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
+      const parsed = parseModelAuth();
+      const isKnownExpired = key => accessTokenFor(FED_BY_KEY[key], parsed).expired;
+      const isValidNow = key => available.includes(key) && !isKnownExpired(key);
+      const rawModel = String(modelName || "").trim();
+      let providerAuthKey = null;
+      let resolvedModel = modelName;
+      if (rawModel.startsWith("google-ai-ultra/") || /^gemini-/i.test(rawModel)) {
+        if (available.includes("google-ai-ultra")) {
+          providerAuthKey = "google-ai-ultra";
+        } else if (available.includes("anthropic")) {
+          providerAuthKey = "anthropic";
+          resolvedModel = FED_BY_KEY.anthropic.defaultConsolidateModel;
+        }
+      } else if (rawModel.startsWith("antigravity/")) {
+        if (isValidNow("google-ai-ultra")) {
+          providerAuthKey = "google-ai-ultra";
+          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
+        } else if (isValidNow("anthropic")) {
+          providerAuthKey = "anthropic";
+          resolvedModel = FED_BY_KEY.anthropic.defaultConsolidateModel;
+        } else {
+          providerAuthKey = available[0];
+          resolvedModel = FED_BY_KEY[providerAuthKey].defaultConsolidateModel;
+        }
+      } else if (rawModel.startsWith("anthropic/") || /^claude-/i.test(rawModel)) {
+        if (isValidNow("anthropic")) {
+          providerAuthKey = "anthropic";
+        } else if (isValidNow("google-ai-ultra")) {
+          log(`workspaced: consolidating ${name} via Google AI Ultra (Anthropic login unavailable/expired)`);
+          providerAuthKey = "google-ai-ultra";
+          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
+        } else if (available.includes("anthropic")) {
+          providerAuthKey = "anthropic";
+        }
+      } else {
+        if (isValidNow("google-ai-ultra") && !isValidNow("anthropic")) {
+          providerAuthKey = "google-ai-ultra";
+          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
+        } else if (isValidNow("anthropic")) {
+          providerAuthKey = "anthropic";
+        } else {
+          providerAuthKey = available[0];
+          resolvedModel = FED_BY_KEY[providerAuthKey].defaultConsolidateModel;
+        }
+      }
+      if (!providerAuthKey) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
       const mcName = consolidateSandboxName(name);
       await run(["sandbox", "delete", mcName], 30_000).catch(() => {});
       const dir = mkdtempSync(path.join(tmpdir(), "openshell-consolidate-"));
       try {
         const policyFile = path.join(dir, "policy.yaml");
-        writeFileSync(policyFile, YAML.stringify(consolidatePolicy()));
-        await run(consolidateCreateArgs({ name, config, policyFile, modelName }), 300_000);
+        writeFileSync(policyFile, YAML.stringify(consolidatePolicy(providerAuthKey)));
+        await run(consolidateCreateArgs({ name, config, policyFile, modelName: resolvedModel, providerAuthKey }), 300_000);
         const execArgs = ["sandbox", "exec", "-n", mcName, "--no-login-shell", "--timeout", "300", "--", "node", "/app/workspaced/consolidate-memory.mjs"];
         let stdout = "";
         let lastErr = null;

@@ -33,6 +33,7 @@ export function workspaceNaming(env = {}) {
     webDir,
     agentDir,
     placeholderFile: `${agentDir}/openshell-placeholder`,
+    placeholdersFile: `${agentDir}/openshell-placeholders.json`,
   };
 }
 
