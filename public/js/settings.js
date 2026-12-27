@@ -4,12 +4,14 @@ import { SHOW_HIDDEN_FILES_KEY, setHTML, store } from "./store.js";
 import { esc, icon } from "./shell.js";
 import { disablePush, enablePush, setPushMode, testPush } from "./push.js";
 import { operationFeedback, workerErrorMessage } from "./panel-utils.js";
+import { Usage } from "./usage.js";
 import { workerAction as runWorkerAction, workerCard } from "./workers.js";
 
 
 /* ---------------- settings ---------------- */
 const CATEGORIES = [
   ["providers", "Providers"],
+  ["usage", "Usage"],
   ["pi", "Pi"],
   ["workers", "Workers"],
   ["sync", "Sync"],
@@ -39,6 +41,7 @@ const settingsHash = (open, category) => !open ? "" : category ? `#settings/${ca
 class PiSettings extends HTMLElement {
   connectedCallback() {
     this.feedback = null;
+    this.usage = new Usage(() => this.render());
     this.drafts = new Map();
     this.detailsOpen = new Map();
     this.workerResults = null;
@@ -100,6 +103,7 @@ class PiSettings extends HTMLElement {
     clearTimeout(this.feedbackTimer);
     clearInterval(this.workersTimer);
     this.workersTimer = null;
+    this.usage.stop();
   }
   // Opening pushes a history entry, moving between pages replaces it, and closing
   // goes back over it, so Back leaves Settings in one step.
@@ -211,6 +215,7 @@ class PiSettings extends HTMLElement {
       store.set({ showHiddenFiles: show });
       return;
     }
+    if (e.target.closest("[data-act='refresh-usage']")) { void this.usage.load(true); this.render(); return; }
     if (e.target.closest("[data-act='save-repos-root']")) return this.saveReposRoot();
     if (e.target.closest("[data-act='save-repository-settings']")) return this.saveRepositorySettings();
     if (e.target.closest("[data-act='save-sync-settings']")) return this.saveSyncSettings();
@@ -718,6 +723,8 @@ class PiSettings extends HTMLElement {
       </section>`;
   }
   render() {
+    if (store.state.view === "settings" && store.state.settingsCategory === "usage") void this.usage.load();
+    else this.usage.stop();
     if (store.state.view !== "settings" && !store.state.settingsCategory) {
       this.syncWorkers();
       return;
@@ -728,6 +735,7 @@ class PiSettings extends HTMLElement {
     const navCategory = parent || category;
     const pages = {
       providers: () => this.providersPage(),
+      usage: () => this.usage.html(),
       pi: () => this.piPage(),
       workers: () => this.workersPage(),
       sync: () => this.syncPage(),

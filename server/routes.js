@@ -45,6 +45,7 @@ import { register as registerSettings } from "./routes/settings.js";
 import { register as registerMemory } from "./routes/memory.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
 import { registerMachineLoginRoutes } from "./machine-login.js";
+import { createUsage, registerUsageRoute } from "./usage.js";
 import { registerRemoteSessionRoutes, remoteSessionsFromEnv } from "./remote-sessions.js";
 import { registerMockWorkers } from "./supervisor/mock.js";
 import { createPush, registerPushRoutes } from "./push.js";
@@ -94,6 +95,7 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
     registerRemoteSessionRoutes(api, remoteSessions, { sup, remote });
     registerMachineLoginRoutes(api, remoteSessions, authFlows);
   }
+  registerUsageRoute(api, createUsage({ sup, remoteSessions }));
   if (remote) registerRemoteRoutes(api, remote);
   else if (process.env.PI_WEB_MODE === "mock") registerMockWorkers(api);
   registerState(api, deps);

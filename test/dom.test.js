@@ -844,6 +844,33 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.equal(store.state.view, "chat", "Escape closes Settings");
 
+  // Usage: accounts show as they come in, and a check under way is asked about again.
+  {
+    const priorFetch = globalThis.fetch;
+    const asked = [];
+    const claude = { id: "claude", name: "Claude", account: "m***@example.com", windows: [{ label: "Session", usedPercent: 28, resetAt: new Date(Date.now() + 90.5 * 60_000).toISOString() }, { label: "Weekly", usedPercent: 99.8 }] };
+    const codex = { id: "codex", name: "Codex", plan: "Free", windows: [], error: "Not signed in" };
+    const replies = [{ state: "checking", installed: true, providers: [claude] }, { state: "ready", installed: true, providers: [claude, codex] }];
+    globalThis.fetch = async (input, options) => {
+      if (!String(input).startsWith("/api/usage")) return priorFetch(input, options);
+      asked.push(String(input));
+      return json(replies.length > 1 ? replies.shift() : replies[0]);
+    };
+    try {
+      store.set({ view: "settings", settingsCategory: "usage" });
+      const page = root.querySelector("pi-settings");
+      assert.match(page.textContent, /Checking your accounts/);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual([...page.querySelectorAll(".usage-window")].map(el => el.textContent.replace(/\s+/g, " ").trim()), ["Session72% left · resets in 1h 30m", "Weekly<1% left"]);
+      assert.ok(page.querySelectorAll(".usage-window")[1].classList.contains("low"));
+      for (let i = 0; i < 100 && page.querySelectorAll(".usage-provider").length < 2; i++) await new Promise(resolve => setTimeout(resolve, 30));
+      assert.match(page.textContent, /Codex.*Free.*Not signed in/s);
+      page.querySelector("[data-act='refresh-usage']").click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(asked, ["/api/usage", "/api/usage", "/api/usage?refresh=1"]);
+    } finally { globalThis.fetch = priorFetch; }
+  }
+
   // Settings pages open at their hash; Workers lists and acts on live workers.
   dom.window.__workers = {
     usageAvailable: false,
