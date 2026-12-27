@@ -181,20 +181,27 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   return { projects, idleProjects, standalone, primes, machines, roles, workers, active };
 }
 
-const MACHINE_COLORS = 4;
-/** device → colour index. Derived from the name so every browser agrees; a clash moves to the next free colour. */
-export function machineColors(s) {
-  const devices = [...new Set([...(s.remoteMachines || []), ...(s.remoteSessions || [])].map(m => m?.device).filter(Boolean))].sort();
+/**
+ * name → colour index below 2 × size. Derived from the name, so every browser agrees; a clash moves to the next free
+ * colour. Once all are used they start over from `size`, shown as a split mark.
+ */
+export function colorsFor(names, size) {
   const colors = new Map();
-  const taken = new Set();
-  for (const device of devices) {
-    let color = [...device].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) >>> 0, 0) % MACHINE_COLORS;
-    while (taken.size < MACHINE_COLORS && taken.has(color)) color = (color + 1) % MACHINE_COLORS;
+  let taken = new Set();
+  let round = 0;
+  for (const name of [...new Set(names)].sort()) {
+    if (taken.size === size) { taken = new Set(); round = 1; }
+    let color = [...name].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) >>> 0, 0) % size;
+    while (taken.has(color)) color = (color + 1) % size;
     taken.add(color);
-    colors.set(device, color);
+    colors.set(name, color + round * size);
   }
   return colors;
 }
+
+export const MACHINE_COLORS = 4;
+export const PROJECT_COLORS = 8;
+export const machineColors = s => colorsFor([...(s.remoteMachines || []), ...(s.remoteSessions || [])].map(m => m?.device).filter(Boolean), MACHINE_COLORS);
 
 export function targetsFor(s, project) {
   if (!project) return [];
