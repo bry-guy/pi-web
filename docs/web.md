@@ -98,9 +98,7 @@ In a chat running on another machine, the model picker lists that machine's mode
 
 ## Signing in on another machine
 
-A machine's panel (its chip at the bottom of the sidebar) has a **Usage** tab: what is left of each subscription's session and weekly quota, and when it resets. The numbers come from [CodexBar](https://codexbar.app) on that machine, for the providers turned on there. Only quotas are sent, with account emails masked. A check can take up to a minute, and its result is kept for two. Quotas belong to accounts, so machines signed in to the same account show the same numbers.
-
-The panel also has a **Sign-ins** tab. It shows whether that machine's `agy` is signed in to Google, and signs it in from here: open the link, approve, paste the code back. The machine keeps the login; pi-web only passes the link and the code along. Both tabs work through a live pi session on that machine, so one must be open. A pi session already using Antigravity may need `/reload` afterwards.
+A machine's **⋯** menu has a **Sign-ins** tab. It shows whether that machine's `agy` is signed in to Google, and signs it in from here: open the link, approve, paste the code back. The machine keeps the login; pi-web only passes the link and the code along. It runs through a live pi session on that machine, so one must be open. A pi session already using Antigravity may need `/reload` afterwards.
 
 ## Questions from Pi
 
@@ -149,7 +147,7 @@ A role is granted to a project in workspaced's grants. Choose one under **New**;
 
 ## Settings
 
-**Settings** lists its categories on the left (on a phone, first): Providers, Pi, Workers, Sync, Repositories, Defaults, Notifications, Appearance. Each category has its own address (`#settings/workers`, `#settings/pi`, …), so reloading or using Back returns to it. `<` returns to the chat, and on a phone `<` on a category returns to the list. Settings has one header: while it is open the chat header steps aside, so there is a single `<` and a single title. Pi shows what loaded (Extensions and Skills each open a list), any load errors, the dotfiles profile, then the build and server logs.
+**Settings** lists its categories on the left (on a phone, first): Providers, Usage, Pi, Workers, Sync, Repositories, Defaults, Notifications, Appearance. Each category has its own address (`#settings/workers`, `#settings/pi`, …), so reloading or using Back returns to it. `<` returns to the chat, and on a phone `<` on a category returns to the list. Settings has one header: while it is open the chat header steps aside, so there is a single `<` and a single title. Pi shows what loaded (Extensions and Skills each open a list), any load errors, the dotfiles profile, then the build and server logs.
 
 - **Pi**: the chats worker's dotfiles profile, extra packages to load, and local extension paths (advanced), with what Pi loaded and any problems. **Save & reload** fetches the profile, installs missing packages, updates the installed ones, and reloads idle chats. A worker also updates its packages each time it starts, so restarting a worker is how it gets a newly released extension. It is refused while a chat is running; stop it first. Project workers keep their own setup; reload them from **Workers**.
 - **Workers** (needs workspaced; otherwise the page says workers are not enabled): every worker, including `chats` (plain chats, no repository, and no **Delete**). Each worker's state (asleep, starting, awake, busy), keep-awake, last use, resource requests and limits, live usage (`n/a` when workspaced reports none), and its grant: name, service account, namespace, egress, runtime class, and environment variable names (never values). **Reload** re-reads one worker's profile and extensions; **Reload all awake workers** does every awake worker and lists each result. **Restart** starts a fresh pod and reruns startup; the disk is kept. **Stop** puts it to sleep now (disk kept, it wakes on use). **Reset** wipes the worker's disk and needs its name typed; add the project again afterwards. **Delete** deletes the worker, so its project and sessions leave the list; its disk is kept (adding the repository again picks it back up) unless you tick **Also delete its disk**. A busy or asleep worker refuses restart and reset, and the page says why. The page refreshes every 5 seconds while it is visible.
@@ -157,6 +155,8 @@ A role is granted to a project in workspaced's grants. Choose one under **New**;
 - The sidebar shows each project's worker state; a small dot marks a worker kept awake. A worker that crashed shows an amber state; one that cannot run (crash loop, out of memory, unschedulable, stuck starting) shows **restart** in red, and tapping it restarts the worker. The reason is in its tooltip, and [Worker](worker.md#when-a-worker-breaks) explains recovery.
 
 `mise run dev` (mock mode) shows three fixed sample workers, so the Workers page can be tried without a cluster.
+
+**Usage** shows what is left of each account's quotas and when they reset, for Claude, Codex, Antigravity and OpenRouter: amber at 25% left, red at 10%. Quotas belong to accounts, so an account appears once however many machines use it. The numbers come from [CodexBar](https://codexbar.app), which the image includes. It gets the access tokens Pi already has, never a refresh token. Machines with an open pi session and CodexBar installed add accounts that only they are signed in to; they send quota numbers and masked emails, no logins. A result is kept for two minutes.
 
 ## Logins reach workers
 

@@ -57,6 +57,20 @@ RUN set -eu; \
     install -m 0755 "$tmp/gh_2.105.0_linux_${arch}/bin/gh" /usr/local/bin/gh; \
     rm -rf "$tmp"
 
+# Reads subscription quotas (Settings → Usage). The static build, since the other one needs a newer glibc.
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) codexbar_arch="x86_64"; codexbar_sha="17e9edc52fe3d54fd256b6af1d70ec8b85bd375e6101d5b150179d1dc9b8f371" ;; \
+      arm64) codexbar_arch="aarch64"; codexbar_sha="c61d83c82b27e1437b46efd8d7458d5e722cad618af5bbe190e9817a44539839" ;; \
+    esac; \
+    curl -fsSL --proto '=https' --tlsv1.2 --max-time 300 -o /tmp/codexbar.tar.gz \
+      "https://github.com/steipete/CodexBar/releases/download/v0.88.3/CodexBarCLI-v0.88.3-linux-musl-${codexbar_arch}.tar.gz"; \
+    echo "${codexbar_sha}  /tmp/codexbar.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/codexbar; \
+    tar -xzf /tmp/codexbar.tar.gz -C /opt/codexbar; \
+    ln -s /opt/codexbar/CodexBarCLI /usr/local/bin/codexbar; \
+    rm /tmp/codexbar.tar.gz
+
 COPY package.json package-lock.json ./
 
 RUN npm ci --omit=dev --ignore-scripts \

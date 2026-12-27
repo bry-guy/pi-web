@@ -25,6 +25,7 @@ const SHELL = [
   "./js/repo-picker.js",
   "./js/app.js",
   "./js/operations.js",
+  "./js/usage.js",
   "./js/shell.js",
   "./js/store.js",
   "./js/thread.js",

@@ -1,19 +1,19 @@
-// A machine's own accounts, through one of its live sessions (pi-sync's agy_* and usage ops): signs its agy in to Google
-// and reads its subscription quotas. The machine keeps the logins; web only carries the URL one way and the code the other.
+// Signs a machine's own agy in to Google through one of its live sessions (pi-sync's agy_* ops). The machine keeps the
+// login; web only carries the URL one way and the code the other.
 import { setTimeout as sleep } from "node:timers/promises";
 
 const failed = message => Object.assign(new Error(message), { code: "machine_login_failed" });
-const upgrade = (device, what) => `${what} needs a newer pi-sync on ${device}: run pi update there, then /reload in a session once.`;
+const upgrade = device => `Signing in from here needs a newer pi-sync on ${device}: run pi update there, then /reload in a session once.`;
 
-async function ask(remoteSessions, sessionId, device, payload, what = "Signing in from here") {
+async function ask(remoteSessions, sessionId, device, payload) {
   const { status, body } = await remoteSessions.message(sessionId, payload).catch(() => ({ status: 504, body: null }));
   if (status === 200) return body || {};
-  throw failed(body?.error === "empty_message" ? upgrade(device, what) : body?.message || `${device} did not answer.`);
+  throw failed(body?.error === "empty_message" ? upgrade(device) : body?.message || `${device} did not answer.`);
 }
 
-function sessionOn(remoteSessions, device, what = "sign-in runs") {
+function sessionOn(remoteSessions, device) {
   const session = remoteSessions.list().find(item => item.device === device);
-  if (!session) throw failed(`Open a pi session on ${device} first: ${what} through it.`);
+  if (!session) throw failed(`Open a pi session on ${device} first: sign-in runs through it.`);
   return session.id;
 }
 
@@ -47,19 +47,15 @@ export async function agyLogin(remoteSessions, device, interaction, { pollMs = 1
   }
 }
 
-export const machineUsage = (remoteSessions, device, refresh = false) =>
-  ask(remoteSessions, sessionOn(remoteSessions, device, "usage is read"), device, { op: "usage", refresh }, "Showing usage");
-
 export function registerMachineLoginRoutes(api, remoteSessions, authFlows) {
-  const guarded = handler => async c => {
-    try { return c.json(await handler(c)); } catch (e) {
+  api.get("/machines/:device/sign-ins", async c => {
+    try {
+      return c.json({ antigravity: await agyStatus(remoteSessions, c.req.param("device")) });
+    } catch (e) {
       if (e.code === "machine_login_failed") return c.json({ error: e.code, message: e.message }, 409);
       throw e;
     }
-  };
-  api.get("/machines/:device/sign-ins", guarded(async c => ({ antigravity: await agyStatus(remoteSessions, c.req.param("device")) })));
-  // Answers { state: "checking" } while the machine is still asking its providers; ask again.
-  api.get("/machines/:device/usage", guarded(c => machineUsage(remoteSessions, c.req.param("device"), c.req.query("refresh") === "1")));
+  });
   // The flow is then read, answered and cancelled through /auth-flows like a provider login.
   api.post("/machines/:device/sign-ins/antigravity", c => {
     try {
