@@ -18,6 +18,8 @@ web can also run it inside itself: with `PI_WEB_WORKSPACED_URL=local`, web build
 | `PORT` | `3150` | Listen port |
 | `WORKSPACED_TOKEN` | required | Bearer token web must send |
 | `WORKSPACED_AUTH` | `token` | `network` drops the token and trusts a NetworkPolicy that admits only web. Use it only where policies are enforced |
+| `WORKSPACED_DM_TOKEN` | unset (off) | Opens the [worker DM](#worker-dms) port and is the bearer token it requires. At least 16 characters |
+| `WORKSPACED_DM_PORT` | `3151` | Worker DM port |
 | `WORKSPACED_MAX_AWAKE` | `3` | At most this many workers run at once. Waking another puts the least recently used idle one to sleep (never a pinned or busy one). `0` disables. Sleeping keeps the volume; background processes stop unless the project is pinned *Keep awake* |
 | `WORKSPACED_IDLE_MINUTES` | `0` (off) | Optionally also sleep any worker after this long without use |
 | `WORKSPACED_GRANTS` | `{"default":{"anyProject":true}}` | Grant shapes as JSON, see below |
@@ -136,6 +138,17 @@ The deployer adds:
 - Gateway chart value `server.drivers.kubernetes.allowDriverConfig`, and the worker image pull secret in that namespace. (The plaintext spike also set `server.auth.allowUnauthenticatedUsers`; the mTLS gateway does not need it.)
 
 Not done yet: a GitHub login and grant Secrets for sandbox workers (`setGitHubAuth` skips them), a test against the real mTLS gateway (the TLS path is tested against a local server only), pins that survive a workspaced restart, resource limits, and usage figures.
+
+## Worker DMs
+
+The [dms](https://github.com/bry-guy/dms) relay can send one-way messages from trusted sessions into running OpenShell workers. It uses its own port and token, which give it these two routes and nothing else:
+
+- `GET /v1/dm/workers` → `{ workers: [{ workspace, provider, role, state }] }`, from what workspaced already knows. No worker is asked.
+- `POST /v1/dm/workers/:name/send` with `{ from, text, messageId, sessionId? }` → `{ status }`: `accepted`, `not_running` (a DM never wakes a worker) or `unavailable` (not an OpenShell worker, or more than 30 DMs in a minute).
+
+Without `sessionId`, the DM goes to the session that is working, else to the one used last. It arrives as a follow-up prompt that names its sender and says no reply is possible.
+
+Workers are untrusted, so `accepted` is sent before the worker is contacted and only means that it was running. Whether the DM arrived is in workspaced's log, never in an answer; otherwise a worker could signal to trusted sessions through it.
 
 ## API
 

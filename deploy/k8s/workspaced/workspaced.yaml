@@ -90,9 +90,18 @@ spec:
             # only the pi-ez-web pod, which is the authentication boundary.
             - name: WORKSPACED_AUTH
               value: network
+            # One-way DMs from the dms relay on port 3151. No Secret = port closed.
+            - name: WORKSPACED_DM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dms-worker-gateway
+                  key: token
+                  optional: true
           ports:
             - name: http
               containerPort: 3150
+            - name: dms
+              containerPort: 3151
           readinessProbe:
             httpGet:
               path: /healthz
@@ -151,3 +160,6 @@ spec:
     - name: http
       port: 3150
       targetPort: http
+    - name: dms
+      port: 3151
+      targetPort: dms
