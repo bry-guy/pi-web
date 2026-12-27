@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { openNew } from "./new-panel.js";
 import { esc, icon, machineDot, newPiProject, openSpawnedRemoteSession, restoreConversation, roleStateLabel, selectArchivedSession, selectChat, selectSession } from "./shell.js";
-import { NO_PROJECT, roleName, roleRuns, workModel } from "./sidebar-model.js";
+import { NO_PROJECT, roleName, roleRuns, targetsFor, workModel } from "./sidebar-model.js";
 import { setHTML, store } from "./store.js";
 
 function timeValue(value) {
@@ -324,14 +324,15 @@ class PiBrowsePanel extends HTMLElement {
       const searchEl = body.querySelector("[data-browse-search]");
       const preserveInput = !!searchEl;
       if (!preserveInput) {
-        body.innerHTML = `<div class="browse-controls"><input type="search" class="modal-filter" data-browse-search placeholder="Filter closed sessions…" aria-label="Filter closed sessions" value="${esc(panel.q || "")}"></div><div data-browse-chips></div><div data-browse-list></div>`;
+        body.innerHTML = `<div class="browse-controls"><input type="search" class="modal-filter" data-browse-search placeholder="Filter closed sessions…" aria-label="Filter closed sessions" value="${esc(panel.q || "")}"></div><div data-browse-project></div><div data-browse-chips></div><div data-browse-list></div>`;
       } else if (searchEl.value !== (panel.q || "")) {
         searchEl.value = panel.q || "";
       }
 
       setHTML(body.querySelector("[data-browse-chips]"), `<div class="choice-chips browse-filter-chips">${chips.map(([val, label]) =>
         `<button type="button" class="choice-chip" data-browse-source="${esc(val)}" aria-pressed="${val === source}">${esc(label)}</button>`
-      ).join("")}${projectFilter ? `<button type="button" class="choice-chip" data-act="clear-project-filter" aria-pressed="true">${esc(projectFilter)} ×</button>` : ""}</div>`);
+      ).join("")}</div>`);
+      setHTML(body.querySelector("[data-browse-project]"), projectFilter ? `<div class="browse-project"><strong>${esc(projectFilter)}</strong><button type="button" class="link-btn" data-act="clear-project-filter">All projects</button>${targetsFor(s, projectFilter).some(t => !t.disabled) ? `<button type="button" class="btn btn-primary" data-act="project-new" data-project="${esc(projectFilter)}">New session</button>` : ""}</div>` : "");
 
       const rows = filtered.map(item => {
         const when = formatWhen(item.updatedAt);

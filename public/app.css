@@ -1937,8 +1937,7 @@ pi-prime-panel { display: contents; }
 .side-work .row.project .caret, .side-work .row.machine .caret { flex: 0 0 var(--row-lead); width: var(--row-lead); justify-items: start; }
 .side-work .row.project .count, .side-work .row.machine .count { margin-left: 8px; }
 .side-work .row.project .live-dot, .side-work .row.machine .live-dot { margin-left: 8px; }
-.side-work .row.machine .machine-dot { margin-right: 7px; }
-.side-work .row.machine.quiet .machine-dot { margin-left: 4px; margin-right: 9px; }
+.side-work .row.machine.quiet { padding-left: calc(var(--row-pad) + var(--row-lead)); }
 .side-work .row.nested { padding-left: calc(var(--row-pad) + var(--row-lead)); }
 .side-work .row.nested.conversation { padding-left: calc(var(--row-pad) + var(--row-lead) - 15px); }
 .row.quiet { color: var(--muted); }
@@ -1959,17 +1958,30 @@ pi-prime-panel { display: contents; }
 .rail-cta-icon { flex: 0 0 auto; width: 38px; margin: 0; padding: 0; justify-content: center; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--muted); }
 .rail-cta-icon:hover, .rail-cta-icon:focus-visible { color: var(--text); background: var(--surface-2); outline: 0; }
 /* A machine's own colour. The hues stay clear of the status dots' blue, amber and coral. */
-.machine-dot { --mc: oklch(var(--machine-l) 0.13 var(--mc-h)); --mc-h: 180; display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--mc); }
-.machine-dot.mc-1 { --mc-h: 300; }
-.machine-dot.mc-2 { --mc-h: 135; }
-.machine-dot.mc-3 { --mc-h: 345; }
+.machine-dot, .key-bar { --mc: oklch(var(--machine-l) 0.13 var(--mc-h, 180)); }
+.machine-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--mc); }
+.kc-1 { --mc-h: 300; }
+.kc-2 { --mc-h: 135; }
+.kc-3 { --mc-h: 345; }
+.kc-4 { --mc-h: 95; }
+.kc-5 { --mc-h: 225; }
+.kc-6 { --mc-h: 265; }
+.kc-7 { --mc-h: 40; }
 /* The cluster is where workspaced puts things, not a machine that signs in: neutral, and square like a rack. */
-.machine-dot.cluster { --mc: var(--muted); border-radius: 2px; }
+.machine-dot.cluster, .key-bar.cluster { --mc: var(--muted); }
+.machine-dot.cluster { border-radius: 2px; }
+/* Which machine or project a row belongs to, whichever the list is not grouped by. On the right: status is on the left. */
+.key-bar { flex: 0 0 3px; width: 3px; height: 16px; border-radius: 2px; background: var(--mc); }
+.key-bar.split { background: linear-gradient(var(--mc) 0 6px, transparent 6px 10px, var(--mc) 10px); }
+.key-bar.offline { opacity: .45; }
+.row.conversation:has(> .key-bar) { position: relative; padding-right: 18px; }
+.row.conversation > .key-bar { position: absolute; right: 5px; top: 50%; margin-top: -9px; height: 18px; }
 .machine-dot.offline { background: transparent; box-shadow: inset 0 0 0 1.5px var(--mc); opacity: .7; }
 .row-tag { flex: 0 100 auto; min-width: 44px; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; color: var(--faint); font-size: 11.5px; font-weight: 400; }
 .row:has(> .row-tag) > .lbl { flex: 1 1 auto; min-width: 0; }
 .row.project > .row-tag { margin-left: 8px; }
-.row-tag .machine-dot { width: 6px; height: 6px; margin-right: 5px; vertical-align: 1px; }
+.browse-project { display: flex; align-items: center; gap: 12px; }
+.browse-project .btn { margin-left: auto; }
 .side-work .row.role { padding-left: calc(var(--row-pad) + var(--row-lead)); }
 .side-empty { padding: 14px var(--row-pad); color: var(--muted); font-size: 13px; }
 .side-work .projects-section .row { gap: initial; }
@@ -1980,14 +1992,14 @@ pi-prime-panel { display: contents; }
 }
 .row.conversation:focus-visible .row-close { display: inline-grid; }
 .side-switch.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0 12px 6px; flex: 0 0 auto; }
-.side-switch[hidden], .side-switch button[hidden], .machines-foot[hidden] { display: none; }
+.side-switch[hidden], .side-switch button[hidden], .key-foot[hidden] { display: none; }
 .side-switch button { position: relative; min-height: 32px; padding: 4px 8px; }
 .side-switch button.needs-you::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--orange); vertical-align: 1px; }
 /* One line that scrolls sideways; a chip cut off at the edge shows there is more. */
-.machines-foot { display: flex; gap: 4px; padding: 6px 8px 0; border-top: 1px solid var(--hairline); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-.machines-foot::-webkit-scrollbar { display: none; }
-.machine-chip { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: 13px var(--sans); cursor: pointer; }
-.machine-chip:hover, .machine-chip:focus-visible { background: var(--hover); color: var(--text); outline: 0; }
+.key-foot { display: flex; gap: 4px; padding: 6px 8px 0; border-top: 1px solid var(--hairline); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.key-foot::-webkit-scrollbar { display: none; }
+.key-chip { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: 13px var(--sans); cursor: pointer; }
+.key-chip:hover, .key-chip:focus-visible { background: var(--hover); color: var(--text); outline: 0; }
 .bar-menu { position: relative; flex: 0 0 auto; }
 .bar-menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 200px; padding: 5px; border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--elevation-2); }
 .bar-menu-list button { display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: 13.5px var(--sans); text-align: left; cursor: pointer; }
@@ -2037,7 +2049,7 @@ pi-browse-panel { display: contents; }
 @media (max-width: 760px) {
   .side-switch button { min-height: 40px; }
   .rail-cta-icon { width: 44px; min-height: 44px; }
-  .machine-chip { min-height: 44px; }
+  .key-chip { min-height: 44px; }
   .bar-menu-list button { min-height: 44px; }
   .new-panel textarea { font-size: 16px !important; }
   aside.rail.dragging { visibility: visible; transition: none; }

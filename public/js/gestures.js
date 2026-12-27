@@ -43,7 +43,7 @@ export function installGestures(root, rail) {
     let kind = null, row = null;
     if (s.drawerOpen) {
       if (typing || !e.target.closest?.("aside.rail, .drawer-scrim")) return;
-      const strip = e.target.closest(".machines-foot");
+      const strip = e.target.closest(".key-foot");
       if (strip && strip.scrollWidth > strip.clientWidth) return; // it scrolls sideways itself
       row = e.target.closest(".row.conversation:not(.closing)");
       if (row && !row.querySelector(".row-close")) row = null;

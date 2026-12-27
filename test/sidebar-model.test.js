@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatGroups, machineColors, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
+import { chatGroups, colorsFor, machineColors, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
 
 const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
 const state = {
@@ -67,7 +67,9 @@ test("each machine keeps its own colour, whatever order the machines arrive in",
   assert.equal(new Set(colors.values()).size, 4);
   const reversed = machineColors({ remoteMachines: [...devices].reverse().map(device => ({ device })) });
   for (const device of devices) assert.equal(reversed.get(device), colors.get(device));
-  assert.equal(machineColors({ remoteMachines: [...devices, "fifth"].map(device => ({ device })) }).size, 5, "more machines than colours still terminates");
+  assert.equal(machineColors({ remoteMachines: [...devices, "fifth"].map(device => ({ device })) }).size, 5);
+  assert.equal(new Set(colorsFor([..."abcdefghijklmnop"], 8).values()).size, 16, "a second round has marks of its own");
+  assert.equal(colorsFor([..."abcdefghijklmnopqrstu"], 8).size, 21, "past that they repeat");
 });
 
 test("chats group by age, and one without a date counts as new", () => {
