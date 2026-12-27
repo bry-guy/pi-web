@@ -25,7 +25,7 @@ web can also run it inside itself: with `PI_WEB_WORKSPACED_URL=local`, web build
 | `WORKSPACED_GRANTS` | `{"default":{"anyProject":true}}` | Grant shapes as JSON, see below |
 | `WORKSPACED_ROOT` | `~/.pi-workspaced` | local: where workers' state lives |
 | `WORKSPACED_NAMESPACE` | `pi-workspaced` | kubernetes: home namespace for workers |
-| `WORKSPACE_IMAGE` | `ghcr.io/bry-guy/pi-web:latest` | kubernetes: worker image. Pin a digest |
+| `WORKSPACE_IMAGE` | `ghcr.io/bry-guy/pi-web:latest` | worker image. workspaced follows a tag's digest (checked every 10 minutes); a digest pins it. The registry must allow anonymous pulls |
 | `WORKSPACE_IMAGE_PULL_SECRET` | unset | kubernetes: pull Secret name |
 | `WORKSPACE_STORAGE` / `WORKSPACE_STORAGE_CLASS` | `20Gi` / cluster default | kubernetes: each worker's PVC |
 | `WORKSPACE_ENV_CONFIGMAP` | unset | kubernetes: ConfigMap loaded into every worker's environment, e.g. `PI_WEB_PRESTART_COMMAND` |

@@ -52,9 +52,9 @@ spec:
               value: "30"
             - name: WORKSPACED_NAMESPACE
               value: pi-workspaced
-            # Filled from this container's image by replacements in kustomization.yaml.
+            # Built by bry-guy/infra from pi-web:latest. workspaced follows the tag; a digest here pins it.
             - name: WORKSPACE_IMAGE
-              value: placeholder
+              value: ghcr.io/bry-guy/pi-workspace:latest
             - name: WORKSPACE_ENV_CONFIGMAP
               value: pi-web-workspace-env
             - name: WORKSPACE_IMAGE_PULL_SECRET
