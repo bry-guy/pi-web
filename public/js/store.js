@@ -46,6 +46,10 @@ function persistOpenTree(openTree) {
 }
 
 const WORK_LENS_STORAGE_KEY = "pi-web:work-lens";
+const SIDE_COLLAPSED_STORAGE_KEY = "pi-web:side-collapsed";
+function sideCollapsedFromStorage() {
+  try { return globalThis.localStorage?.getItem(SIDE_COLLAPSED_STORAGE_KEY) === "true"; } catch { return false; }
+}
 function workLensFromStorage() {
   try { return globalThis.localStorage?.getItem(WORK_LENS_STORAGE_KEY) === "machines" ? "machines" : "projects"; } catch { return "projects"; }
 }
@@ -97,6 +101,8 @@ export const store = {
     railOpen: true,
     drawerOpen: false,
     openTree: openTreeFromStorage(),
+    sideCollapsed: sideCollapsedFromStorage(), // the sidebar shows the sessions of one category at a time
+    sideCategory: null, // the one tapped open; null = the one with the current session
     openTools: {},
     primePanelAgent: null,
     openActivity: {},
@@ -190,7 +196,11 @@ export const store = {
   },
   setWorkLens(lens) {
     try { globalThis.localStorage?.setItem(WORK_LENS_STORAGE_KEY, lens); } catch { /* storage is optional */ }
-    this.set({ sideTab: "work", workLens: lens });
+    this.set({ sideTab: "work", workLens: lens, sideCategory: null });
+  },
+  setSideCollapsed(collapsed) {
+    try { globalThis.localStorage?.setItem(SIDE_COLLAPSED_STORAGE_KEY, String(collapsed)); } catch { /* storage is optional */ }
+    this.set({ sideCollapsed: collapsed, sideCategory: null });
   },
   setOpenTree(key, open) {
     this.state.openTree[key] = !!open;

@@ -1436,10 +1436,33 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const ecoRow = work().querySelector("[data-act='remote-row'][data-id='rs-eco']");
   assert.ok(ecoRow);
   assert.doesNotMatch(ecoRow.getAttribute("title") || "", /\/|~/, "remote row tooltip omits filepath");
-  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
-  assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"), null);
-  work().querySelector("[data-key='work:pi-web-ecosystem']").click();
-  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-eco']"));
+  assert.equal(ecoRow.firstElementChild.className.split(" ")[0], "key-bar", "the colour comes first");
+
+  // A category's name opens it. Collapsed, only one category shows its sessions, and a tap on another shows that one first.
+  const category = key => work().querySelector(`[data-key='${key}']`);
+  const collapse = () => root.querySelector("pi-sidebar .side-collapse");
+  category("work:pi-web-ecosystem").click();
+  assert.equal(store.state.browsePanel.project, "pi-web-ecosystem");
+  assert.ok(work().querySelector("[data-id='rs-eco']"), "its sessions stay listed");
+  store.set({ browsePanel: null, view: "chat", remoteSessionId: "rs-eco", remoteSessionMeta: null, chatId: null, sessionId: null, projectId: null });
+  collapse().click();
+  assert.deepEqual(ids(), ["rs-eco"], "the current session's category stays open");
+  assert.equal(category("work:extra-proj").getAttribute("aria-expanded"), "false");
+  category("work:extra-proj").click();
+  assert.deepEqual(ids(), ["rs-ad-hoc"]);
+  assert.equal(store.state.browsePanel, null);
+  category("work:extra-proj").click();
+  assert.equal(store.state.browsePanel.project, "extra-proj", "the second tap opens it");
+  store.set({ browsePanel: null, remoteSessionId: "rs-home" });
+  assert.deepEqual(ids(), ["rs-home"], "opening a session moves the open category to its own");
+  lens("machines");
+  category("machine:tau").click();
+  assert.equal(store.state.machinePanel.device, "tau");
+  store.set({ machinePanel: null });
+  lens("projects");
+  collapse().click();
+  assert.deepEqual(ids(), byProject);
+  assert.equal(category("work:extra-proj").hasAttribute("aria-expanded"), false, "nothing to expand when everything shows");
   // Remote/archived headers and machine panel rows omit filepaths.
   store.set({ view: "chat", remoteSessionId: "rs-home", remoteSessionMeta: null, archivedSession: null, chatId: null, sessionId: null, projectId: null });
   assert.doesNotMatch(root.querySelector("pi-header .workspace-trigger").textContent, /~/, "remote chat header omits filepath");
@@ -1469,7 +1492,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(side("work").hidden, false);
   const waitingRow = work().querySelector(".row.waiting");
   assert.match(waitingRow.textContent, /Eco task/);
-  assert.equal(waitingRow.firstElementChild.className, "live-dot", "status dot sits on the left before the session label");
+  assert.equal(waitingRow.querySelector(".lbl").previousElementSibling.className, "live-dot", "status dot sits on the left before the session label");
   // Idle rows keep a blank aligned dot slot; streaming beats unread and carries a turn-start animation-delay.
   store.set({
     unread: { ...store.state.unread, "rs-home": true, "rs-ad-hoc": true },
@@ -1480,19 +1503,14 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(streamingRow.querySelector(".live-dot").getAttribute("style") || "", /animation-delay:-\d+ms/);
   const unreadRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
   assert.equal(unreadRow.classList.contains("unread"), true);
-  assert.equal(unreadRow.firstElementChild.className, "live-dot");
+  assert.equal(unreadRow.querySelector(".lbl").previousElementSibling.className, "live-dot");
   store.set({
     unread: Object.fromEntries(Object.entries(store.state.unread).filter(([k]) => k !== "rs-home" && k !== "rs-ad-hoc")),
     remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-ad-hoc" ? { ...r, streaming: false } : r),
   });
   const idleRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
-  assert.equal(idleRow.firstElementChild.className, "live-dot");
-  assert.equal(idleRow.firstElementChild.getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
-  lens("machines");
-  work().querySelector("[data-key='machine:tau']").click();
-  assert.equal(work().querySelector("[data-act='remote-row'][data-id='rs-home']"), null);
-  work().querySelector("[data-key='machine:tau']").click();
-  assert.ok(work().querySelector("[data-act='remote-row'][data-id='rs-home']"));
+  assert.equal(idleRow.querySelector(".lbl").previousElementSibling.className, "live-dot");
+  assert.equal(idleRow.querySelector(".live-dot").getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
   lens("projects");
   store.set({ query: "homelab" });
   assert.ok(work().querySelector("[data-act='open-idle-project'][data-project='homelab']"), "search surfaces idle projects");
@@ -1593,7 +1611,6 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   {
     const { remoteSessions } = store.state;
     store.set({ remoteSessions: [{ id: "rs-loose", device: "tau", title: "Scratch", cwd: "/home/brain/dev/thing", cwdShort: "~/dev/thing", project: null }] });
-    store.setOpenTree("machine:tau", true);
     const row = root.querySelector("pi-sidebar [data-act='remote-row'][data-id='rs-loose']");
     assert.match(row.textContent, /Scratch/);
     assert.doesNotMatch(row.textContent, /dev\/thing/);
@@ -1733,7 +1750,6 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
 
       const project = { id: "pp-homelab-infra-proposer", name: "homelab-infra-proposer", workspace: "homelab-infra-proposer", workspaceState: "sleeping", branches: [], contexts: [], sessions: [{ id: "run-1", title: "infra-proposer: Fix it", name: "x", agentKind: "run", children: [] }], closed: [{ id: "run-0", title: "infra-proposer: Older fix", updatedAt: "2026-01-01T00:00:00Z", children: [] }] };
       store.set({ roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }], projects: [...before.projects, project], remoteMachines: [{ device: "tau", capabilities: { history: true, spawn: true }, projects: [{ name: "homelab" }] }] });
-      store.state.openTree["work:homelab"] = true;
       store.notify("state");
       const run = root.querySelector("pi-sidebar .work-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']");
       assert.equal(run.querySelector(".lbl").textContent, "Fix it");
@@ -2349,12 +2365,15 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
     store.state.projects.push(labratProj);
     setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
-    assert.equal(primeGroup().getAttribute("aria-expanded"), "true", "a prime is a project that is open by default");
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
     assert.ok(primeGroup().querySelector("[aria-label='Waiting for your answer']"), "open, it shows an approval no listed run accounts for");
-    primeGroup().click();
+    store.setSideCollapsed(true);
     assert.ok(primeGroup().classList.contains("waiting"), "folded, it still shows that a run needs approval");
+    store.setSideCollapsed(false);
     primeGroup().click();
+    root.querySelector("pi-browse-panel .browse-project [data-act='open-prime']").click();
+    assert.equal(store.state.primePanelAgent, "labrat", "a prime's category leads to its runs and memory");
+    store.set({ primePanelAgent: null });
     store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
     const primeRuns = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
     assert.deepEqual(primeRuns.map(row => row.querySelector(".lbl").textContent), ["Standing check"], "only what its runner is doing now");

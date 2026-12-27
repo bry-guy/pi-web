@@ -113,6 +113,13 @@ function machineColorClass(device) {
   return `${colorClass(machineColors(store.state).get(device) ?? 0, MACHINE_COLORS)} ${online ? "online" : "offline"}`;
 }
 /** The coloured edge of a row, and the same mark in the key below the list. Unnamed when text beside it already says it. */
+/** What a category's heading opens: the same as its chip in the other view. */
+function openCategory({ project, device }) {
+  if (project !== undefined) openBrowse({ project });
+  else if (device && device !== CLUSTER) store.set({ machinePanel: { device, tab: "history", project: "" }, drawerOpen: false });
+  else store.set({ view: "settings", settingsCategory: "workers", drawerOpen: false });
+}
+
 const colorBar = (cls, name = "") => `<span class="key-bar ${cls}" ${name ? `role="img" aria-label="${esc(name)}"` : `aria-hidden="true"`}></span>`;
 const machineBar = (device, name = device) => colorBar(device === CLUSTER ? "cluster" : machineColorClass(device), name);
 
@@ -668,6 +675,12 @@ class PiSidebar extends HTMLElement {
       if (role?.state === "conflict") store.set({ rolePanel: role.id, drawerOpen: false });
       else if (role) openNew({ project: role.project, target: `role:${role.id}` });
     }
+    else if (act === "category") {
+      // Collapsed, the first tap shows a category's sessions and the next opens it, so a double click opens it outright.
+      if (t.getAttribute("aria-expanded") === "false") store.set({ sideCategory: t.dataset.key });
+      else openCategory(t.dataset);
+    }
+    else if (act === "side-collapse") store.setSideCollapsed(!store.state.sideCollapsed);
     else if (act === "work-toggle") {
       store.setOpenTree(t.dataset.key, t.dataset.open !== "1");
     }
@@ -789,6 +802,7 @@ class PiSidebar extends HTMLElement {
           </div>
         </div>
         <div class="key-foot" hidden></div>
+        <button class="side-collapse" data-act="side-collapse" hidden></button>
         <button class="rail-foot" data-act="settings" title="Settings" aria-label="Settings">
           <span class="rail-foot-icon" aria-hidden="true">${icon("settings")}</span><span class="rail-foot-label">Settings</span>
         </button>
@@ -865,13 +879,6 @@ class PiSidebar extends HTMLElement {
     this.renderSides(q);
   }
 
-  sectionHeader(key, label, { open, state = "", count = 0 } = {}) {
-    const dotLabel = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state] || "";
-    const dot = !open && state ? `<span class="live-dot" role="img" aria-label="${dotLabel}"></span>` : "";
-    const badge = !open && count ? `<span class="count">${count}</span>` : "";
-    return `<div class="sec-head sec-toggle ${!open ? state : ""}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="sec-label">${esc(label)}</span>${dot}${badge}</div>`;
-  }
-
   /** One conversation: its name, and a quiet tag (already escaped HTML) for whatever the current grouping leaves out. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
   conversationRow(item, { nested = false, bar = "" } = {}) {
     const s = store.state;
@@ -883,19 +890,26 @@ class PiSidebar extends HTMLElement {
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
     return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${item.prime ? `data-agent="${esc(item.prime)}"` : ""} title="${esc([item.title, item.project, item.tag].filter(Boolean).join(" · "))}">
-      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>${bar}
+      ${bar}<span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>
       ${item.kind === "prime-run" ? "" : `<button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>`}
     </div></div>`;
   }
 
-  /** A collapsible group and its rows. */
-  groupRows(out, { key, label, kind, items, tag = "", count = items.length, q, barOf, state: whole = rollupState(items) }) {
-    const open = !!q || (store.state.openTree[key] ?? true);
-    const state = !open ? whole : "";
-    const dot = this.stateDot(state);
-    out.push(`<div class="row-wrap"><div class="row ${kind} ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${esc(key)}" data-open="${open ? 1 : 0}">
-      <span class="caret">${icon("chevronRight")}</span><span class="lbl">${esc(label)}</span>${dot}${tag}<span class="count">${count}</span></div></div>`);
-    if (open) out.push(...items.map(item => this.conversationRow(item, { nested: true, bar: barOf(item) })));
+  /** A category's heading, which opens the category. Returns whether its rows show: all do, unless the sidebar is collapsed to one. */
+  categoryHeading(out, { key, label, kind, target, items = [], count = items.length, tag = "", q = "", state }) {
+    const { sideCollapsed, sideCategory } = store.state;
+    const current = items.some(item => item.id === store.activeKey());
+    const open = !!q || !sideCollapsed || (sideCategory ? sideCategory === key : current);
+    this.categories++;
+    const shown = open ? "" : state;
+    const data = Object.entries(target).map(([name, value]) => `data-${name}="${esc(value)}"`).join(" ");
+    out.push(`<div class="row-wrap"><div class="row category ${kind} ${shown}" role="button" tabindex="0" ${sideCollapsed && !q ? `aria-expanded="${open}"` : ""} data-act="category" data-key="${esc(key)}" ${data} title="${open ? `Open ${esc(label)}` : `Show ${esc(label)}`}">
+      <span class="lbl">${esc(label)}</span>${this.stateDot(shown)}${tag}<span class="count">${count}</span></div></div>`);
+    return open;
+  }
+
+  groupRows(out, { items, q, barOf, state = rollupState(items), ...heading }) {
+    if (this.categoryHeading(out, { items, q, state, ...heading })) out.push(...items.map(item => this.conversationRow(item, { nested: true, bar: barOf(item) })));
   }
 
   renderWork(q, legacyProjects, machinesMode = false) {
@@ -908,6 +922,12 @@ class PiSidebar extends HTMLElement {
     });
     const { machines, roles, workers, primes, active } = model;
     const cluster = roles.length > 0 || primes.length > 0;
+    // Moving to another session moves the open category with it.
+    if (this.lastActive !== store.activeKey()) {
+      this.lastActive = store.activeKey();
+      s.sideCategory = null;
+    }
+    this.categories = 0;
     this.workNeedsYou = active.some(item => item.waiting || item.unread);
     // Runs themselves are listed by project only.
     this.roleNeedsYou = roles.some(r => r.items.some(item => item.waiting || item.unread));
@@ -938,6 +958,10 @@ class PiSidebar extends HTMLElement {
     const foot = this.querySelector(".key-foot");
     foot.hidden = !chips.length;
     setHTML(foot, chips.join(""));
+    const collapse = this.querySelector(".side-collapse");
+    collapse.hidden = !!q || s.sideTab === "chats" || (this.categories < 2 && !s.sideCollapsed);
+    setHTML(collapse, `${icon(s.sideCollapsed ? "chevronRight" : "chevronDown")}<span>${s.sideCollapsed ? "Show all" : "Collapse"}</span>`);
+    collapse.title = s.sideCollapsed ? "Show every category's sessions" : "Show only the current category's sessions";
   }
 
   projectBar(project, name = project) {
@@ -953,15 +977,15 @@ class PiSidebar extends HTMLElement {
       if (q && !items.length && !fuzzyMatch(p.name, q)) continue;
       // Folded or not, an approval that no listed run accounts for still shows.
       const lead = p.waiting && !p.items.some(item => item.waiting) ? this.stateDot("waiting") : "";
-      this.groupRows(out, { key: `prime:${p.name}`, label: p.name, kind: `project prime ${lead ? "waiting" : ""}`, items, state: lead ? "" : rollupState([p, ...p.items]), count: items.length || "", tag: `${lead}<span class="row-tag">prime</span>`, q, barOf });
+      this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: `project prime ${lead ? "waiting" : ""}`, items, state: lead ? "" : rollupState([p, ...p.items]), count: items.length || "", tag: `${lead}<span class="row-tag">prime</span>`, q, barOf });
     }
     for (const p of projects) {
       const items = matching(p.name, p.items);
       if (!items.length) continue;
-      this.groupRows(out, { key: `work:${p.name}`, label: p.name, kind: "project", items, q, barOf });
+      this.groupRows(out, { key: `work:${p.name}`, target: { project: p.name }, label: p.name, kind: "project", items, q, barOf });
     }
     const loose = matching("Standalone", standalone);
-    if (loose.length) this.groupRows(out, { key: "work-standalone", label: "Standalone", kind: "project standalone", items: loose, q, barOf });
+    if (loose.length) this.groupRows(out, { key: "work-standalone", target: { project: "" }, label: "Standalone", kind: "project standalone", items: loose, q, barOf });
     for (const name of q ? idleProjects.filter(name => fuzzyMatch(name, q)) : []) {
       out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" data-act="open-idle-project" data-project="${esc(name)}"><span class="lbl">${esc(name)}</span><span class="count">New</span></div></div>`);
     }
@@ -971,13 +995,10 @@ class PiSidebar extends HTMLElement {
     const barOf = item => this.projectBar(item.project);
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
-      this.groupRows(out, { key: `machine:${m.device}`, label: m.device, kind: "machine", items: m.items, count: m.online ? m.items.length : "offline", barOf });
+      this.groupRows(out, { key: `machine:${m.device}`, target: { device: m.device }, label: m.device, kind: "machine", items: m.items, count: m.online ? m.items.length : "offline", barOf });
     }
     if (!primes.length) return;
-    const key = `machine:${CLUSTER}`;
-    const open = store.state.openTree[key] ?? true;
-    const state = open ? "" : rollupState(primes);
-    out.push(`<div class="row-wrap"><div class="row machine ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${key}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">${CLUSTER}</span>${this.stateDot(state)}<span class="count">${primes.length}</span></div></div>`);
+    const open = this.categoryHeading(out, { key: `machine:${CLUSTER}`, target: { device: CLUSTER }, label: CLUSTER, kind: "machine", count: primes.length, state: rollupState(primes) });
     if (open) for (const p of primes) {
       const status = itemState(p);
       out.push(`<div class="row-wrap"><div class="row conversation nested prime ${status} ${store.state.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="lbl">${esc(p.name)}</span><span class="row-tag">prime</span>${this.projectBar(p.name)}</div></div>`);
@@ -991,11 +1012,7 @@ class PiSidebar extends HTMLElement {
   /** Awake workers, the same in both views: what each works for and where it runs. One opens its latest run, or its details when it has none. */
   renderWorkers(out, workers) {
     if (!workers.length) return;
-    const key = "sec:workers";
-    const open = store.state.openTree[key] ?? true;
-    const state = open ? "" : rollupState(workers.flatMap(w => w.items));
-    out.push(`<div class="row-wrap"><div class="row project workers ${state}" role="button" tabindex="0" aria-expanded="${open}" data-act="work-toggle" data-key="${key}" data-open="${open ? 1 : 0}"><span class="caret">${icon("chevronRight")}</span><span class="lbl">Workers</span>${this.stateDot(state)}<span class="count">${workers.length}</span></div></div>`);
-    if (!open) return;
+    if (!this.categoryHeading(out, { key: "sec:workers", target: { device: CLUSTER }, label: "Workers", kind: "project workers", count: workers.length, state: rollupState(workers.flatMap(w => w.items)) })) return;
     for (const w of workers) {
       const status = rollupState(w.items);
       const latest = w.items.find(item => itemState(item) === status && status) || [...w.items].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
