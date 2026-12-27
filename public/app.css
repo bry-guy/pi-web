@@ -1905,6 +1905,19 @@ pi-prime-panel { display: contents; }
   opacity: 0.9; background: color-mix(in oklch, var(--surface) 75%, transparent);
   border-radius: var(--radius-md);
 }
+.usage-provider { padding: 12px 2px; border-bottom: 1px solid var(--hairline); }
+.usage-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.usage-head small { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.usage-window + .usage-window { margin-top: 10px; }
+.usage-line { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12.5px; }
+.usage-line strong { color: var(--text); font-weight: 500; }
+.usage-meter { height: 5px; margin-top: 5px; overflow: hidden; border-radius: 3px; background: var(--surface-3); }
+.usage-meter span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.usage-window.warn .usage-meter span { background: var(--orange); }
+.usage-window.low .usage-meter span { background: var(--red); }
+.usage-window.low strong { color: var(--red); }
+.usage-note { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+.usage-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; color: var(--muted); font-size: 12.5px; }
 .sign-in-entry { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; }
 .archived-entry .history-entry-head { flex: 1; min-width: 0; }
 .panel-form { display: flex; flex-direction: column; gap: 12px; }

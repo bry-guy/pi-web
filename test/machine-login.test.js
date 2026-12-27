@@ -76,3 +76,14 @@ test("a machine with no session, or an old pi-sync, says what to do", async () =
   assert.match((await (await app.request("/machines/other/sign-ins")).json()).message, /Open a pi session on other/);
   await assert.rejects(agyLogin(machine({ reply: { status: 409, body: { error: "agy_not_installed", message: "agy is not installed on this machine." } } }), "tau", {}), /not installed/);
 });
+
+test("machine usage is asked of that machine's session, and an older pi-sync says to update", async () => {
+  const asked = [];
+  const remote = { ...machine(), message: async (id, payload) => { asked.push([id, payload]); return { status: 200, body: { installed: true, state: "checking" } }; } };
+  assert.deepEqual(await (await appFor(remote).app.request("/machines/tau/usage?refresh=1")).json(), { installed: true, state: "checking" });
+  assert.deepEqual(asked, [["s-tau", { op: "usage", refresh: true }]]);
+  const old = await appFor(machine({ reply: { status: 400, body: { error: "empty_message" } } })).app.request("/machines/tau/usage");
+  assert.equal(old.status, 409);
+  assert.match((await old.json()).message, /Showing usage needs a newer pi-sync on tau/);
+  assert.match((await (await appFor(machine()).app.request("/machines/other/usage")).json()).message, /Open a pi session on other first: usage is read through it/);
+});

@@ -98,7 +98,9 @@ In a chat running on another machine, the model picker lists that machine's mode
 
 ## Signing in on another machine
 
-A machine's **⋯** menu has a **Sign-ins** tab. It shows whether that machine's `agy` is signed in to Google, and signs it in from here: open the link, approve, paste the code back. The machine keeps the login; pi-web only passes the link and the code along. It runs through a live pi session on that machine, so one must be open. A pi session already using Antigravity may need `/reload` afterwards.
+A machine's panel (its chip at the bottom of the sidebar) has a **Usage** tab: what is left of each subscription's session and weekly quota, and when it resets. The numbers come from [CodexBar](https://codexbar.app) on that machine, for the providers turned on there. Only quotas are sent, with account emails masked. A check can take up to a minute, and its result is kept for two. Quotas belong to accounts, so machines signed in to the same account show the same numbers.
+
+The panel also has a **Sign-ins** tab. It shows whether that machine's `agy` is signed in to Google, and signs it in from here: open the link, approve, paste the code back. The machine keeps the login; pi-web only passes the link and the code along. Both tabs work through a live pi session on that machine, so one must be open. A pi session already using Antigravity may need `/reload` afterwards.
 
 ## Questions from Pi
 

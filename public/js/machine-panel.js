@@ -10,6 +10,17 @@ function shortWhen(iso) {
   return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+const USAGE_POLL_MS = 1_500;
+const USAGE_WAIT_MS = 75_000;
+
+function resetsIn(iso) {
+  const mins = Math.round((Date.parse(iso || "") - Date.now()) / 60_000);
+  if (!Number.isFinite(mins)) return "";
+  if (mins <= 0) return "resets now";
+  const [d, h, m] = [Math.floor(mins / 1440), Math.floor(mins / 60) % 24, mins % 60];
+  return `resets in ${d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`}`;
+}
+
 class PiMachinePanel extends HTMLElement {
   connectedCallback() {
     this.historyState = { key: null, device: null, loading: false, error: null, sessions: [], q: "", project: "" };
@@ -19,6 +30,7 @@ class PiMachinePanel extends HTMLElement {
     this.gradDevice = "";
     this.gradProject = "";
     this.signIns = { device: null, loading: false, error: null, status: null };
+    this.usage = null;
     this.flow = null;
     this.unsub = store.subscribe(w => { if (w === "state") this.render(); });
     this.addEventListener("click", e => { void this.onClick(e); });
@@ -50,6 +62,48 @@ class PiMachinePanel extends HTMLElement {
     }
     request.loading = false;
     if (this.signIns === request) this.render();
+  }
+
+  /** Asks until the machine has heard from its providers. The last answer stays up meanwhile. */
+  async loadUsage(device, refresh = false) {
+    const kept = this.usage?.device === device ? this.usage.report : null;
+    const request = this.usage = { device, loading: true, error: null, report: kept };
+    if (refresh) this.render();
+    const deadline = Date.now() + USAGE_WAIT_MS;
+    try {
+      let report = await api.machineUsage(device, refresh);
+      while (report.state === "checking" && this.usage === request) {
+        if (Date.now() > deadline) throw new Error(`${device} did not finish checking. Try again.`);
+        await new Promise(resolve => setTimeout(resolve, USAGE_POLL_MS));
+        if (this.usage === request) report = await api.machineUsage(device);
+      }
+      request.report = report;
+    } catch (err) {
+      request.error = err.message || "Could not read this machine's usage.";
+    }
+    request.loading = false;
+    if (this.usage === request) this.render();
+  }
+
+  usageHtml(device) {
+    const { loading, error, report } = this.usage || {};
+    const problem = error ? `<div class="panel-error" role="alert">${esc(error)}</div>` : "";
+    if (!report) return problem || `<div class="panel-empty">Asking ${esc(device)}'s providers…</div>`;
+    if (!report.installed) return `${problem}<div class="panel-empty">Usage comes from CodexBar, which is not installed on ${esc(device)}.</div>`;
+    const meter = w => {
+      const left = Math.round(100 - w.usedPercent);
+      const level = left <= 10 ? "low" : left <= 25 ? "warn" : "";
+      return `<div class="usage-window ${level}"><div class="usage-line"><span>${esc(w.label)}</span><span><strong>${left}% left</strong>${w.resetAt ? ` · ${esc(resetsIn(w.resetAt))}` : ""}</span></div>
+        <div class="usage-meter" role="meter" aria-label="${esc(w.label)}, percent left" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><span style="width:${left}%"></span></div></div>`;
+    };
+    const rows = (report.providers || []).map(p => `<section class="usage-provider">
+      <div class="usage-head"><strong>${esc(p.name)}</strong><small>${esc([p.plan, p.account].filter(Boolean).join(" · "))}</small></div>
+      ${(p.windows || []).map(meter).join("")}
+      ${p.credits ? `<div class="usage-line"><span>Balance</span><strong>${esc(`${Math.round(p.credits.remaining * 100) / 100} ${p.credits.unit}`)}</strong></div>` : ""}
+      ${p.error ? `<div class="usage-note">${esc(p.error)}</div>` : !p.windows?.length && !p.credits ? `<div class="usage-note">No quota reported.</div>` : ""}
+    </section>`).join("");
+    return `${problem}${rows || `<div class="panel-empty">No providers are turned on in CodexBar on ${esc(device)}.</div>`}
+      <div class="usage-foot"><span>Checked ${esc(shortWhen(report.checkedAt))}</span><button type="button" class="btn btn-secondary btn-sm" data-act="refresh-usage" ${loading ? "disabled" : ""}>${loading ? "Checking…" : "Check again"}</button></div>`;
   }
 
   async startSignIn(device) {
@@ -243,6 +297,7 @@ class PiMachinePanel extends HTMLElement {
     if (act === "close") { this.close(); return; }
     if (act === "sign-in") { void this.startSignIn(store.state.machinePanel?.device); return; }
     if (act === "sign-in-cancel") { this.cancelSignIn(); this.render(); return; }
+    if (act === "refresh-usage") { void this.loadUsage(store.state.machinePanel?.device, true); return; }
     if (act === "tab") {
       this.cancelSignIn();
       const panel = store.state.machinePanel;
@@ -354,6 +409,7 @@ class PiMachinePanel extends HTMLElement {
       // Esc closes the panel by clearing the state, without close().
       this.cancelSignIn();
       this.signIns = { device: null, loading: false, error: null, status: null };
+      this.usage = null; // also stops its asking
       this.historyState.key = null;
       this.historyState.device = null;
       // A load still running is dropped, so the next open must start its own.
@@ -369,8 +425,9 @@ class PiMachinePanel extends HTMLElement {
     const projects = machine?.projects || [];
     const canSpawn = !!machine?.capabilities?.spawn;
     const hasHistory = !!machine?.capabilities?.history;
-    const activeTab = tab === "spawn" && canSpawn ? "spawn" : tab === "sign-ins" || !hasHistory ? "sign-ins" : "history";
+    const activeTab = tab === "spawn" && canSpawn ? "spawn" : tab === "usage" ? "usage" : tab === "sign-ins" || !hasHistory ? "sign-ins" : "history";
     if (this.flow && this.flow.device !== device) this.cancelSignIn();
+    if (activeTab === "usage" && this.usage?.device !== device) void this.loadUsage(device);
     if (activeTab === "sign-ins" && this.signIns.device !== device) void this.loadSignIns(device);
 
     const panelKey = `${device}::${initialProject}`;
@@ -392,20 +449,17 @@ class PiMachinePanel extends HTMLElement {
     setHTML(head, `<button type="button" class="ghost-btn session-picker-back" data-act="close" aria-label="Close" title="Close">${icon("chevronLeft")}</button>
       <div class="panel-head-title"><div class="modal-title">${esc(device)}</div><div class="session-picker-subtitle">Machine</div></div>`);
 
-    if (hasHistory || canSpawn) {
-      tabsHost.hidden = false;
-      setHTML(tabsHost, `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Machine views">
-        ${[hasHistory && ["history", "History"], canSpawn && ["spawn", "+ New session"], ["sign-ins", "Sign-ins"]].filter(Boolean).map(([id, label]) => `<button type="button" role="tab" aria-selected="${activeTab === id}" aria-pressed="${activeTab === id}" data-act="tab" data-tab="${id}">${label}</button>`).join("")}
+    tabsHost.hidden = false;
+    setHTML(tabsHost, `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Machine views">
+        ${[hasHistory && ["history", "History"], canSpawn && ["spawn", "+ New"], ["usage", "Usage"], ["sign-ins", "Sign-ins"]].filter(Boolean).map(([id, label]) => `<button type="button" role="tab" aria-selected="${activeTab === id}" aria-pressed="${activeTab === id}" data-act="tab" data-tab="${id}">${label}</button>`).join("")}
       </div></div>`);
-    } else {
-      tabsHost.hidden = true;
-      setHTML(tabsHost, "");
-    }
 
     const errBanner = this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : "";
     let bodyHtml = "";
 
-    if (activeTab === "sign-ins") {
+    if (activeTab === "usage") {
+      bodyHtml = this.usageHtml(device);
+    } else if (activeTab === "sign-ins") {
       bodyHtml = `${errBanner}${this.signInsHtml(device)}`;
     } else if (activeTab === "spawn") {
       const selectedProject = this.spawnState.project;
