@@ -332,7 +332,8 @@ class PiBrowsePanel extends HTMLElement {
       setHTML(body.querySelector("[data-browse-chips]"), `<div class="choice-chips browse-filter-chips">${chips.map(([val, label]) =>
         `<button type="button" class="choice-chip" data-browse-source="${esc(val)}" aria-pressed="${val === source}">${esc(label)}</button>`
       ).join("")}</div>`);
-      setHTML(body.querySelector("[data-browse-project]"), projectFilter ? `<div class="browse-project"><strong>${esc(projectFilter)}</strong><button type="button" class="link-btn" data-act="clear-project-filter">All projects</button>${targetsFor(s, projectFilter).some(t => !t.disabled) ? `<button type="button" class="btn btn-primary" data-act="project-new" data-project="${esc(projectFilter)}">New session</button>` : ""}</div>` : "");
+      const prime = projectFilter && (s.primes || []).find(p => p.project === projectFilter || p.name === projectFilter);
+      setHTML(body.querySelector("[data-browse-project]"), projectFilter ? `<div class="browse-project"><strong>${esc(projectFilter)}</strong><button type="button" class="link-btn" data-act="clear-project-filter">All projects</button>${prime ? `<button type="button" class="link-btn" data-act="open-prime" data-agent="${esc(prime.agent)}">Runs and memory</button>` : ""}${targetsFor(s, projectFilter).some(t => !t.disabled) ? `<button type="button" class="btn btn-primary" data-act="project-new" data-project="${esc(projectFilter)}">New session</button>` : ""}</div>` : "");
 
       const rows = filtered.map(item => {
         const when = formatWhen(item.updatedAt);
