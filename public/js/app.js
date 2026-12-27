@@ -1,6 +1,6 @@
 import { installGestures } from "./gestures.js";
 import { api, refreshState } from "./api.js";
-import { setHTML, store, toastActions } from "./store.js";
+import { idsFromStorage, setHTML, store, toastActions, UNREAD_STORAGE_KEY } from "./store.js";
 import { esc, mobile } from "./shell.js";
 import { closeFileView, fileScope } from "./files.js";
 import { installHints } from "./hints.js";
@@ -107,6 +107,11 @@ class PiApp extends HTMLElement {
     };
     this.landscapeQuery.addEventListener?.("change", this.onOrientation);
     if (this.landscapeQuery.matches) store.set({ railOpen: false });
+    // A reply that finished out of sight is read once the user touches the conversation it is in.
+    const touched = e => { if (e.target.closest?.("pi-thread, pi-composer") && store.isReading(store.activeKey())) store.markRead(store.activeKey()); };
+    for (const type of ["pointerdown", "wheel", "keydown"]) this.addEventListener(type, touched, { passive: true });
+    // Another tab changed what is read.
+    window.addEventListener("storage", e => { if (e.key === UNREAD_STORAGE_KEY) store.set({ unread: idsFromStorage(UNREAD_STORAGE_KEY) }); });
     this.addEventListener("toggle-files", () => {
       const open = !store.state.filesOpen;
       const key = this.filesKey();

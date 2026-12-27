@@ -293,6 +293,7 @@ function applyState(s) {
     const transcript = store.state.transcripts[remote.id] ||= { records: [], streaming: false, seq: -1 };
     transcript.streaming = !!remote.streaming;
   }
+  store.noteFinished({ refresh: true });
   store.notify("transcript");
 }
 
@@ -683,6 +684,7 @@ function applyUiEvent(evt) {
       ...(promoted ? { archivedSession: null, remoteSessionId: promoted.id, remoteSessionMeta: promoted, ...(promoted.model ? { model: promoted.model } : {}) } : {}),
       ...(activeNext ? { remoteSessionMeta: activeNext, ...(activeNext.model ? { model: activeNext.model } : {}) } : {}),
     });
+    store.noteFinished();
     store.notify("transcript");
     if (promoted) {
       void openTranscript(promoted.id, { scrollToLatest: false });
@@ -738,6 +740,7 @@ function applyTranscriptRecords(evt, t, replay) {
     }
     case "turn_start":
       t.streaming = true;
+      store.setRunning(evt.sessionId, true);
       break;
     case "queue_update":
       setQueued(evt.sessionId, evt);
@@ -833,6 +836,7 @@ function applyTranscriptRecords(evt, t, replay) {
     }
     case "turn_end": {
       t.streaming = false;
+      store.setRunning(evt.sessionId, false);
       delete store.state.queued[evt.sessionId];
       store.set(state => { const working = { ...(state.workingMessages || {}) }; delete working[evt.sessionId]; return { workingMessages: working }; });
       store.state.openActivity.todo = false;
