@@ -74,7 +74,7 @@ export function localProvider({ root, env: extraEnv = {}, spawnImpl = spawn, ser
       env: { ...process.env, PORT: String(port), PI_WEB_MODE: process.env.PI_WEB_MODE || "real",
         PI_WEB_HOME: path.join(dir, legacy ? "pi-ez-web" : "pi-web"), PI_CODING_AGENT_DIR: path.join(dir, legacy ? "pi-ez-agent" : "pi-agent"),
         PI_WEB_REPOS_ROOT: path.join(dir, "repos"), PI_WEB_MODEL_AUTH_FILE: modelAuthFile,
-        WORKSPACED_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
+        WORKSPACED_TOKEN: "", WORKSPACED_DM_TOKEN: "", PI_WEB_WORKSPACED_URL: "",
         PI_SYNC_REMOTE_TOKEN: "", PI_SYNC_REMOTE_CONTROL: "off",
         ...projectEnvironment(projectOf(repository), dir), ...extraEnv },
     });

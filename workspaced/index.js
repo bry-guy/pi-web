@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
@@ -9,15 +8,11 @@ import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createAgentGrantsLoader, loadClusterServiceUrls, mergeAgentGrants } from "./agent-grants.js";
 import { createModelAuthManager } from "./model-auth.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
+import { createWorkerDms } from "./dm.js";
+import { tokenMatches } from "./token.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
 const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "content-encoding", "authorization"];
-
-function tokenMatches(header, token) {
-  const given = Buffer.from(String(header || "").replace(/^Bearer /, ""));
-  const want = Buffer.from(token);
-  return given.length === want.length && timingSafeEqual(given, want);
-}
 
 // workspaced: manages codeless chats, primes, and OpenShell role sandboxes,
 // holds grants, and routes API traffic to each workspace's worker.
@@ -295,13 +290,20 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
       if (grant && !w.provider) await provider.setGrant(w.name, grant).catch(e => console.warn(`workspaced: could not refresh ${w.name}: ${e.message}`));
     }
   };
-  return { app, provider: raw, modelAuth, refreshGrants };
+  // Off unless it has its own token: the main port's "network" trust must not extend to the relay.
+  const dms = env.WORKSPACED_DM_TOKEN ? createWorkerDms({ provider, lifecycle, token: env.WORKSPACED_DM_TOKEN }) : null;
+  return { app, dms, provider: raw, modelAuth, refreshGrants };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3150);
-  const { app, refreshGrants } = await workspacedFromEnv();
+  const { app, dms, refreshGrants } = await workspacedFromEnv();
   serve({ fetch: app.fetch, port, hostname: process.env.WORKSPACED_HOST || "0.0.0.0" });
   console.log(`workspaced (${process.env.WORKSPACED_PROVIDER || "local"}) → :${port}`);
+  if (dms) {
+    const dmPort = Number(process.env.WORKSPACED_DM_PORT || 3151);
+    serve({ fetch: dms.fetch, port: dmPort, hostname: process.env.WORKSPACED_HOST || "0.0.0.0" });
+    console.log(`workspaced worker DMs → :${dmPort}`);
+  }
   await refreshGrants();
 }
