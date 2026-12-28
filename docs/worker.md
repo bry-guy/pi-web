@@ -17,10 +17,10 @@ A [pi project](https://github.com/bry-guy/pi-projects) (a named folder of reposi
 
 ## The image
 
-Workers use the pi-ez-web image (`WORKSPACE_IMAGE`). It ships git, ssh, curl, jq, build tools, Node 22 and [mise](https://mise.jdx.dev). Project-specific tools such as Go or kubectl come from the repository's `mise.toml`, not the image. If a project needs OS packages mise can't install, build a derived image and point `WORKSPACE_IMAGE` at it:
+Workers use the image in `WORKSPACE_IMAGE`, which must contain this server. The homelab's `pi-workspace` image (built in bry-guy/infra from `pi-web:latest`) ships git, ssh, curl, jq, build tools, Node 22 and [mise](https://mise.jdx.dev). Project-specific tools such as Go or kubectl come from the repository's `mise.toml`, not the image. If a project needs OS packages mise can't install, build a derived image and point `WORKSPACE_IMAGE` at it:
 
 ```dockerfile
-FROM ghcr.io/bry-guy/pi-ez-web:sha-<commit>
+FROM ghcr.io/bry-guy/pi-web:sha-<commit>
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 USER node

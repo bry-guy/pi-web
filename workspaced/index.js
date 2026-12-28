@@ -7,6 +7,7 @@ import { grantAllows, parseGrants, resolveGrant, withGrantCheck } from "./grants
 import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createAgentGrantsLoader, loadClusterServiceUrls, mergeAgentGrants } from "./agent-grants.js";
 import { createModelAuthManager } from "./model-auth.js";
+import { followWorkspaceImage } from "./image-ref.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 import { createWorkerDms } from "./dm.js";
 import { tokenMatches } from "./token.js";
@@ -297,7 +298,8 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3150);
-  const { app, dms, refreshGrants } = await workspacedFromEnv();
+  const env = process.env.WORKSPACED_PROVIDER === "kubernetes" ? await followWorkspaceImage(process.env) : process.env;
+  const { app, dms, refreshGrants } = await workspacedFromEnv(env);
   serve({ fetch: app.fetch, port, hostname: process.env.WORKSPACED_HOST || "0.0.0.0" });
   console.log(`workspaced (${process.env.WORKSPACED_PROVIDER || "local"}) → :${port}`);
   if (dms) {

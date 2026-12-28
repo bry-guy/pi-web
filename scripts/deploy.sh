@@ -8,7 +8,7 @@ set -euo pipefail
 env_name="${1:?usage: deploy.sh preview|production}"
 case "$env_name" in
   preview) files=(deploy/k8s/preview/kustomization.yaml); url=https://pi.preview.bry-guy.net/ui-health ;;
-  # Web and the workspaced gateway (and its WORKSPACE_IMAGE) move together.
+  # Web and the workspaced gateway move together; workers follow pi-workspace (bry-guy/infra).
   production) files=(deploy/k8s/web/kustomization.yaml deploy/k8s/workspaced/kustomization.yaml); url=https://pi.bry-guy.net/ui-health ;;
   *) echo "unknown environment: $env_name" >&2; exit 2 ;;
 esac
