@@ -168,7 +168,7 @@ class PiConfirm extends HTMLElement {
         const project = store.state.projects.find(item => item.id === c.projectId);
         const primary = c.primaryBranch || project?.defaultBranch || project?.primaryBranch || "main";
         const first = this.flatten(project?.sessions || []).find(session => session.branch === primary) || this.flatten(project?.sessions || [])[0];
-        if (first) selectSession(c.projectId, first.id);
+        if (first) selectSession(c.projectId, first.id, { read: false });
       }
     } catch (err) {
       if (operation) {

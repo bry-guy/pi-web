@@ -209,7 +209,7 @@ function wakeEarly(project) {
   if (project?.workspace && project.workspaceState === "sleeping") void api.wakeWorkspace(project.workspace);
 }
 
-export function selectSession(projectId, sessionId, { showOperation = false, history: urlMode, skipTranscript = false } = {}) {
+export function selectSession(projectId, sessionId, { showOperation = false, history: urlMode, skipTranscript = false, read = true } = {}) {
   const project = store.state.projects.find(p => p.id === projectId);
   const node = findNode(project?.sessions, sessionId);
   wakeEarly(project);
@@ -227,7 +227,7 @@ export function selectSession(projectId, sessionId, { showOperation = false, his
     modelUnavailable: !!node?.modelUnavailable,
   });
   saveActiveSession({ kind: "session", projectId, id: sessionId });
-  store.markRead(sessionId);
+  if (read) store.markRead(sessionId);
   if (skipTranscript) return;
   const operation = needsOperation
     ? beginOperation("open-session", "Open session", "", "Request started.", sessionId, {
@@ -259,7 +259,7 @@ export function selectSessionById(sessionId, options = {}) {
   return false;
 }
 
-export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript = false } = {}) {
+export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript = false, read = true } = {}) {
   const remote = (store.state.remoteSessions || []).find(item => item.id === remoteId);
   showInUrl(remoteId, urlMode);
   if (!skipTranscript) primeTranscriptLoading(remoteId);
@@ -275,7 +275,7 @@ export function selectRemoteSession(remoteId, { history: urlMode, skipTranscript
     modelUnavailable: false,
   });
   saveActiveSession({ kind: "remote", id: remoteId });
-  store.markRead(remoteId);
+  if (read) store.markRead(remoteId);
   if (!skipTranscript) openTranscript(remoteId);
 }
 
@@ -361,7 +361,7 @@ export async function selectArchivedSession(device, item) {
   }
 }
 
-export function selectChat(chatId, { history: urlMode, skipTranscript = false } = {}) {
+export function selectChat(chatId, { history: urlMode, skipTranscript = false, read = true } = {}) {
   const chat = store.state.chats.find(c => c.id === chatId);
   showInUrl(chatId, urlMode);
   if (!skipTranscript) primeTranscriptLoading(chatId);
@@ -375,7 +375,7 @@ export function selectChat(chatId, { history: urlMode, skipTranscript = false } 
     modelUnavailable: !!chat?.modelUnavailable,
   });
   saveActiveSession({ kind: "chat", id: chatId });
-  store.markRead(chatId);
+  if (read) store.markRead(chatId);
   if (!skipTranscript) openTranscript(chatId);
 }
 

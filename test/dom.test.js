@@ -1229,6 +1229,36 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   store.markRead("sibling");
   assert.equal(store.state.unread.sibling, undefined);
 
+  // A reply that ends out of sight is unread, even in the open session, until the user touches the conversation.
+  let turnSeq = 104;
+  const turn = (type, extra = {}) => applyEvent({ v: 1, seq: turnSeq++, sessionId: "sibling", type, ...extra });
+  store.set({ drawerOpen: true });
+  turn("turn_end", { reason: "done" });
+  assert.equal(store.state.unread.sibling, true, "the sidebar covers it");
+  store.set({ drawerOpen: false });
+  assert.equal(store.state.unread.sibling, true, "showing it is not reading it");
+  root.querySelector("pi-thread").dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.equal(store.state.unread.sibling, undefined);
+  turn("turn_end", { reason: "done" });
+  assert.equal(store.state.unread.sibling, undefined, "on screen it is read as it arrives");
+  // A turn whose end was missed is found when the server next lists its sessions.
+  store.set({ view: "settings" });
+  turn("turn_start");
+  store.transcript("sibling").streaming = false;
+  store.noteFinished();
+  assert.equal(store.state.unread.sibling, true);
+  store.markRead("sibling");
+  store.noteFinished();
+  assert.equal(store.state.unread.sibling, undefined, "found once");
+  store.set({ view: "chat" });
+  turn("turn_start");
+  store.transcript("sibling").streaming = false;
+  store.noteFinished();
+  assert.equal(store.state.unread.sibling, undefined, "on screen, its turn_end may be just behind");
+  store.noteFinished({ refresh: true });
+  assert.equal(store.state.unread.sibling, true, "it ended while the page was away");
+  store.markRead("sibling");
+
   // Project-level actions live in the Project menu, opened by clicking the sidebar's project row; the session menu keeps per-conversation ones.
   store.set({ view: "chat", projectId: "p1", sessionId: "s1", chatId: null, railOpen: true, query: "" });
   root.querySelector("pi-header [data-act='session-panel']").click();

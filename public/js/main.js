@@ -74,7 +74,7 @@ try {
 // Open the session the URL names, else the last selected one; fall back to the most recent chat, then a project session.
 // Startup selections replace the URL rather than adding Back steps.
 const s = store.state;
-const startup = { history: "replace" };
+const startup = { history: "replace", read: false }; // opened by the page, not the user: a reply stays unread
 const urlId = urlSessionId();
 if (!s.fatalError && store.activeKey() && store.activeKey() !== earlyId) {
   // The user picked another conversation while startup state was loading; keep it.

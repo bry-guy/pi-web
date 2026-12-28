@@ -54,19 +54,22 @@ function workLensFromStorage() {
   try { return globalThis.localStorage?.getItem(WORK_LENS_STORAGE_KEY) === "machines" ? "machines" : "projects"; } catch { return "projects"; }
 }
 
-const UNREAD_STORAGE_KEY = "pi-web:unread";
-function unreadFromStorage() {
+export const UNREAD_STORAGE_KEY = "pi-web:unread";
+const RUNNING_STORAGE_KEY = "pi-web:running";
+export function idsFromStorage(key) {
   try {
-    const value = JSON.parse(globalThis.localStorage?.getItem(UNREAD_STORAGE_KEY) || "{}");
+    const value = JSON.parse(globalThis.localStorage?.getItem(key) || "{}");
     return value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).filter(([, unread]) => unread === true))
+      ? Object.fromEntries(Object.entries(value).filter(([, on]) => on === true))
       : {};
-  } catch {
-    return {};
-  }
+  } catch { return {}; }
 }
-function persistUnread(unread) {
-  try { globalThis.localStorage?.setItem(UNREAD_STORAGE_KEY, JSON.stringify(unread)); } catch { /* storage is optional */ }
+/** Sets or clears one id in the stored set and returns it. Read first: another tab may have changed it. */
+function storeId(key, current, id, on) {
+  const ids = globalThis.localStorage ? { ...idsFromStorage(key) } : { ...current };
+  if (on) ids[id] = true; else delete ids[id];
+  try { globalThis.localStorage?.setItem(key, JSON.stringify(ids)); } catch { return on ? { ...current, [id]: true } : Object.fromEntries(Object.entries(current).filter(([k]) => k !== id)); }
+  return ids;
 }
 
 function findSessionPath(nodes, id, path = []) {
@@ -186,7 +189,8 @@ export const store = {
     reposRootSource: "default", // default | config | environment
     files: [],
     queued: {},              // sessionId -> { steering: [text], followUp: [text] } (queue_update)
-    unread: unreadFromStorage(), // sessionId -> completed reply not yet read
+    unread: idsFromStorage(UNREAD_STORAGE_KEY), // sessionId -> completed reply not yet read
+    running: idsFromStorage(RUNNING_STORAGE_KEY), // sessionId -> seen working; kept so a turn that ends while the page is away is noticed
     transcripts: {},         // sessionId -> { records, streaming, seq }
   },
   listeners: new Set(),
@@ -208,19 +212,37 @@ export const store = {
     this.notify("state");
   },
   isReading(id) {
-    return !!id && this.state.view === "chat" && this.activeKey() === id;
+    return !!id && this.state.view === "chat" && this.activeKey() === id && !this.state.drawerOpen && globalThis.document?.visibilityState !== "hidden";
   },
   markRead(id) {
     if (!id || !this.state.unread[id]) return;
-    delete this.state.unread[id];
-    persistUnread(this.state.unread);
+    this.state.unread = storeId(UNREAD_STORAGE_KEY, this.state.unread, id, false);
     this.notify("state");
   },
-  markUnread(id) {
-    if (!id || this.isReading(id) || this.state.unread[id]) return;
-    this.state.unread[id] = true;
-    persistUnread(this.state.unread);
+  markUnread(id, { missed = false } = {}) {
+    if (!id || (!missed && this.isReading(id)) || this.state.unread[id]) return;
+    this.state.unread = storeId(UNREAD_STORAGE_KEY, this.state.unread, id, true);
     this.notify("state");
+  },
+  setRunning(id, on) {
+    if (!!this.state.running[id] !== on) this.state.running = storeId(RUNNING_STORAGE_KEY, this.state.running, id, on);
+  },
+  /**
+   * After the server lists its sessions: one that was working and no longer is has finished without its turn_end arriving,
+   * so its reply was not seen. For the session on screen that waits for a full `refresh`: its turn_end may be just behind.
+   */
+  noteFinished({ refresh = false } = {}) {
+    const ids = [...this.state.chats, ...(this.state.remoteSessions || [])].map(item => item.id);
+    const add = nodes => { for (const node of nodes || []) { ids.push(node.id); add(node.children); } };
+    for (const project of this.state.projects) add(project.sessions);
+    for (const id of ids) {
+      const streaming = !!this.transcript(id).streaming;
+      if (this.state.running[id] && !streaming) {
+        if (!refresh && this.isReading(id)) continue;
+        this.markUnread(id, { missed: true });
+      }
+      this.setRunning(id, streaming);
+    }
   },
   notify(what) {
     for (const fn of this.listeners) fn(what);
