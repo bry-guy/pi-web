@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import YAML from "yaml";
+import { createCooldownTracker, resolveConsolidateCandidates } from "./consolidate-tiers.js";
 import { DEFAULT_GRANT, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER } from "./grants.js";
 import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
@@ -101,9 +102,18 @@ export function consolidateSandboxName(name) {
   return prefix ? `mc-${prefix}-${hash}` : `mc-${hash}`;
 }
 
-/** Policy for the out-of-band memory consolidator sandbox: /data/memory RW and the chosen model API only. */
-export function consolidatePolicy(providerAuthKey = "anthropic") {
-  const entry = FED_BY_KEY[providerAuthKey] || FED_BY_KEY.anthropic;
+export function consolidatePolicy(providerAuthKeyOrKeys = "anthropic") {
+  const keys = (Array.isArray(providerAuthKeyOrKeys) ? providerAuthKeyOrKeys : [providerAuthKeyOrKeys])
+    .filter(k => k in FED_BY_KEY);
+  const resolvedKeys = keys.length ? [...new Set(keys)] : ["anthropic"];
+  const networkPolicies = Object.fromEntries(resolvedKeys.map(key => {
+    const entry = FED_BY_KEY[key];
+    return [entry.policyKey, {
+      name: entry.policyKey,
+      endpoints: [{ protocol: "rest", enforcement: "enforce", host: entry.host, port: entry.port, access: "read-write" }],
+      binaries: [{ path: NODE }],
+    }];
+  }));
   return {
     version: 1,
     filesystem_policy: {
@@ -112,25 +122,33 @@ export function consolidatePolicy(providerAuthKey = "anthropic") {
       read_write: ["/tmp", "/dev/null", `${DATA}/memory`],
     },
     landlock: { compatibility: "best_effort" },
-    network_policies: {
-      [entry.policyKey]: {
-        name: entry.policyKey,
-        endpoints: [{ protocol: "rest", enforcement: "enforce", host: entry.host, port: entry.port, access: "read-write" }],
-        binaries: [{ path: NODE }],
-      },
-    },
+    network_policies: networkPolicies,
   };
 }
 
-/** Argv for creating the one-shot memory consolidator sandbox (ws-<name> /memory RW + chosen model provider only). */
-export function consolidateCreateArgs({ name, config, policyFile, modelName = null, providerAuthKey = "anthropic" }) {
+export function consolidateCreateArgs({
+  name,
+  config,
+  policyFile,
+  modelName = null,
+  providerAuthKey = "anthropic",
+  providerAuthKeys = null,
+  candidates = null,
+}) {
   const naming = config?.naming || DEFAULT_NAMING;
-  const entry = FED_BY_KEY[providerAuthKey] || FED_BY_KEY.anthropic;
+  const keys = Array.isArray(providerAuthKeys) && providerAuthKeys.length
+    ? [...new Set(providerAuthKeys.filter(k => k in FED_BY_KEY))]
+    : [providerAuthKey in FED_BY_KEY ? providerAuthKey : "anthropic"];
+  const primary = FED_BY_KEY[keys[0]] || FED_BY_KEY.anthropic;
   const env = [
     { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
-    { name: "PI_CANONICAL_MEMORY_PROVIDER", value: entry.authKey },
+    { name: "PI_CANONICAL_MEMORY_PROVIDER", value: primary.authKey },
     ...(modelName ? [{ name: "PI_CANONICAL_MEMORY_MODEL", value: modelName }] : []),
+    ...(Array.isArray(candidates) && candidates.length > 1
+      ? [{ name: "PI_CANONICAL_MEMORY_CANDIDATES", value: JSON.stringify(candidates) }]
+      : []),
   ];
+  const providers = keys.map(k => FED_BY_KEY[k].provider);
   const driver = { kubernetes: {
     volumes: [{ name: "data", persistent_volume_claim: { claim_name: `ws-${name}`, read_only: false } }],
     containers: { agent: { volume_mounts: [{ name: "data", mount_path: `${DATA}/memory`, sub_path: "memory", read_only: false }] } },
@@ -138,7 +156,7 @@ export function consolidateCreateArgs({ name, config, policyFile, modelName = nu
   return [
     "sandbox", "create", "--name", consolidateSandboxName(name), "--from", config.image, "--policy", policyFile,
     "--detach", "--no-tty", "--restart-policy", "never", "--no-auto-providers",
-    "--provider", entry.provider,
+    ...providers.flatMap(p => ["--provider", p]),
     "--label", `${naming.openshellManagedLabel}=${naming.managedBy}-consolidator`, "--label", `${naming.openshellNameLabel}=${name}`,
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -358,6 +376,8 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
   // Per-provider model feed state. modelAuth is the last auth.json shared with this process.
   // Each provider tracks fed/providerExists/skipped/feedError independently so one expired login never blocks another.
   let modelAuth = null, feedError = null, failures = 0, retry = null, noLoginLogged = false;
+  const consolidateCooldowns = createCooldownTracker();
+  const defaultsByProvider = Object.fromEntries(FED_MODEL_PROVIDERS.map(p => [p.authKey, p.defaultConsolidateModel]));
   const providerState = Object.fromEntries(FED_MODEL_PROVIDERS.map(p => [p.authKey, {
     fed: null,
     providerExists: false,
@@ -684,70 +704,62 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       const parsed = parseModelAuth();
       const isKnownExpired = key => accessTokenFor(FED_BY_KEY[key], parsed).expired;
       const isValidNow = key => available.includes(key) && !isKnownExpired(key);
-      const rawModel = String(modelName || "").trim();
-      let providerAuthKey = null;
-      let resolvedModel = modelName;
-      if (rawModel.startsWith("google-ai-ultra/") || /^gemini-/i.test(rawModel)) {
-        if (available.includes("google-ai-ultra")) {
-          providerAuthKey = "google-ai-ultra";
-        } else if (available.includes("anthropic")) {
-          providerAuthKey = "anthropic";
-          resolvedModel = FED_BY_KEY.anthropic.defaultConsolidateModel;
-        }
-      } else if (rawModel.startsWith("antigravity/")) {
-        if (isValidNow("google-ai-ultra")) {
-          providerAuthKey = "google-ai-ultra";
-          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
-        } else if (isValidNow("anthropic")) {
-          providerAuthKey = "anthropic";
-          resolvedModel = FED_BY_KEY.anthropic.defaultConsolidateModel;
-        } else {
-          providerAuthKey = available[0];
-          resolvedModel = FED_BY_KEY[providerAuthKey].defaultConsolidateModel;
-        }
-      } else if (rawModel.startsWith("anthropic/") || /^claude-/i.test(rawModel)) {
-        if (isValidNow("anthropic")) {
-          providerAuthKey = "anthropic";
-        } else if (isValidNow("google-ai-ultra")) {
-          log(`workspaced: consolidating ${name} via Google AI Ultra (Anthropic login unavailable/expired)`);
-          providerAuthKey = "google-ai-ultra";
-          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
-        } else if (available.includes("anthropic")) {
-          providerAuthKey = "anthropic";
-        }
-      } else {
-        if (isValidNow("google-ai-ultra") && !isValidNow("anthropic")) {
-          providerAuthKey = "google-ai-ultra";
-          resolvedModel = FED_BY_KEY["google-ai-ultra"].defaultConsolidateModel;
-        } else if (isValidNow("anthropic")) {
-          providerAuthKey = "anthropic";
-        } else {
-          providerAuthKey = available[0];
-          resolvedModel = FED_BY_KEY[providerAuthKey].defaultConsolidateModel;
-        }
+      const { isTier, candidates } = resolveConsolidateCandidates({
+        modelName,
+        availableProviders: available,
+        isValidNow,
+        defaultsByProvider,
+        cooldowns: consolidateCooldowns,
+      });
+      if (!candidates.length) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
+      const primaryCandidate = candidates[0];
+      const providerAuthKeys = [...new Set(candidates.map(c => c.provider))];
+      if (!isTier && primaryCandidate.provider === "google-ai-ultra" && String(modelName || "").trim().startsWith("anthropic/")) {
+        log(`workspaced: consolidating ${name} via Google AI Ultra (Anthropic login unavailable/expired)`);
       }
-      if (!providerAuthKey) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
       const mcName = consolidateSandboxName(name);
       await run(["sandbox", "delete", mcName], 30_000).catch(() => {});
       const dir = mkdtempSync(path.join(tmpdir(), "openshell-consolidate-"));
       try {
         const policyFile = path.join(dir, "policy.yaml");
-        writeFileSync(policyFile, YAML.stringify(consolidatePolicy(providerAuthKey)));
-        await run(consolidateCreateArgs({ name, config, policyFile, modelName: resolvedModel, providerAuthKey }), 300_000);
+        writeFileSync(policyFile, YAML.stringify(consolidatePolicy(providerAuthKeys)));
+        await run(consolidateCreateArgs({
+          name,
+          config,
+          policyFile,
+          modelName: primaryCandidate.model,
+          providerAuthKey: primaryCandidate.provider,
+          providerAuthKeys,
+          candidates: isTier ? candidates : null,
+        }), 300_000);
         const execArgs = ["sandbox", "exec", "-n", mcName, "--no-login-shell", "--timeout", "300", "--", "node", "/app/workspaced/consolidate-memory.mjs"];
         let stdout = "";
         let lastErr = null;
         for (let i = 0; i < 15; i++) {
           try { stdout = await run(execArgs, 330_000); lastErr = null; break; } catch (e) {
             lastErr = e;
-            // Sandbox exec rejects briefly while the pod finishes starting.
             if (!/not running|not ready|connect|starting|unavailable|timeout/i.test(e.message) || i === 14) break;
             await new Promise(r => setTimeout(r, pollMs));
           }
         }
-        if (lastErr) throw lastErr;
+        if (lastErr) {
+          for (const candidate of candidates) {
+            consolidateCooldowns.recordFailure(candidate.provider, candidate.model, lastErr.message);
+          }
+          throw lastErr;
+        }
         const line = stdout.trim().split("\n").filter(Boolean).pop() || "{}";
-        try { return JSON.parse(line); } catch { return { raw: line }; }
+        let result;
+        try { result = JSON.parse(line); } catch { result = { raw: line }; }
+        if (Array.isArray(result.failedAttempts)) {
+          for (const attempt of result.failedAttempts) {
+            consolidateCooldowns.recordFailure(attempt.provider, attempt.model, attempt.message || "", attempt.status || 0);
+          }
+        }
+        if (result.provider && result.model) {
+          consolidateCooldowns.recordSuccess(result.provider, result.model);
+        }
+        return result;
       } finally {
         await run(["sandbox", "delete", mcName], 30_000).catch(() => {});
         rmSync(dir, { recursive: true, force: true });

@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { consolidate } from "@bry-guy/pi-canonical-memory/consolidate";
 import { streamSimple as streamGoogleInteractions } from "@earendil-works/pi-ai/api/google-interactions";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { classifyProviderError } from "./consolidate-tiers.js";
 
 const exec = promisify(execFile);
 const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5";
@@ -158,32 +159,141 @@ export async function commitMemoryRepo(dir, { notesCount = 0 } = {}) {
   return { committed: true, commitSha };
 }
 
+function defaultModelForProvider(provider) {
+  return provider === "google-ai-ultra" ? DEFAULT_GOOGLE_MODEL : DEFAULT_ANTHROPIC_MODEL;
+}
+
+export function parseConsolidationCandidates(env = process.env) {
+  const raw = String(env.PI_CANONICAL_MEMORY_CANDIDATES || "").trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter(c => c && (c.provider === "anthropic" || c.provider === "google-ai-ultra"))
+          .map(c => ({
+            provider: c.provider,
+            model: normalizeModel(c.model, defaultModelForProvider(c.provider)),
+          }));
+        if (cleaned.length > 0) return cleaned;
+      }
+    } catch { /* fall back to single-provider env vars */ }
+  }
+  const provider = resolveConsolidationProvider(env);
+  return [{
+    provider,
+    model: normalizeModel(env.PI_CANONICAL_MEMORY_MODEL, defaultModelForProvider(provider)),
+  }];
+}
+
+function buildProviderCompleter({ provider, model, env, fetchImpl }) {
+  if (provider === "google-ai-ultra") {
+    return createGoogleAiUltraCompleter({
+      token: readToken("google-ai-ultra", env),
+      model,
+      baseUrl: env.PI_CANONICAL_MEMORY_API_URL || null,
+      fetchImpl,
+    });
+  }
+  return createAnthropicCompleter({
+    token: readToken("anthropic", env),
+    model,
+    apiUrl: env.PI_CANONICAL_MEMORY_API_URL || DEFAULT_API_URL,
+    fetchImpl,
+  });
+}
+
+function defaultSleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 export async function runConsolidateMemory({
   dir = process.env.PI_CANONICAL_MEMORY_DIR || "/data/memory",
   env = process.env,
   fetchImpl = globalThis.fetch,
   complete = null,
+  sleepImpl = defaultSleep,
   maxCoreLines = Number(env.PI_CANONICAL_MEMORY_MAX_CORE_LINES || 150),
 } = {}) {
-  const provider = resolveConsolidationProvider(env);
-  const completer = complete || (provider === "google-ai-ultra"
-    ? createGoogleAiUltraCompleter({
-        token: readToken("google-ai-ultra", env),
-        model: env.PI_CANONICAL_MEMORY_MODEL || DEFAULT_GOOGLE_MODEL,
-        baseUrl: env.PI_CANONICAL_MEMORY_API_URL || null,
-        fetchImpl,
-      })
-    : createAnthropicCompleter({
-        token: readToken("anthropic", env),
-        model: env.PI_CANONICAL_MEMORY_MODEL || DEFAULT_ANTHROPIC_MODEL,
-        apiUrl: env.PI_CANONICAL_MEMORY_API_URL || DEFAULT_API_URL,
-        fetchImpl,
-      }));
+  const candidates = parseConsolidationCandidates(env);
+  const failedAttempts = [];
+  let activeIndex = 0;
+
+  let activeEntry = candidates[0] || null;
+
+  let completer = complete;
+  if (!completer) {
+    const built = [];
+    for (const candidate of candidates) {
+      try {
+        built.push({
+          ...candidate,
+          fn: buildProviderCompleter({ provider: candidate.provider, model: candidate.model, env, fetchImpl }),
+        });
+      } catch (err) {
+        failedAttempts.push({
+          provider: candidate.provider,
+          model: candidate.model,
+          status: 401,
+          kind: "auth",
+          message: err?.message || String(err),
+        });
+      }
+    }
+    if (built.length === 0) {
+      throw new Error(failedAttempts[0]?.message || "no consolidation model credentials available");
+    }
+    activeEntry = built[0];
+
+    const singleCandidateMode = built.length === 1;
+    completer = async (prompt, signal) => {
+      let lastError = null;
+      for (let i = activeIndex; i < built.length; i += 1) {
+        const entry = built[i];
+        const maxAttempts = singleCandidateMode ? 2 : 1;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          try {
+            const out = await entry.fn(prompt, signal);
+            activeIndex = i;
+            activeEntry = entry;
+            return out;
+          } catch (err) {
+            if (signal?.aborted || err?.name === "AbortError") throw err;
+            lastError = err;
+            const message = err?.message || String(err);
+            const cls = classifyProviderError(message);
+            if (!cls.failover) throw err;
+            failedAttempts.push({
+              provider: entry.provider,
+              model: entry.model,
+              status: cls.status,
+              kind: cls.kind,
+              message: message.slice(0, 300),
+            });
+            if (singleCandidateMode && attempt + 1 < maxAttempts && (cls.kind === "rate_limit" || cls.kind === "overload")) {
+              const jitterMs = 250 + Math.floor(Math.random() * 250);
+              await sleepImpl(jitterMs);
+              continue;
+            }
+            break;
+          }
+        }
+      }
+      throw lastError || new Error("all consolidation model candidates failed");
+    };
+  }
+
   const result = await consolidate(dir, { complete: completer, maxCoreLines });
   const gitResult = result.consolidated > 0
     ? await commitMemoryRepo(dir, { notesCount: result.archived?.length || result.consolidated })
     : { committed: false, commitSha: null };
-  return { ...result, ...gitResult };
+  const output = { ...result, ...gitResult };
+  if (activeEntry) {
+    output.provider = activeEntry.provider;
+    output.model = activeEntry.model;
+  }
+  if (failedAttempts.length) output.failedAttempts = failedAttempts;
+  return output;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
