@@ -512,3 +512,154 @@ test("runConsolidateMemory consolidates inbox via Google AI Ultra Interactions S
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("tier/notary attaches multi-provider policy/providers, records failedAttempts cooldowns, and never empties candidates", async () => {
+  const multiPolicy = consolidatePolicy(["google-ai-ultra", "anthropic"]);
+  assert.deepEqual(Object.keys(multiPolicy.network_policies).sort(), ["anthropic", "google-ai-ultra"]);
+
+  const calls = [];
+  let execCount = 0;
+  const exec = async (_bin, args) => {
+    calls.push(args);
+    if (args[0] === "provider" && args[1] === "get") {
+      if (args[2] === "pi-web-google-ai-ultra" || args[2] === "pi-web-anthropic") return { stdout: "", stderr: "" };
+      throw Object.assign(new Error("missing"), { stderr: "not found" });
+    }
+    if (args[0] === "sandbox" && args[1] === "exec") {
+      execCount += 1;
+      if (execCount === 1) {
+        return {
+          stdout: `${JSON.stringify({
+            consolidated: 1,
+            committed: true,
+            provider: "anthropic",
+            model: "claude-haiku-5-5",
+            failedAttempts: [
+              { provider: "google-ai-ultra", model: "gemini-helium", status: 429, kind: "allowance", message: "429 quota exceeded" },
+            ],
+          })}\n`,
+          stderr: "",
+        };
+      }
+      return {
+        stdout: `${JSON.stringify({
+          consolidated: 1,
+          committed: true,
+          provider: "anthropic",
+          model: "claude-haiku-5-5",
+          failedAttempts: [
+            { provider: "anthropic", model: "claude-haiku-5-5", status: 429, kind: "allowance", message: "429 usage limit reached" },
+          ],
+        })}\n`,
+        stderr: "",
+      };
+    }
+    return { stdout: "", stderr: "" };
+  };
+  const kube = { request: async () => ({ status: 200, body: {} }) };
+  const provider = openshellProvider({ kube, config: CONFIG, exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  await provider.setModelAuth(JSON.stringify({
+    anthropic: { type: "oauth", access: "sk-ant-valid", refresh: "r", expires: Date.now() + 3_600_000 },
+    "google-ai-ultra": { type: "oauth", access: "ya29-valid", refresh: "r", expires: Date.now() + 3_600_000 },
+  }));
+  await provider.settled();
+
+  calls.length = 0;
+  const first = await provider.consolidate("labrat", { model: "tier/notary" });
+  assert.equal(first.provider, "anthropic");
+  const firstCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  const providerArgs = firstCreate.flatMap((v, idx) => (v === "--provider" ? [firstCreate[idx + 1]] : []));
+  assert.deepEqual(providerArgs, ["pi-web-google-ai-ultra", "pi-web-anthropic"]);
+  const candEnv = firstCreate.find(a => a.startsWith("PI_CANONICAL_MEMORY_CANDIDATES="));
+  assert.ok(candEnv);
+  const firstCands = JSON.parse(candEnv.slice("PI_CANONICAL_MEMORY_CANDIDATES=".length));
+  assert.equal(firstCands[0].provider, "google-ai-ultra");
+
+  calls.length = 0;
+  await provider.consolidate("labrat", { model: "tier/notary" });
+  const secondCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  const secondCands = JSON.parse(secondCreate.find(a => a.startsWith("PI_CANONICAL_MEMORY_CANDIDATES=")).slice("PI_CANONICAL_MEMORY_CANDIDATES=".length));
+  assert.equal(secondCands[0].provider, "anthropic");
+
+  calls.length = 0;
+  await provider.consolidate("labrat", { model: "tier/notary" });
+  const thirdCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
+  const thirdCands = JSON.parse(thirdCreate.find(a => a.startsWith("PI_CANONICAL_MEMORY_CANDIDATES=")).slice("PI_CANONICAL_MEMORY_CANDIDATES=".length));
+  assert.ok(thirdCands.length >= 2);
+});
+
+test("runConsolidateMemory fails over across providers in tier mode and retries once on single-provider 429", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-tier-failover-"));
+  try {
+    await appendNote(dir, "Failover note across providers.", { tags: ["ops"] });
+    const payloadJson = JSON.stringify({
+      core: "# Core\n\n- Failover verified.\n",
+      topics: { ops: { summary: "Ops", content: "## Ops\n\nFailover verified.\n" } },
+      deleteTopics: [],
+    });
+    const placeholdersFile = path.join(dir, "placeholders.json");
+    writeFileSync(placeholdersFile, JSON.stringify({
+      "google-ai-ultra": "os-google-tok",
+      anthropic: "os-ant-tok",
+    }));
+
+    const seenUrls = [];
+    const fetchImpl = async url => {
+      seenUrls.push(url);
+      if (String(url).includes("googleapis.com")) {
+        return new Response(JSON.stringify({ error: { message: "429 quota exhausted" } }), { status: 429 });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: payloadJson }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const result = await runConsolidateMemory({
+      dir,
+      env: {
+        PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile,
+        PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([
+          { provider: "google-ai-ultra", model: "gemini-helium" },
+          { provider: "anthropic", model: "claude-haiku-5-5" },
+        ]),
+      },
+      fetchImpl,
+      sleepImpl: async () => {},
+    });
+    assert.equal(result.consolidated, 1);
+    assert.equal(result.committed, true);
+    assert.equal(result.provider, "anthropic");
+    assert.equal(result.model, "claude-haiku-5-5");
+    assert.equal(result.failedAttempts.length, 1);
+    assert.equal(result.failedAttempts[0].provider, "google-ai-ultra");
+    assert.equal(seenUrls.length, 2);
+
+    await appendNote(dir, "Transient single-provider retry note.", { tags: ["ops"] });
+    let singleCalls = 0;
+    const singleFetch = async url => {
+      singleCalls += 1;
+      assert.match(String(url), /api\.anthropic\.com/);
+      if (singleCalls === 1) return new Response("rate_limit_error", { status: 429 });
+      return new Response(JSON.stringify({ content: [{ type: "text", text: payloadJson }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const singleRes = await runConsolidateMemory({
+      dir,
+      env: {
+        PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile,
+        PI_CANONICAL_MEMORY_PROVIDER: "anthropic",
+        PI_CANONICAL_MEMORY_MODEL: "anthropic/claude-opus-5-5",
+      },
+      fetchImpl: singleFetch,
+      sleepImpl: async () => {},
+    });
+    assert.equal(singleCalls, 2);
+    assert.equal(singleRes.provider, "anthropic");
+    assert.equal(singleRes.failedAttempts.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
