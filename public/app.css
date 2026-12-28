@@ -33,7 +33,7 @@
   --pi-orange: oklch(0.74 0.12 28);
   --orange-soft: oklch(0.84 0.12 80 / 0.13);
   --green: oklch(0.8 0.1 180);
-  --machine-l: 0.77;
+  --key-0: #4d8dff; --key-1: #ff5cb4; --key-2: #2fd566; --key-3: #ffd21f; --key-4: #9440ff; --key-5: #3fe0f5; --key-6: #ff4030; --key-7: #b98252;
   --red: oklch(0.72 0.14 24);
   --add-bg: oklch(0.8 0.1 170 / 0.13);
   --del-bg: oklch(0.72 0.14 24 / 0.14);
@@ -62,7 +62,7 @@
   --pi-orange: oklch(0.64 0.15 30);
   --orange-soft: oklch(0.75 0.13 75 / 0.16);
   --green: oklch(0.55 0.1 170);
-  --machine-l: 0.56;
+  --key-0: #0a5cff; --key-1: #f0149a; --key-2: #00a03c; --key-3: #e89c00; --key-4: #6a12b8; --key-5: #00b0d4; --key-6: #c8141e; --key-7: #7a4a1e;
   --red: oklch(0.56 0.17 25);
   --add-bg: oklch(0.8 0.1 160 / 0.2);
   --del-bg: oklch(0.72 0.14 24 / 0.15);
@@ -92,7 +92,7 @@
   --pi-orange: oklch(0.64 0.15 30);
   --orange-soft: oklch(0.75 0.13 75 / 0.16);
   --green: oklch(0.55 0.1 170);
-  --machine-l: 0.56;
+  --key-0: #0a5cff; --key-1: #f0149a; --key-2: #00a03c; --key-3: #e89c00; --key-4: #6a12b8; --key-5: #00b0d4; --key-6: #c8141e; --key-7: #7a4a1e;
   --red: oklch(0.56 0.17 25);
   --add-bg: oklch(0.8 0.1 160 / 0.2);
   --del-bg: oklch(0.72 0.14 24 / 0.15);
@@ -1956,21 +1956,21 @@ pi-prime-panel { display: contents; }
 .rail-cta-row .rail-cta-primary { flex: 1; min-width: 0; }
 .rail-cta-icon { flex: 0 0 auto; width: 38px; margin: 0; padding: 0; justify-content: center; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--muted); }
 .rail-cta-icon:hover, .rail-cta-icon:focus-visible { color: var(--text); background: var(--surface-2); outline: 0; }
-/* A machine's own colour. The hues stay clear of the status dots' blue, amber and coral. */
-.machine-dot, .key-bar { --mc: oklch(var(--machine-l) 0.13 var(--mc-h, 180)); }
+/* A machine's or project's own colour. They differ in lightness as well as hue, which a thin bar needs; the first four, which machines use, differ most. */
+.machine-dot, .key-bar { --mc: var(--key-0); }
 .machine-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--mc); }
-.kc-1 { --mc-h: 300; }
-.kc-2 { --mc-h: 135; }
-.kc-3 { --mc-h: 345; }
-.kc-4 { --mc-h: 95; }
-.kc-5 { --mc-h: 225; }
-.kc-6 { --mc-h: 265; }
-.kc-7 { --mc-h: 40; }
+.kc-1 { --mc: var(--key-1); }
+.kc-2 { --mc: var(--key-2); }
+.kc-3 { --mc: var(--key-3); }
+.kc-4 { --mc: var(--key-4); }
+.kc-5 { --mc: var(--key-5); }
+.kc-6 { --mc: var(--key-6); }
+.kc-7 { --mc: var(--key-7); }
 /* The cluster is where workspaced puts things, not a machine that signs in: neutral, and square like a rack. */
 .machine-dot.cluster, .key-bar.cluster { --mc: var(--muted); }
 .machine-dot.cluster { border-radius: 2px; }
 /* Which machine or project a row belongs to, whichever the list is not grouped by. */
-.key-bar { flex: 0 0 3px; width: 3px; height: 16px; border-radius: 2px; background: var(--mc); }
+.key-bar { flex: 0 0 4px; width: 4px; height: 16px; border-radius: 2px; background: var(--mc); }
 .key-bar.split { background: linear-gradient(var(--mc) 0 6px, transparent 6px 10px, var(--mc) 10px); }
 .key-bar.offline { opacity: .45; }
 .row.conversation:has(> .key-bar) { position: relative; }

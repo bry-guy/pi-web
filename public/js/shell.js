@@ -112,7 +112,6 @@ function machineColorClass(device) {
   const online = store.machine(device)?.online !== false && !!store.machine(device);
   return `${colorClass(machineColors(store.state).get(device) ?? 0, MACHINE_COLORS)} ${online ? "online" : "offline"}`;
 }
-/** The coloured edge of a row, and the same mark in the key below the list. Unnamed when text beside it already says it. */
 /** What a category's heading opens: the same as its chip in the other view. */
 function openCategory({ project, device }) {
   if (project !== undefined) openBrowse({ project });
@@ -120,6 +119,7 @@ function openCategory({ project, device }) {
   else store.set({ view: "settings", settingsCategory: "workers", drawerOpen: false });
 }
 
+/** The coloured bar of a row, and the same mark in the key below the list. Unnamed when text beside it already says it. */
 const colorBar = (cls, name = "") => `<span class="key-bar ${cls}" ${name ? `role="img" aria-label="${esc(name)}"` : `aria-hidden="true"`}></span>`;
 const machineBar = (device, name = device) => colorBar(device === CLUSTER ? "cluster" : machineColorClass(device), name);
 
