@@ -141,9 +141,11 @@ Create a provider with its profile from the image, passing the key in the CLI's 
 
 ```sh
 # in the workspaced container, with OPENSHELL_OPENROUTER_PLACEHOLDER set to the key for these commands only
+# (same pattern for pi-web-gemini with OPENSHELL_GEMINI_PLACEHOLDER)
 openshell profile import -f /app/workspaced/pi-web-openrouter.yaml
 openshell provider create --name pi-web-openrouter --type pi-web-openrouter --credential OPENSHELL_OPENROUTER_PLACEHOLDER
-# rotate: openshell provider update pi-web-openrouter --credential OPENSHELL_OPENROUTER_PLACEHOLDER --wait
+# rotate (omit --wait: it fails on stopped sandboxes after storing the key):
+# openshell provider update pi-web-openrouter --credential OPENSHELL_OPENROUTER_PLACEHOLDER
 ```
 
 workspaced looks for both at start, every 5 minutes, and before it creates a sandbox. Once one is there, every new sandbox gets it (with its network rule and placeholder, like the other logins), and existing ones count as outdated, so they are recreated on the same disk when idle or next woken. Without it nothing is attached and the tiers skip that model.
