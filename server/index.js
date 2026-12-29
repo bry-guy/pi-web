@@ -11,47 +11,17 @@ import { fileURLToPath } from "node:url";
 import { ensureHome, exportSyncEnvironment, loadConfig } from "./config.js";
 import { ensureProjectFolder } from "./pi-projects.js";
 import { hub } from "./events.js";
+import { sandboxModelAuthFor, sandboxPlaceholders } from "./sandbox-models.js";
 import { buildApi } from "./routes.js";
 import { createSupervisor } from "./supervisor/index.js";
 import { publicError } from "./pi-configuration.js";
 import { writeLog } from "./logging.js";
 import { BUILD_ID } from "./version.js";
 
-// OpenShell sandbox marker logins: each access "token" is a marker the openshell-oauth extension swaps
-// for the gateway's placeholder, and the gateway swaps for the real token. Nothing real is stored in the sandbox.
-export const SANDBOX_MODEL_MARKERS = {
-  anthropic: "sk-ant-oat01-openshell",
-  "google-ai-ultra": "ya29.openshell-google-ai-ultra",
-};
-
-export function sandboxModelAuthFor(providers = ["anthropic"]) {
-  const out = {};
-  for (const id of providers) {
-    const marker = SANDBOX_MODEL_MARKERS[id];
-    if (!marker) continue;
-    out[id] = { type: "oauth", access: marker, refresh: "refreshed-by-pi-web", expires: 4102444800000 };
-  }
-  return out;
-}
-
-export const SANDBOX_MODEL_AUTH = sandboxModelAuthFor(["anthropic"]);
-
 function detectSandboxModelProviders(env) {
-  const found = new Set();
-  if (env.PI_MODEL_PLACEHOLDERS_FILE) {
-    try {
-      const parsed = JSON.parse(readFileSync(env.PI_MODEL_PLACEHOLDERS_FILE, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "string" && v.trim() && SANDBOX_MODEL_MARKERS[k]) found.add(k);
-        }
-      }
-    } catch { /* placeholder file may not be written yet */ }
-  }
-  if (env.OPENSHELL_ANTHROPIC_PLACEHOLDER?.trim()) found.add("anthropic");
-  if (env.OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER?.trim()) found.add("google-ai-ultra");
-  if (!found.size && env.PI_ANTHROPIC_PLACEHOLDER_FILE) found.add("anthropic");
-  return [...found];
+  const found = Object.keys(sandboxPlaceholders(env));
+  // An Anthropic-only sandbox whose placeholder file is not written yet.
+  return found.length || !env.PI_ANTHROPIC_PLACEHOLDER_FILE ? found : ["anthropic"];
 }
 
 // Workers borrow web's model logins from a read-only secret file. Pi locks a file beside auth.json (following links),
