@@ -48,7 +48,10 @@ test("production image installs the Pi SDK and browser Markdown libraries as run
   assert.doesNotMatch(dockerfile, /pi-ez/);
   assert.match(dockerfile, /server\/git-credential-helper\.js "\$@"/);
   assert.match(dockerfile, /git config --system credential\.https:\/\/github\.com\.helper \/usr\/local\/bin\/pi-web-git-credential-helper/);
-  assert.match(personalDockerfile, /^ARG BASE_IMAGE=ghcr\.io\/bry-guy\/pi-web:latest\nFROM \$\{BASE_IMAGE\}/m);
+  const firstFromIdx = personalDockerfile.search(/^FROM /m);
+  const baseImageArgIdx = personalDockerfile.search(/^ARG BASE_IMAGE=ghcr\.io\/bry-guy\/pi-web:latest$/m);
+  assert.ok(baseImageArgIdx >= 0 && baseImageArgIdx < firstFromIdx, "ARG BASE_IMAGE must be declared before the first FROM");
+  assert.match(personalDockerfile, /^FROM \$\{BASE_IMAGE\}$/m);
   assert.match(personalDockerfile, /^USER root$/m);
   assert.match(personalDockerfile, /^USER node$/m);
   assert.match(personalDockerfile, /build-essential/);
