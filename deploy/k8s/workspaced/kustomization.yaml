@@ -13,4 +13,4 @@ configMapGenerator:
       - grants.json
 images:
   - name: ghcr.io/bry-guy/pi-ez-web
-    digest: sha256:9bc1d0685649e902e4de47b521d446054198bc0fde82642fa74830daa8bf90ab
+    digest: sha256:004fc03c46f8e4e60c1f350aa0a067516fcd5c2a938701a2fdbe0817c72393e1
