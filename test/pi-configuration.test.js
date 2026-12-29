@@ -362,6 +362,7 @@ test("an OpenShell sandbox worker loads its grant's packages and the model shim 
     assert.deepEqual(sandboxed.settings.packages, ["npm:own", "npm:@gotgenes/pi-anthropic-auth@3.4.4"]);
     assert.equal(sandboxed.settings.extensions.length, 1);
     assert.match(sandboxed.settings.extensions[0], /server\/extensions\/openshell-oauth\.js$/);
+    assert.equal(sandboxed.settings.transport, "sse");
     assert.ok(fs.existsSync(sandboxed.settings.extensions[0]));
     process.env.PI_WEB_PACKAGES = "{bad";
     const bad = await new PiConfiguration().resolve({ profile: null, packages: [], extensions: [] }, { force: true });

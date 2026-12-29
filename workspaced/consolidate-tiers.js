@@ -3,12 +3,14 @@ export const CONSOLIDATE_TIERS = {
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
+    { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   subagent: [
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
+    { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   main: [
@@ -44,7 +46,7 @@ export function parseTierName(modelName) {
 export function parseResetAt(text, now = Date.now()) {
   const src = String(text || "");
   const accept = at => (Number.isFinite(at) && at > now && at - now <= MAX_RESET_MS ? at : undefined);
-  const relative = src.match(/(?:retry|try again|resets?|available again|wait)\s+(?:in|after)\s+((?:\d+(?:\.\d+)?\s*[a-z]+[\s,]*(?:and\s+)?)+)/i);
+  const relative = src.match(/(?:retry|try again|resets?|available again|wait)\s+(?:in|after)\s+~?((?:\d+(?:\.\d+)?\s*[a-z]+[\s,]*(?:and\s+)?)+)/i);
   if (relative) {
     let total = 0;
     for (const [, n, unit] of relative[1].matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/gi)) {
@@ -170,85 +172,22 @@ export function createCooldownTracker({ now = Date.now } = {}) {
   };
 }
 
-export function resolveConsolidateCandidates({
-  modelName = null,
-  availableProviders = [],
-  isValidNow = () => true,
-  defaultsByProvider = {},
-  cooldowns = null,
-} = {}) {
-  const available = [...new Set(availableProviders)];
-  if (!available.length) return { isTier: false, tier: null, candidates: [] };
+// A model named without its provider.
+const PROVIDER_BY_NAME = [[/^claude-/i, "anthropic"], [/^gemini-/i, "google-ai-ultra"], [/^gpt-/i, "openai-codex"]];
 
-  const tierName = parseTierName(modelName);
-  if (tierName) {
-    const base = CONSOLIDATE_TIERS[tierName] || CONSOLIDATE_TIERS.notary;
-    const filtered = base.filter(c => available.includes(c.provider));
-    const fallbackPool = filtered.length
-      ? filtered
-      : available.map(provider => ({ provider, model: defaultsByProvider[provider] || "" }));
-    const validFirst = fallbackPool.filter(c => isValidNow(c.provider));
-    const expiredLast = fallbackPool.filter(c => !isValidNow(c.provider));
-    const orderedValid = cooldowns ? cooldowns.orderCandidates(validFirst) : validFirst;
-    const orderedExpired = cooldowns ? cooldowns.orderCandidates(expiredLast) : expiredLast;
-    const combined = [...orderedValid, ...orderedExpired];
-    const seen = new Set();
-    const deduped = combined.filter(c => {
-      const key = `${c.provider}/${c.model}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    return { isTier: true, tier: tierName, candidates: deduped };
-  }
-
-  const rawModel = String(modelName || "").trim();
-  let providerAuthKey = null;
-  let resolvedModel = modelName;
-  if (rawModel.startsWith("google-ai-ultra/") || /^gemini-/i.test(rawModel)) {
-    if (available.includes("google-ai-ultra")) {
-      providerAuthKey = "google-ai-ultra";
-    } else if (available.includes("anthropic")) {
-      providerAuthKey = "anthropic";
-      resolvedModel = defaultsByProvider.anthropic;
-    }
-  } else if (rawModel.startsWith("antigravity/")) {
-    if (isValidNow("google-ai-ultra")) {
-      providerAuthKey = "google-ai-ultra";
-      resolvedModel = defaultsByProvider["google-ai-ultra"];
-    } else if (isValidNow("anthropic")) {
-      providerAuthKey = "anthropic";
-      resolvedModel = defaultsByProvider.anthropic;
-    } else {
-      providerAuthKey = available[0];
-      resolvedModel = defaultsByProvider[providerAuthKey];
-    }
-  } else if (rawModel.startsWith("anthropic/") || /^claude-/i.test(rawModel)) {
-    if (isValidNow("anthropic")) {
-      providerAuthKey = "anthropic";
-    } else if (isValidNow("google-ai-ultra")) {
-      providerAuthKey = "google-ai-ultra";
-      resolvedModel = defaultsByProvider["google-ai-ultra"];
-    } else if (available.includes("anthropic")) {
-      providerAuthKey = "anthropic";
-    }
-  } else {
-    if (isValidNow("google-ai-ultra") && !isValidNow("anthropic")) {
-      providerAuthKey = "google-ai-ultra";
-      resolvedModel = defaultsByProvider["google-ai-ultra"];
-    } else if (isValidNow("anthropic")) {
-      providerAuthKey = "anthropic";
-    } else {
-      providerAuthKey = available[0];
-      resolvedModel = defaultsByProvider[providerAuthKey];
-    }
-  }
-
-  if (!providerAuthKey) return { isTier: false, tier: null, candidates: [] };
-  const finalModel = resolvedModel || defaultsByProvider[providerAuthKey] || null;
-  return {
-    isTier: false,
-    tier: null,
-    candidates: [{ provider: providerAuthKey, model: finalModel }],
-  };
+/**
+ * The models to consolidate with, in order: the asked-for model or tier, then the notary tier, so a used-up or
+ * signed-out subscription falls through to the next. Only providers whose login the gateway has; expired ones go last.
+ */
+export function resolveConsolidateCandidates({ modelName = null, availableProviders = [], isValidNow = () => true, cooldowns = null } = {}) {
+  const raw = String(modelName || "").trim();
+  const tier = parseTierName(raw);
+  const slash = raw.indexOf("/");
+  const provider = slash > 0 ? raw.slice(0, slash) : PROVIDER_BY_NAME.find(([name]) => name.test(raw))?.[1];
+  const asked = tier ? CONSOLIDATE_TIERS[tier] || [] : provider ? [{ provider, model: raw.slice(slash + 1) }] : [];
+  const pool = [...asked, ...CONSOLIDATE_TIERS.notary]
+    .filter(c => availableProviders.includes(c.provider))
+    .filter((c, i, all) => all.findIndex(o => o.provider === c.provider && o.model === c.model) === i);
+  const order = list => (cooldowns ? cooldowns.orderCandidates(list) : list);
+  return [...order(pool.filter(c => isValidNow(c.provider))), ...order(pool.filter(c => !isValidNow(c.provider)))];
 }

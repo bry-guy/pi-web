@@ -53,8 +53,8 @@ function piCompleter(runtime, { provider, model: id }, fetch) {
     const model = runtime.getModel(provider, id);
     if (!model) throw new Error(`unknown model ${provider}/${id}`);
     const messages = [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }];
-    // maxRetries 0: the next model is a better retry than waiting on this one.
-    const reply = await runtime.streamSimple(model, { messages }, { signal, fetch, maxRetries: 0 }).result();
+    // maxRetries 0: the next model is a better retry than waiting on this one. sse: a WebSocket would bypass fetch.
+    const reply = await runtime.streamSimple(model, { messages }, { signal, fetch, maxRetries: 0, transport: "sse" }).result();
     if (reply.stopReason === "aborted") throw Object.assign(new Error("memory consolidation was aborted"), { name: "AbortError" });
     if (reply.stopReason === "error") throw new Error(reply.errorMessage || "unknown model error");
     const text = reply.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();

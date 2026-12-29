@@ -21,6 +21,7 @@ import {
 } from "../workspaced/openshell.js";
 import { createWorkspaced } from "../workspaced/index.js";
 import { runConsolidateMemory } from "../workspaced/consolidate-memory.mjs";
+import { parseResetAt, resolveConsolidateCandidates } from "../workspaced/consolidate-tiers.js";
 import { register as registerMemory } from "../server/routes/memory.js";
 import { CANONICAL_MEMORY_EXTENSION, sandboxResources } from "../server/pi-configuration.js";
 
@@ -469,7 +470,7 @@ test("consolidator routes google-ai-ultra, antigravity, and expired-Anthropic fa
   const agyCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
   assert.equal(agyCreate[agyCreate.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
   assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_PROVIDER=google-ai-ultra"));
-  assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_MODEL=gemini-4-hydrogen"));
+  assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_MODEL=gemini-helium"));
 
   calls.length = 0;
   await provider.consolidate("labrat", { model: "anthropic/claude-opus-5-5" });
@@ -683,4 +684,48 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("every consolidation falls through to the other signed-in subscriptions, expired logins last", () => {
+  const keys = opts => resolveConsolidateCandidates(opts).map(c => `${c.provider}/${c.model}`);
+  const all = ["anthropic", "google-ai-ultra", "openai-codex"];
+  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 2), ["anthropic/claude-opus-5-5", "google-ai-ultra/gemini-helium"]);
+  assert.ok(keys({ modelName: "tier/main", availableProviders: all }).includes("openai-codex/gpt-6-luna"));
+  assert.equal(keys({ modelName: "gpt-6-luna", availableProviders: all })[0], "openai-codex/gpt-6-luna");
+  // A provider the gateway has no login for is never tried, not even when it is the one asked for.
+  assert.deepEqual(keys({ modelName: "antigravity/gemini-4-neon", availableProviders: ["openai-codex"] }), ["openai-codex/gpt-6-luna"]);
+  assert.equal(keys({ availableProviders: all, isValidNow: p => p !== "google-ai-ultra" }).at(-1), "google-ai-ultra/gemini-4-hydrogen");
+  assert.deepEqual(keys({ modelName: "tier/notary" }), []);
+  assert.equal(parseResetAt("You have hit your ChatGPT usage limit (free plan). Try again in ~90 min.", 1_000), 1_000 + 90 * 60_000);
+});
+
+test("the ChatGPT login reaches a sandbox as a placeholder with the real account, and its used-up limit falls over", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-codex-"));
+  try {
+    await appendNote(dir, "Codex note.");
+    const seen = [];
+    const result = await runConsolidateMemory({
+      dir,
+      env: {
+        OPENSHELL_OPENAI_CODEX_PLACEHOLDER: "os-codex-tok",
+        OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-ant-tok",
+        PI_CODEX_ACCOUNT_ID: "acct-real",
+        PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([{ provider: "openai-codex", model: "gpt-6-luna" }, { provider: "anthropic", model: "claude-haiku-5-5" }]),
+      },
+      fetchImpl: async (url, init) => {
+        const headers = new Headers(init.headers);
+        seen.push([new URL(url).host, headers.get("authorization"), headers.get("chatgpt-account-id")]);
+        if (String(url).includes("chatgpt.com")) return new Response(JSON.stringify({ error: { code: "usage_limit_reached", message: "The usage limit has been reached" } }), { status: 429 });
+        return anthropicReply(JSON.stringify({ core: "# Core\n\n- Codex note.\n", topics: {}, deleteTopics: [] }));
+      },
+    });
+    assert.deepEqual(seen, [["chatgpt.com", "Bearer os-codex-tok", "acct-real"], ["api.anthropic.com", "Bearer os-ant-tok", null]]);
+    assert.equal(result.provider, "anthropic");
+    assert.equal(result.failedAttempts[0].kind, "allowance");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const args = createArgs({ name: "agent", repository: null, grant: { name: "sandboxed" }, config: CONFIG, policyFile: "/tmp/p.yaml", modelProviders: ["anthropic", "openai-codex"], codexAccount: "acct-real" });
+  assert.ok(args.includes("PI_CODEX_ACCOUNT_ID=acct-real") && args.includes("pi-web-openai-codex"));
 });

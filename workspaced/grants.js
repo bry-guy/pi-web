@@ -25,9 +25,10 @@ const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 // Gateway providers workspaced feeds model logins into, attached to every sandbox when fed.
 export const MODEL_PROVIDER = "pi-web-anthropic";
 export const GOOGLE_AI_ULTRA_MODEL_PROVIDER = "pi-web-google-ai-ultra";
-export const MODEL_PROVIDERS = [MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER];
+export const OPENAI_CODEX_MODEL_PROVIDER = "pi-web-openai-codex";
+export const MODEL_PROVIDERS = [MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER];
 // Sandbox variables workspaced sets itself, beside workerEnv.
-export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_MODEL_PLACEHOLDERS_FILE", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE"];
+export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_MODEL_PLACEHOLDERS_FILE", "PI_CODEX_ACCOUNT_ID", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE"];
 const RESERVED_ENV = new Set([...workerEnv({ name: "x", repository: "project:x" }).map(e => e.name), ...SANDBOX_ENV]);
 const KNOWN_KEYS = new Set(["anyProject", "repos", "env", "namespace", "serviceAccount", "runtimeClass", "provider", "egress", "description", "providers", "environment", "packages", "role", "middlewares", "memory"]);
 const OPENSHELL_ONLY = ["providers", "environment", "packages", "role", "middlewares", "memory"];
