@@ -147,7 +147,7 @@ Not done yet: a GitHub login and grant Secrets for sandbox workers (`setGitHubAu
 
 ## Worker DMs
 
-The [dms](https://github.com/bry-guy/dms) relay can send one-way messages from trusted sessions into running OpenShell workers. It uses its own port and token, which give it these two routes and nothing else:
+The [switchboard](https://github.com/bry-guy/switchboard) relay can send one-way messages from trusted sessions into running OpenShell workers. It uses its own port and token, which give it these two routes and nothing else:
 
 - `GET /v1/dm/workers` → `{ workers: [{ workspace, provider, role, state }] }`, from what workspaced already knows. No worker is asked.
 - `POST /v1/dm/workers/:name/send` with `{ from, text, messageId, sessionId? }` → `{ status }`: `accepted`, `not_running` (a DM never wakes a worker) or `unavailable` (not an OpenShell worker, or more than 30 DMs in a minute).
