@@ -3,9 +3,15 @@
 // real token. The gateway rewrites only a header that is exactly `Bearer <placeholder>`.
 import { readFileSync } from "node:fs";
 
+// Pi reads the ChatGPT account from the access token itself, so that marker is a token holding a stand-in account.
+const CODEX_ACCOUNT_HEADER = "chatgpt-account-id";
+const codexMark = `openshell.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "openshell" } }))}.openshell`;
+
 export const SANDBOX_MODELS = [
   { id: "anthropic", mark: "sk-ant-oat01-openshell", envVar: "OPENSHELL_ANTHROPIC_PLACEHOLDER" },
   { id: "google-ai-ultra", mark: "ya29.openshell-google-ai-ultra", envVar: "OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" },
+  // PI_CODEX_ACCOUNT_ID is the real account; it is an identifier, not a credential.
+  { id: "openai-codex", mark: codexMark, envVar: "OPENSHELL_OPENAI_CODEX_PLACEHOLDER", headers: env => ({ [CODEX_ACCOUNT_HEADER]: env.PI_CODEX_ACCOUNT_ID }) },
 ];
 
 /** Provider id → current placeholder. Read per use: a running process keeps the placeholder version it started with, so workspaced rewrites the files after each new login. */
@@ -39,6 +45,7 @@ export function placeholderFetch(fetch, env = process.env) {
     const placeholder = model && sandboxPlaceholders(env)[model.id];
     if (!placeholder) return fetch(input, init);
     headers.set("authorization", `Bearer ${placeholder}`);
+    for (const [name, value] of Object.entries(model.headers?.(env) || {})) if (value) headers.set(name, value);
     return fetch(input, { ...init, headers });
   };
 }

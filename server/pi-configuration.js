@@ -161,6 +161,8 @@ function addInlineResources(settings, inline) {
   const result = clone(settings);
   if (inline.packages.length) result.packages = unique([...(result.packages || []), ...inline.packages]);
   if (inline.extensions.length) result.extensions = unique([...(result.extensions || []), ...inline.extensions]);
+  // The shim swaps marker logins in fetch requests only, so ChatGPT must not use its WebSocket transport.
+  if (result.extensions?.includes(OPENSHELL_OAUTH_EXTENSION)) result.transport = "sse";
   return result;
 }
 
