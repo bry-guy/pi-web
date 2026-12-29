@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { createCooldownTracker, resolveConsolidateCandidates } from "./consolidate-tiers.js";
-import { DEFAULT_GRANT, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER } from "./grants.js";
+import { DEFAULT_GRANT, GEMINI_MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER } from "./grants.js";
 import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
 // Workers as NVIDIA OpenShell sandboxes (CLI 0.1.10), driven through the `openshell` CLI. A sandbox
@@ -25,7 +25,7 @@ const AGY_MODEL_PROVIDER = "agy-google";
 
 // Gateway model providers workspaced feeds from model auth. Each provider is tracked independently so
 // an expired Anthropic login never blocks Google AI Ultra (and vice versa). An external one is not fed: the deployer
-// stores its key on the gateway (profile workspaced/pi-web-openrouter.yaml), and workspaced only looks whether it is there.
+// stores its key on the gateway (profiles workspaced/pi-web-{openrouter,gemini}.yaml), and workspaced only looks whether it is there.
 export const FED_MODEL_PROVIDERS = [
   {
     authKey: "anthropic",
@@ -67,8 +67,23 @@ export const FED_MODEL_PROVIDERS = [
     host: "openrouter.ai",
     port: 443,
   },
+  {
+    // The metered Gemini API, for one model only. Google AI Ultra is a separate login on the same host.
+    authKey: "google",
+    label: "Gemini API",
+    provider: GEMINI_MODEL_PROVIDER,
+    envVar: "OPENSHELL_GEMINI_PLACEHOLDER",
+    external: true,
+    policyKey: "gemini",
+    host: "generativelanguage.googleapis.com",
+    port: 443,
+    postOnly: "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent",
+  },
 ];
 const FED_BY_KEY = Object.fromEntries(FED_MODEL_PROVIDERS.map(p => [p.authKey, p]));
+const modelEndpoint = ({ host, port, postOnly }) => ({
+  host, port, ...(postOnly ? { path: postOnly, rules: [{ allow: { method: "POST", path: postOnly } }] } : { access: "read-write" }),
+});
 
 export function resolveModelProviders({ model = false, modelProviders = null } = {}) {
   if (Array.isArray(modelProviders)) {
@@ -139,7 +154,7 @@ export function consolidatePolicy(providerAuthKeyOrKeys = "anthropic", { agyMidd
     const entry = FED_BY_KEY[key];
     return [entry.policyKey, {
       name: entry.policyKey,
-      endpoints: [{ protocol: "rest", enforcement: "enforce", host: entry.host, port: entry.port, access: "read-write" }],
+      endpoints: [{ protocol: "rest", enforcement: "enforce", ...modelEndpoint(entry) }],
       binaries: [{ path: NODE }],
     }];
   }));
@@ -288,7 +303,7 @@ export function sandboxPolicy(grant, { model = false, modelProviders = null, pri
     }])),
     ...Object.fromEntries(activeModels.map(key => {
       const entry = FED_BY_KEY[key];
-      return [entry.policyKey, named(entry.policyKey, { host: entry.host, port: entry.port, access: "read-write" })];
+      return [entry.policyKey, named(entry.policyKey, modelEndpoint(entry))];
     })),
     // Scoped package names are %2F-encoded in registry paths; git:/https: packages also run npm install.
     ...(grant?.packages?.length ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),

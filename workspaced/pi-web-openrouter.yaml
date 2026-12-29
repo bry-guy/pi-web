@@ -1,4 +1,4 @@
-# Gateway profile for an OpenRouter API key (docs/workspaced.md). Unlike the other pi-web-* providers workspaced does not
+# Gateway profile for an OpenRouter API key (docs/workspaced.md). Unlike the pi-web-* logins, workspaced does not
 # feed this one: the deployer creates the provider on the gateway, and workspaced attaches it to sandboxes when it is there.
 id: pi-web-openrouter
 display_name: pi-web OpenRouter API key

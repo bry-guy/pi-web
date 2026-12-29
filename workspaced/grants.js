@@ -22,13 +22,14 @@ const HOST = /^[A-Za-z0-9*]([A-Za-z0-9*.-]{0,252})$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const GATEWAY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-// Gateway providers for model logins, attached to every sandbox when the gateway has them. workspaced feeds all but
-// OpenRouter, whose API key the deployer stores on the gateway.
+// Gateway providers for model logins, attached to every sandbox when the gateway has them. workspaced feeds the
+// subscription logins; the deployer stores the OpenRouter and Gemini API keys on the gateway.
 export const MODEL_PROVIDER = "pi-web-anthropic";
 export const GOOGLE_AI_ULTRA_MODEL_PROVIDER = "pi-web-google-ai-ultra";
 export const OPENAI_CODEX_MODEL_PROVIDER = "pi-web-openai-codex";
 export const OPENROUTER_MODEL_PROVIDER = "pi-web-openrouter";
-export const MODEL_PROVIDERS = [MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER];
+export const GEMINI_MODEL_PROVIDER = "pi-web-gemini";
+export const MODEL_PROVIDERS = [MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER, GEMINI_MODEL_PROVIDER];
 // Sandbox variables workspaced sets itself, beside workerEnv.
 export const SANDBOX_ENV = ["HOST", "PI_WEB_SANDBOX", "PI_ANTHROPIC_PLACEHOLDER_FILE", "PI_MODEL_PLACEHOLDERS_FILE", "PI_CODEX_ACCOUNT_ID", "PI_WEB_PACKAGES", "PI_CANONICAL_MEMORY_DIR", "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE", "PI_PRIME_DM_URL", "PI_PRIME_DM_TOKEN"];
 const RESERVED_ENV = new Set([...workerEnv({ name: "x", repository: "project:x" }).map(e => e.name), ...SANDBOX_ENV]);

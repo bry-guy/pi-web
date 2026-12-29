@@ -1,7 +1,8 @@
 export const CONSOLIDATE_TIERS = {
-  // Many small background calls: a cheap metered model first, and nothing on the Google subscription.
+  // Many small background calls: cheap metered models first, and nothing on the Google subscription.
   notary: [
     { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214" },
+    { provider: "google", model: "gemini-3.5-flash-lite" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
     { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
@@ -45,7 +46,7 @@ export function withHostPreference(model) {
 const ALLOWANCE_RE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|credit balance|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
 const RATE_LIMIT_RE = /\b429\b|rate.?limit/i;
 const OVERLOAD_RE = /overloaded|\b529\b|\b50[023]\b|^ACP (?:stalled|session failed)/i;
-const LOGGED_OUT_RE = /^\s*40[13]\b|\b40[13]\b|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
+const LOGGED_OUT_RE = /^\s*40[13]\b|\b40[13]\b|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|api.?key.?(not valid|invalid|expired)|not configured|no api key/i;
 const GONE_RE = /^\s*404\b|\b404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
 
 const LADDER_HOURS = [1, 5, 24, 72, 168];
@@ -190,8 +191,8 @@ export function createCooldownTracker({ now = Date.now } = {}) {
   };
 }
 
-// A model named without its provider.
-const PROVIDER_BY_NAME = [[/^claude-/i, "anthropic"], [/^gemini-/i, "google-ai-ultra"], [/^gpt-/i, "openai-codex"]];
+// A model named without its provider. The metered Gemini API serves one model here; the other Geminis are on Ultra.
+const PROVIDER_BY_NAME = [[/^gemini-3\.5-flash-lite$/i, "google"], [/^claude-/i, "anthropic"], [/^gemini-/i, "google-ai-ultra"], [/^gpt-/i, "openai-codex"]];
 
 /**
  * The models to consolidate with, in order: the asked-for model or tier, then the notary tier, so a used-up or

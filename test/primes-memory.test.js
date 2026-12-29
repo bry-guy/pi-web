@@ -15,6 +15,7 @@ import {
   consolidatePolicy,
   consolidateSandboxName,
   createArgs,
+  FED_MODEL_PROVIDERS,
   openshellConfig,
   openshellProvider,
   withOpenShell,
@@ -689,8 +690,10 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
 
 test("every consolidation falls through to the other signed-in subscriptions, expired logins last", () => {
   const keys = opts => resolveConsolidateCandidates(opts).map(c => `${c.provider}/${c.model}`);
-  const all = ["anthropic", "google-ai-ultra", "openai-codex", "openrouter"];
-  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 3), ["anthropic/claude-opus-5-5", "openrouter/deepseek/deepseek-v4.1-flash-1214", "anthropic/claude-haiku-5-5"]);
+  const all = ["anthropic", "google-ai-ultra", "openai-codex", "openrouter", "google"];
+  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 4), ["anthropic/claude-opus-5-5", "openrouter/deepseek/deepseek-v4.1-flash-1214", "google/gemini-3.5-flash-lite", "anthropic/claude-haiku-5-5"]);
+  assert.equal(keys({ modelName: "gemini-3.5-flash-lite", availableProviders: all })[0], "google/gemini-3.5-flash-lite", "the metered API, not Ultra");
+  assert.equal(keys({ modelName: "gemini-helium", availableProviders: all })[0], "google-ai-ultra/gemini-helium");
   assert.ok(keys({ modelName: "tier/main", availableProviders: all }).includes("openai-codex/gpt-6-luna"));
   assert.equal(keys({ modelName: "gpt-6-luna", availableProviders: all })[0], "openai-codex/gpt-6-luna");
   // A provider the gateway has no login for is never tried, not even when it is the one asked for.
@@ -732,27 +735,36 @@ test("the ChatGPT login reaches a sandbox as a placeholder with the real account
   assert.ok(args.includes("PI_CODEX_ACCOUNT_ID=acct-real") && args.includes("pi-web-openai-codex"));
 });
 
-test("the OpenRouter key reaches the consolidator as a placeholder, asks for the cheapest host, and out of credit falls over", async () => {
+test("the OpenRouter and Gemini keys reach the consolidator as placeholders, and one that is used up or revoked falls over", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "consolidate-openrouter-"));
   try {
     const deepseek = "deepseek/deepseek-v4.1-flash-1214";
     const payload = JSON.stringify({ core: "# Core\n\n- OpenRouter note.\n", topics: {}, deleteTopics: [] });
     const seen = [];
-    let credit = true;
+    let credit = true, geminiKey = true;
     const consolidateOnce = async () => {
       await appendNote(dir, "OpenRouter note.");
       return runConsolidateMemory({
         dir,
         env: {
           OPENSHELL_OPENROUTER_PLACEHOLDER: "os-or-key",
+          OPENSHELL_GEMINI_PLACEHOLDER: "os-gemini-key",
           OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-ant-tok",
-          PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([{ provider: "openrouter", model: deepseek }, { provider: "anthropic", model: "claude-haiku-5-5" }]),
+          PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([{ provider: "openrouter", model: deepseek }, { provider: "google", model: "gemini-3.5-flash-lite" }, { provider: "anthropic", model: "claude-haiku-5-5" }]),
         },
         fetchImpl: async (url, init) => {
-          const { host } = new URL(url);
-          seen.push([host, new Headers(init.headers).get("authorization")]);
-          if (host !== "openrouter.ai") return anthropicReply(payload);
+          const { host, pathname } = new URL(url);
+          const headers = new Headers(init.headers);
+          seen.push([host, headers.get("authorization") || headers.get("x-goog-api-key")]);
           const body = JSON.parse(init.body);
+          if (host === "generativelanguage.googleapis.com") {
+            assert.equal(pathname, FED_MODEL_PROVIDERS.find(p => p.authKey === "google").postOnly, "the one call the gateway allows");
+            assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+            if (!geminiKey) return new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "content-type": "application/json" } });
+            const chunk = { candidates: [{ content: { role: "model", parts: [{ text: payload }] }, finishReason: "STOP" }] };
+            return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+          }
+          if (host !== "openrouter.ai") return anthropicReply(payload);
           assert.deepEqual([body.model, body.provider, body.reasoning], [deepseek, { sort: "price" }, { effort: "none" }]);
           if (!credit) return new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), { status: 402, headers: { "content-type": "application/json" } });
           const chunk = { id: "gen-1", object: "chat.completion.chunk", created: 1, model: deepseek, choices: [{ index: 0, delta: { role: "assistant", content: payload }, finish_reason: "stop" }] };
@@ -766,8 +778,14 @@ test("the OpenRouter key reaches the consolidator as a placeholder, asks for the
 
     credit = false;
     const second = await consolidateOnce();
-    assert.equal(second.model, "claude-haiku-5-5");
+    assert.equal(second.model, "gemini-3.5-flash-lite");
     assert.deepEqual(second.failedAttempts.map(f => [f.provider, f.kind]), [["openrouter", "allowance"]]);
+    assert.deepEqual(seen.at(-1), ["generativelanguage.googleapis.com", "os-gemini-key"]);
+
+    geminiKey = false;
+    const third = await consolidateOnce();
+    assert.equal(third.model, "claude-haiku-5-5");
+    assert.deepEqual(third.failedAttempts.map(f => [f.provider, f.kind]), [["openrouter", "allowance"], ["google", "auth"]]);
     assert.deepEqual(seen.at(-1), ["api.anthropic.com", "Bearer os-ant-tok"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { createArgs, openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
+import { createArgs, FED_MODEL_PROVIDERS, openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -953,6 +953,22 @@ test("an OpenRouter key the deployer put on the gateway is attached, never fed, 
   cli.gateway.providers.delete("pi-web-openrouter");
   await provider.create({ name: "later", repository: null, grant: GRANTS.sandboxed });
   assert.deepEqual(created(cli)[2], ["pi-web-anthropic"]);
+});
+
+test("the Gemini API key opens one model's call only, beside the Ultra login on the same host", async () => {
+  const profile = YAML.parse(readFileSync(new URL("../workspaced/pi-web-gemini.yaml", import.meta.url), "utf8"));
+  const entry = FED_MODEL_PROVIDERS.find(p => p.authKey === "google");
+  assert.equal(profile.id, entry.provider);
+  assert.deepEqual([profile.credentials[0].env_vars, profile.credentials[0].header_name], [[entry.envVar], "x-goog-api-key"]);
+  const only = "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent";
+  const endpoint = { protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, path: only, rules: [{ allow: { method: "POST", path: only } }] };
+  assert.deepEqual(profile.endpoints, [endpoint]);
+
+  const cli = fakeCli([], { gateway: { profiles: new Set(), providers: new Map([["pi-web-gemini", "k"], ["pi-web-google-ai-ultra", "t"]]) } });
+  await openshellProvider({ kube: fakeKube(), config: CONFIG, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 }).create({ name: "agent", repository: null, grant: GRANTS.sandboxed });
+  const rules = cli.policies[0].network_policies;
+  assert.deepEqual(rules.gemini.endpoints, [endpoint]);
+  assert.deepEqual(rules["google-ai-ultra"].endpoints, [{ protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, access: "read-write" }]);
 });
 
 test("workspaced finds a new OpenRouter key on its own timer, without a sandbox being created", async () => {

@@ -1,0 +1,24 @@
+# Gateway profile for a Gemini API key (docs/workspaced.md). Created by the deployer, like pi-web-openrouter. This is the
+# metered API, not the Google AI Ultra login, which has its own provider on the same host. The key resolves only for the
+# one call the notary tier makes; keep the path in step with workspaced/openshell.js.
+id: pi-web-gemini
+display_name: pi-web Gemini API key
+description: created by the deployer; sandboxes hold only a placeholder
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: Gemini API key
+    env_vars: [OPENSHELL_GEMINI_PLACEHOLDER]
+    required: true
+    auth_style: header
+    header_name: x-goog-api-key
+endpoints:
+  - host: generativelanguage.googleapis.com
+    port: 443
+    path: "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent"
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: POST, path: "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent" }
+binaries: [/usr/local/bin/node]
