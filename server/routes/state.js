@@ -1,10 +1,11 @@
 import { piSyncState } from "../pi-sync.js";
 import { STARTED_AT } from "../version.js";
 import { saveConfig } from "../config.js";
+import { memInstalled } from "./mem.js";
 import { listPiProjects, piProjectsDir, reconcile } from "../pi-projects.js";
 
 export function register(api, deps) {
-  const { remote, remoteSessions, loadBindings, loadConfig, reposRoot, chatsListing, projectState, folderState, ws, API_CAPABILITIES, API_CONTRACT_VERSION, BUILD_ID, readLogs, logFileName, safe, repositorySourceState, settingsState, github, sup } = deps;
+  const { todos, remote, remoteSessions, loadBindings, loadConfig, reposRoot, chatsListing, projectState, folderState, ws, API_CAPABILITIES, API_CONTRACT_VERSION, BUILD_ID, readLogs, logFileName, safe, repositorySourceState, settingsState, github, sup } = deps;
 
 
   // ---------- state ----------
@@ -80,6 +81,8 @@ export function register(api, deps) {
       roles: remoteState?.roles || [],
       chats,
       endedChats: endedChats || [],
+      todos: await safe(() => todos.list(), []),
+      memAvailable: memInstalled(),
       remoteSessions: remoteSessions ? remoteSessions.list() : [],
       remoteMachines: remoteSessions ? remoteSessions.listMachines() : [],
     });

@@ -215,6 +215,9 @@ spec:
             - name: PI_WEB_MODEL_AUTH_REFRESH
               value: "0"
             # Decoupled prime scheduler, workflow runner, and memory consolidator (bry-guy/prime-runner).
+            # Switchboard relay; only its /healthz is read, for Settings → Diagnostics.
+            - name: PI_WEB_DMS_RELAY_URL
+              value: http://dms-relay.dms.svc.cluster.local:8090
             - name: PI_WEB_PRIME_RUNNER_URL
               value: http://prime-runner.prime-runner.svc.cluster.local:3160
             - name: PI_WEB_PRIME_RUNNER_TOKEN

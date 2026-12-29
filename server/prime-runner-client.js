@@ -4,6 +4,10 @@
 const NAME_RE = /^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 const RUN_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
+const ASK_ID_RE = /^[a-zA-Z0-9_.:-]{2,120}$/;
+const ASK_STATUS_RE = /^(pending|approved|rejected|resolved|dismissed|all)$/;
+const ASK_KIND_RE = /^(workflow_gate|ask)$/;
+const ASK_MODE_RE = /^(live|shadow)$/;
 
 export function createPrimeRunnerClient({ baseUrl = "", token = "", fetchImpl = globalThis.fetch } = {}) {
   const root = String(baseUrl || "").trim().replace(/\/+$/, "");
@@ -114,6 +118,54 @@ export function registerPrimeRunnerRoutes(api, { primeRunner = null, remote = nu
     if (!RUN_ID_RE.test(id)) return c.json({ error: "invalid_run_id" }, 400);
     if (!primeRunner) return unavailable(c);
     const res = await primeRunner.req("POST", `/v1/runs/${encodeURIComponent(id)}/cancel`);
+    return c.json(res.body, res.status);
+  });
+
+  api.get("/prime-runner/asks", async c => {
+    if (!primeRunner) return c.json({ configured: false, asks: [] });
+    try {
+      const qs = new URLSearchParams();
+      const status = c.req.query("status");
+      if (status && ASK_STATUS_RE.test(status)) qs.set("status", status);
+      const prime = c.req.query("prime");
+      if (prime && NAME_RE.test(prime)) qs.set("prime", prime);
+      const kind = c.req.query("kind");
+      if (kind && ASK_KIND_RE.test(kind)) qs.set("kind", kind);
+      const mode = c.req.query("mode");
+      if (mode && ASK_MODE_RE.test(mode)) qs.set("mode", mode);
+      const includeShadow = c.req.query("includeShadow");
+      if (includeShadow === "1" || includeShadow === "true") qs.set("includeShadow", "1");
+      const limit = Number.parseInt(c.req.query("limit") || "", 10);
+      if (Number.isFinite(limit) && limit >= 1 && limit <= 200) qs.set("limit", String(limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await primeRunner.req("GET", `/v1/asks${suffix}`);
+      return c.json({
+        configured: true,
+        asks: res.status < 300 ? (res.body?.asks || []) : [],
+        ...(res.status >= 300 ? { error: res.body?.error || `status_${res.status}` } : {}),
+      });
+    } catch (error) {
+      return c.json({ configured: true, asks: [], error: error?.message || "prime_runner_unreachable" }, 502);
+    }
+  });
+
+  api.post("/prime-runner/asks/:id/decide", async c => {
+    const id = c.req.param("id");
+    if (!ASK_ID_RE.test(id)) return c.json({ error: "invalid_ask_id" }, 400);
+    if (!primeRunner) return unavailable(c);
+    const body = await c.req.json().catch(() => ({}));
+    const payload = { ...body, by: "ui" };
+    const res = await primeRunner.req("POST", `/v1/asks/${encodeURIComponent(id)}/decide`, payload);
+    return c.json(res.body, res.status);
+  });
+
+  api.post("/prime-runner/asks/:id/dismiss", async c => {
+    const id = c.req.param("id");
+    if (!ASK_ID_RE.test(id)) return c.json({ error: "invalid_ask_id" }, 400);
+    if (!primeRunner) return unavailable(c);
+    const body = await c.req.json().catch(() => ({}));
+    const payload = { ...body, by: "ui" };
+    const res = await primeRunner.req("POST", `/v1/asks/${encodeURIComponent(id)}/dismiss`, payload);
     return c.json(res.body, res.status);
   });
 

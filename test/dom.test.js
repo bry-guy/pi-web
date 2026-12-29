@@ -1513,6 +1513,34 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   lens("inbox");
   assert.equal(side("work").hidden, false);
   assert.match(work().querySelector(".row.waiting")?.textContent || "", /Eco task/);
+  // Selecting an Inbox row shows it in the main pane without opening the chat; Mark read and Undo only change the list.
+  const before = { view: store.state.view, chatId: store.state.chatId, sessionId: store.state.sessionId, projectId: store.state.projectId, remoteSessionId: store.state.remoteSessionId };
+  work().querySelector("[data-act='inbox-item'][data-id='rs-eco']").click();
+  assert.equal(store.state.view, "inbox");
+  assert.equal(root.querySelector("[data-screen='inbox']").classList.contains("hidden"), false);
+  assert.match(root.querySelector("pi-header .bar-title").textContent, /Eco task/);
+  assert.equal(root.querySelector(".inbox-reply").hidden, true, "a waiting dialog is answered in its chat");
+  root.querySelector("pi-header [data-act='conversation-menu']").click();
+  root.querySelector("pi-header [data-act='inbox-read']").click();
+  assert.equal(work().querySelector("[data-id='rs-eco']"), null, "marked read, it leaves the Inbox");
+  assert.match(root.querySelector("pi-inbox").textContent, /Choose something|All caught up/);
+  root.querySelector("[data-toasts] .app-toast:last-child [data-act='toast-action']").click();
+  assert.ok(work().querySelector("[data-id='rs-eco']"), "Undo brings it back");
+  // An unread session takes a reply inline.
+  store.set({ unread: { ...store.state.unread, "rs-home": true } });
+  work().querySelector("[data-act='inbox-item'][data-id='rs-home']").click();
+  const replyForm = root.querySelector(".inbox-reply");
+  assert.equal(replyForm.hidden, false);
+  replyForm.querySelector("textarea").value = "Go with cedar";
+  replyForm.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const inlineReply = dom.window.__writeRequests.at(-1);
+  assert.deepEqual([inlineReply.url, inlineReply.body.text, inlineReply.body.mode], ["/api/sessions/rs-home/message", "Go with cedar", "prompt"]);
+  assert.equal(store.state.unread["rs-home"], undefined, "replying clears it from the Inbox");
+  // A to do puts a quiet session in the Inbox.
+  store.set({ todos: [{ id: "rs-home", kind: "remote", title: "Home", device: "x" }] });
+  assert.match(work().querySelector("[data-id='rs-home']").textContent, /⚑/);
+  store.set({ ...before, todos: [], inboxItem: null, toasts: [] });
   lens("projects");
   assert.equal(side("work").hidden, false);
   const waitingRow = work().querySelector(".row.waiting");
@@ -1625,7 +1653,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
 
     // The open session's menu holds what its row used to.
     root.querySelector("pi-header [data-act='conversation-menu']").click();
-    assert.deepEqual([...root.querySelectorAll("pi-header [role='menuitem']")].map(item => item.textContent), ["More on tau", "Close session"]);
+    assert.deepEqual([...root.querySelectorAll("pi-header [role='menuitem']")].map(item => item.textContent), ["Mark as to do", "More on tau", "Close session"]);
     root.querySelector("pi-header [data-act='close-conversation']").click();
     assert.equal(store.state.confirm.type, "closeRemote", "closing on another machine still asks");
     store.set({ confirm: null });

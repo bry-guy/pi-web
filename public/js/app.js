@@ -44,6 +44,8 @@ class PiApp extends HTMLElement {
             <pi-composer></pi-composer>
           </div>
           <div class="screen hidden" data-screen="file"><pi-file-view></pi-file-view></div>
+          <div class="screen hidden" data-screen="inbox"><pi-inbox></pi-inbox></div>
+          <div class="screen hidden" data-screen="mem"><pi-mem></pi-mem></div>
           <div class="screen" data-screen="settings"><div class="scrollable"><pi-settings></pi-settings></div></div>
         </main>
         <pi-files></pi-files>

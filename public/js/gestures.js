@@ -48,7 +48,7 @@ export function installGestures(root, rail) {
       row = e.target.closest(".row.conversation:not(.closing)");
       if (row && !row.querySelector(".row-close")) row = null;
       kind = row ? "row" : "shut";
-    } else if (s.view === "chat" && !modalOpen(s) && x <= EDGE && !typing) {
+    } else if (s.view !== "settings" && !modalOpen(s) && x <= EDGE && !typing) {
       kind = "open";
       // A tap on a control there must still work, so only the bare edge is refused.
       if (x <= SYSTEM_EDGE && e.cancelable && !e.target.closest?.("button, a, [role='button'], [data-act]")) e.preventDefault();

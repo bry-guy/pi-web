@@ -63,6 +63,14 @@ function sideRoomFromStorage() {
   return workLensFromStorage();
 }
 
+const DISMISSED_STORAGE_KEY = "pi-web:inbox-dismissed";
+function dismissedFromStorage() {
+  try {
+    const value = JSON.parse(globalThis.localStorage?.getItem(DISMISSED_STORAGE_KEY) || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
 export const UNREAD_STORAGE_KEY = "pi-web:unread";
 const RUNNING_STORAGE_KEY = "pi-web:running";
 export function idsFromStorage(key) {
@@ -103,8 +111,14 @@ export function setHTML(el, html) {
 }
 
 export const store = {
+  inboxItems: [], // what the sidebar last listed under Inbox; derived from state by workModel
   state: {
-    view: "chat",            // chat | settings
+    view: "chat",            // chat | settings | inbox | mem
+    inboxItem: null,         // id of the Inbox item shown in the main pane
+    todos: [],               // conversations flagged by hand: { id, kind, title, device, project, at }
+    primeAsks: [],           // pending live asks from prime-runner
+    dismissed: dismissedFromStorage(), // Inbox id -> what it was waiting on when marked read here
+    memAvailable: false,
     projectId: null,
     sessionId: null,
     chatId: null,            // non-null => plain chat (no project workspace controls)
@@ -242,6 +256,18 @@ export const store = {
     if (!id || (!missed && this.isReading(id)) || this.state.unread[id]) return;
     this.state.unread = storeId(UNREAD_STORAGE_KEY, this.state.unread, id, true);
     this.notify("state");
+  },
+  setDismissed(id, signature) {
+    const next = { ...this.state.dismissed };
+    if (signature) next[id] = signature; else delete next[id];
+    try { globalThis.localStorage?.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(next)); } catch { /* storage is optional */ }
+    this.set({ dismissed: next });
+  },
+  /** A session that stopped waiting may later ask the same thing again; that must show. */
+  forgetAnswered() {
+    for (const r of this.state.remoteSessions || []) {
+      if (this.state.dismissed[r.id] && !r.waiting && !r.waitingDialog && !this.state.primeAsks.some(ask => ask.target?.session_id === r.id)) this.setDismissed(r.id, null);
+    }
   },
   setRunning(id, on) {
     if (!!this.state.running[id] !== on) this.state.running = storeId(RUNNING_STORAGE_KEY, this.state.running, id, on);
