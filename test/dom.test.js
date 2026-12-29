@@ -2668,6 +2668,20 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     store.setSideRoom("machines");
     const macHeading = root.querySelector("pi-sidebar .row.machine[data-device='macbook'] .count");
     assert.equal(macHeading?.textContent, "1 · host offline", "machine with live sessions but disconnected host daemon is not labeled offline");
+
+    // Incoming and outgoing DMs render inline in the chat thread.
+    const activeId = store.activeKey();
+    store.transcript(activeId).records = [
+      { id: "dm-1", role: "dm", direction: "in", peer: "pi:brain", text: "Handing off UX tweaks", at: Date.now() },
+      { id: "dm-2", role: "dm", direction: "out", peer: "pi:brain", text: "Opened PR #129", at: Date.now() },
+    ];
+    store.notify("transcript");
+    const dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
+    assert.equal(dmCards.length, 2, "incoming and outgoing DM cards render in the thread");
+    assert.match(dmCards[0].textContent, /DM from pi:brain/);
+    assert.match(dmCards[0].textContent, /Handing off UX tweaks/);
+    assert.match(dmCards[1].textContent, /DM to pi:brain/);
+    assert.match(dmCards[1].textContent, /Opened PR #129/);
   }
 
   dom.window.close();

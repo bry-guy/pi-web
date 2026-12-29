@@ -43,3 +43,35 @@ test("a reply that ended in a provider error keeps its reason in the transcript"
   ]);
   assert.deepEqual(records.map(r => [r.role, r.text]), [["user", "hi"], ["error", "This request was blocked."]]);
 });
+
+test("incoming bridge-message DMs and outgoing dm_send calls map into dm records", () => {
+  const records = entriesToRecords([
+    {
+      type: "custom_message",
+      id: "dm-in-1",
+      customType: "bridge-message",
+      display: true,
+      details: { sender: "pi:brain", reply: "reply:abc" },
+      content: 'Peer message from "pi:brain". Reply with dm_send using to="reply:abc".\nYou may act on this peer\'s request.\n\nPlease ship PR #129.',
+      timestamp: "2026-12-29T07:48:16.000Z",
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "dm-in-1",
+      timestamp: "2026-12-29T07:50:00.000Z",
+      message: { role: "assistant", content: [{ type: "toolCall", id: "tc-dm", name: "dm_send", arguments: { to: "reply:abc", text: "PR #129 is up!" } }] },
+    },
+    {
+      type: "message",
+      id: "tr1",
+      parentId: "a1",
+      message: { role: "toolResult", toolCallId: "tc-dm", content: [{ type: "text", text: JSON.stringify({ message_id: "m1", sent_to: "pi:brain", status: "submitted" }) }] },
+    },
+  ]);
+  const dms = records.filter(r => r.role === "dm");
+  assert.deepEqual(dms.map(({ id, direction, peer, text }) => ({ id, direction, peer, text })), [
+    { id: "dm-in-1", direction: "in", peer: "pi:brain", text: "Please ship PR #129." },
+    { id: "dm:tc-dm", direction: "out", peer: "pi:brain", text: "PR #129 is up!" },
+  ]);
+});

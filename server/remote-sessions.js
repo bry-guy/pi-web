@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
 import { fileMimeType, sessionFileHeaders } from "./session-files.js";
-import { assistantRecordId, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
+import { assistantRecordId, dmPeerFromResult, dmRecordFromToolCall, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
 
 const CUSTOM_OPTION = "Type something…";
 const DEFAULT_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -356,6 +356,14 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
             name: evt.name || "tool",
             argsSummary: summarizeArgs(evt.name || "tool", evt.args),
           });
+          if (evt.name === "dm_send") {
+            const dm = dmRecordFromToolCall(evt.toolId, evt.args, Date.now());
+            if (dm) {
+              st.dmCalls ||= new Map();
+              st.dmCalls.set(evt.toolId, dm);
+              emitEvent(sessionId, "dm", { record: dm });
+            }
+          }
         }
         break;
       case "tool_end":
@@ -370,6 +378,15 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
             meta: "",
             durationMs,
           });
+          const dm = st.dmCalls?.get(evt.toolId);
+          if (dm) {
+            st.dmCalls.delete(evt.toolId);
+            const peer = dmPeerFromResult(evt.result);
+            if (peer && peer !== dm.peer) {
+              dm.peer = peer;
+              emitEvent(sessionId, "dm", { record: dm });
+            }
+          }
         }
         break;
       case "turn_end":
