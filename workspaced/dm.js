@@ -1,4 +1,4 @@
-// One-way DMs from trusted sessions into running OpenShell workers, for the dms relay (bry-guy/dms).
+// One-way DMs from trusted sessions into running OpenShell workers, for the switchboard relay (bry-guy/switchboard).
 // A separate port with its own token, so the relay can do this and nothing else workspaced does.
 // Workers are untrusted: every answer is decided before the worker is contacted, so neither what a
 // worker says nor how long it takes reaches the sender. Delivery failures are only logged here.

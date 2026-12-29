@@ -96,17 +96,17 @@ spec:
                 secretKeyRef:
                   name: pi-workspaced-token
                   key: WORKSPACED_TOKEN
-            # One-way DMs from the dms relay on port 3151. No Secret = port closed.
+            # One-way DMs from the switchboard relay on port 3151. No Secret = port closed.
             - name: WORKSPACED_DM_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: dms-worker-gateway
+                  name: switchboard-worker-gateway
                   key: token
                   optional: true
           ports:
             - name: http
               containerPort: 3150
-            - name: dms
+            - name: worker-dms
               containerPort: 3151
           readinessProbe:
             httpGet:
@@ -166,6 +166,6 @@ spec:
     - name: http
       port: 3150
       targetPort: http
-    - name: dms
+    - name: worker-dms
       port: 3151
-      targetPort: dms
+      targetPort: worker-dms
