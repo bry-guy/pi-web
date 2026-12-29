@@ -33,7 +33,7 @@ export const FED_MODEL_PROVIDERS = [
     policyKey: "anthropic",
     host: "api.anthropic.com",
     port: 443,
-    defaultConsolidateModel: "claude-sonnet-4-5",
+    defaultConsolidateModel: "claude-sonnet-5-5",
   },
   {
     authKey: "google-ai-ultra",
