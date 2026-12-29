@@ -729,3 +729,111 @@ test("the ChatGPT login reaches a sandbox as a placeholder with the real account
   const args = createArgs({ name: "agent", repository: null, grant: { name: "sandboxed" }, config: CONFIG, policyFile: "/tmp/p.yaml", modelProviders: ["anthropic", "openai-codex"], codexAccount: "acct-real" });
   assert.ok(args.includes("PI_CODEX_ACCOUNT_ID=acct-real") && args.includes("pi-web-openai-codex"));
 });
+
+test("consolidator attaches agy-google and falls back through antigravity when signed in or skips it when signed out", async () => {
+  const keys = resolveConsolidateCandidates({
+    modelName: "tier/notary",
+    availableProviders: ["antigravity", "anthropic"],
+  }).map(c => `${c.provider}/${c.model}`);
+  assert.deepEqual(keys.slice(0, 2), ["antigravity/gemini-helium", "antigravity/gemini-4-hydrogen"]);
+
+  const agyPolicy = consolidatePolicy(["antigravity", "anthropic"], {
+    agyMiddlewares: [{ middleware: "oauth", hosts: ["oauth2.googleapis.com"], config: { login: "agy" } }],
+  });
+  assert.ok(agyPolicy.network_policies["agy-google"]);
+  assert.ok(agyPolicy.network_policies.anthropic);
+  assert.equal(agyPolicy.network_middlewares["middleware-1"].middleware, "oauth");
+  assert.ok(agyPolicy.filesystem_policy.read_write.includes("/data/home/.gemini"));
+  assert.ok(agyPolicy.filesystem_policy.read_only.includes("/data/pi-agent/git"));
+
+  const agyArgs = consolidateCreateArgs({
+    name: "labrat",
+    config: CONFIG,
+    policyFile: "/tmp/p.yaml",
+    modelName: "gemini-helium",
+    providerAuthKey: "antigravity",
+    providerAuthKeys: ["antigravity", "anthropic"],
+  });
+  assert.ok(agyArgs.includes("agy-google"));
+  assert.ok(agyArgs.includes("pi-web-anthropic"));
+  assert.ok(agyArgs.includes("PI_CONSOLIDATE_BRIDGE_DIR=/data/pi-agent/git"));
+  const driver = JSON.parse(agyArgs[agyArgs.indexOf("--driver-config-json") + 1]);
+  assert.deepEqual(
+    driver.kubernetes.containers.agent.volume_mounts.map(m => [m.mount_path, m.sub_path, m.read_only]),
+    [
+      ["/data/memory", "memory", false],
+      ["/data/home/.gemini", "home/.gemini", false],
+      ["/data/pi-agent/git", "pi-agent/git", true],
+    ],
+  );
+
+  // When agy is not signed in, antigravity fails fast and falls back to Anthropic.
+  const dirSignedOut = mkdtempSync(path.join(tmpdir(), "consolidate-agy-out-"));
+  try {
+    await appendNote(dirSignedOut, "Signed-out agy note.");
+    const res = await runConsolidateMemory({
+      dir: dirSignedOut,
+      env: {
+        OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-ant-tok",
+        PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([
+          { provider: "antigravity", model: "gemini-helium" },
+          { provider: "anthropic", model: "claude-haiku-5-5" },
+        ]),
+      },
+      checkAgyAuth: async () => ({ installed: true, signedIn: false, account: null }),
+      fetchImpl: async () => anthropicReply(JSON.stringify({ core: "# Core\n\n- Signed-out agy note.\n", topics: {}, deleteTopics: [] })),
+    });
+    assert.equal(res.provider, "anthropic");
+    assert.equal(res.failedAttempts[0].provider, "antigravity");
+    assert.equal(res.failedAttempts[0].kind, "auth");
+  } finally {
+    rmSync(dirSignedOut, { recursive: true, force: true });
+  }
+
+  // When agy is signed in and the bridge extension is present, consolidation runs through antigravity.
+  const dirSignedIn = mkdtempSync(path.join(tmpdir(), "consolidate-agy-in-"));
+  try {
+    await appendNote(dirSignedIn, "Signed-in agy note.");
+    const bridgeExt = path.join(dirSignedIn, "fake-bridge.mjs");
+    writeFileSync(bridgeExt, `
+      export default function (pi) {
+        pi.registerProvider("antigravity", {
+          name: "Antigravity (agy)",
+          baseUrl: "agy-bridge://antigravity",
+          apiKey: "not-used",
+          api: "agy-bridge",
+          models: [{ id: "gemini-helium", name: "Gemini Helium", api: "agy-bridge", input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 8192 }],
+          streamSimple: () => {
+            const msg = {
+              role: "assistant",
+              api: "agy-bridge",
+              provider: "antigravity",
+              model: "gemini-helium",
+              stopReason: "stop",
+              content: [{ type: "text", text: ${JSON.stringify(JSON.stringify({ core: "# Core\n\n- Signed-in agy note.\n", topics: {}, deleteTopics: [] }))} }],
+              usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              timestamp: Date.now(),
+            };
+            return {
+              async *[Symbol.asyncIterator]() { yield { type: "done", reason: "stop", message: msg }; },
+              async result() { return msg; },
+            };
+          },
+        });
+      }
+    `);
+    const res = await runConsolidateMemory({
+      dir: dirSignedIn,
+      env: {
+        PI_CONSOLIDATE_BRIDGE_EXTENSION: bridgeExt,
+        PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([{ provider: "antigravity", model: "gemini-helium" }]),
+      },
+      checkAgyAuth: async () => ({ installed: true, signedIn: true, account: "me@example.test" }),
+    });
+    assert.equal(res.provider, "antigravity");
+    assert.equal(res.model, "gemini-helium");
+    assert.equal(res.consolidated, 1);
+  } finally {
+    rmSync(dirSignedIn, { recursive: true, force: true });
+  }
+});
