@@ -234,7 +234,7 @@ class PiThread extends HTMLElement {
     const activityToggle = e.target.closest("[data-activity-toggle]");
     if (activityToggle) {
       const key = activityToggle.dataset.activityToggle;
-      const open = store.state.openActivity[key] ?? false;
+      const open = store.state.openActivity[key] ?? (activityToggle.getAttribute("aria-expanded") === "true");
       store.state.openActivity[key] = !open;
       this.render();
       return;
@@ -783,7 +783,7 @@ class PiThread extends HTMLElement {
             <div class="subagent-main"><div class="subagent-title"><strong>${esc(agent.title || "Background agent")}</strong><span>${esc(details)}</span></div>${summary}</div>
           </div>`;
         }).join("");
-      return panel(key, "Parallel work", meta || "working", `<div class="subagent-list">${rows}</div>`, false, "subagent-panel agent-panel");
+      return panel(key, "Parallel work", meta || "working", `<div class="subagent-list">${rows}</div>`, true, "subagent-panel agent-panel");
     }).join("");
     if (!todoPanel && !agentPanels) return "";
     return `<div class="activity-stack">${todoPanel}${agentPanels}</div>`;

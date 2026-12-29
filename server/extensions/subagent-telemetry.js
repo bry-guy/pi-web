@@ -10,7 +10,9 @@ import { SubagentActivityStore } from "../subagent-activity.js";
 const CHANNELS = [
   "subagents:created",
   "subagents:started",
+  "subagents:resuming",
   "subagents:progress",
+  "subagents:update",
   "subagents:steered",
   "subagents:compacted",
   "subagents:grouped",
