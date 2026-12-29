@@ -35,14 +35,24 @@ function currentProject() {
   const s = store.state;
   if (s.sideTab === "chats" || s.chatId) return null;
   const remote = store.remoteSession() || s.remoteSessionMeta;
-  if (s.remoteSessionId) return remote?.project || (spawnMachines().length > 0 ? NO_PROJECT : null);
+  if (s.remoteSessionId) return remote?.project || null;
   const workspace = s.projects.find(p => p.id === s.projectId)?.workspace;
   return (s.roles || []).find(r => r.workspace && r.workspace === workspace)?.project || null;
 }
 
+function currentTarget(project) {
+  if (project) return null;
+  const s = store.state;
+  if (!s.remoteSessionId) return null;
+  const remote = store.remoteSession() || s.remoteSessionMeta;
+  if (remote?.device && spawnMachines().some(m => m.device === remote.device)) return `machine:${remote.device}`;
+  return null;
+}
+
 export function openNew({ project = currentProject(), target = null } = {}) {
-  const valid = project === NO_PROJECT ? spawnMachines().length > 0 : projectNames().includes(project);
-  store.set({ newPanel: { project: valid ? project : null, target }, drawerOpen: false });
+  const normalized = project === NO_PROJECT ? null : (projectNames().includes(project) ? project : null);
+  const resolvedTarget = target ?? currentTarget(normalized);
+  store.set({ newPanel: { project: normalized, target: resolvedTarget }, drawerOpen: false });
 }
 
 // A spawned session takes a few seconds to come online; what the user typed must survive that failing.
@@ -84,7 +94,7 @@ class PiNewPanel extends HTMLElement {
   target() {
     const panel = store.state.newPanel;
     const targets = targetsFor(store.state, panel?.project).filter(t => !t.disabled);
-    const wanted = panel?.target || recent()[panel?.project]?.target;
+    const wanted = panel?.target || recent()[panel?.project || "__none__"]?.target;
     return targets.find(t => t.id === wanted) || targets[0] || null;
   }
 
@@ -123,15 +133,15 @@ class PiNewPanel extends HTMLElement {
     const target = this.target();
     const text = this.querySelector("[name='task']").value.trim();
     const model = this.querySelector("[name='model']")?.value || null;
-    if (project && !target) return;
-    if (target?.kind === "role" && !text) { this.error = "Say what this role should do."; this.render(); return; }
+    if (!target) return;
+    if (target.kind === "role" && !text) { this.error = "Say what this role should do."; this.render(); return; }
     // Closing the panel doesn't stop a start already under way, but it must not pull the user somewhere later.
     const stillHere = () => store.state.newPanel === panel;
     const say = message => { if (stillHere()) { this.busy = message; this.render(); } };
     say("Starting…");
-    if (project) remember(project, target.id);
+    remember(project || "__none__", target.id);
     try {
-      if (!project) {
+      if (target.kind === "chat") {
         const id = await newChat();
         store.set({ newPanel: null });
         if (id && text) await api.message(id, text).catch(err => {
@@ -139,7 +149,7 @@ class PiNewPanel extends HTMLElement {
           store.setError(`Your message was not sent: ${err.message || err}`);
         });
       } else if (target.kind === "machine") {
-        const isProject = project !== NO_PROJECT;
+        const isProject = !!project;
         const res = await api.spawnOnMachine(target.device, isProject ? { project } : {});
         if (!res?.sessionId) throw new Error(`${target.device} did not start a session.`);
         if (text) void sendWhenLive(res.sessionId, text, target.device);
@@ -184,17 +194,18 @@ class PiNewPanel extends HTMLElement {
     }
     const { project } = panel;
     const names = projectNames();
-    const hasMachines = spawnMachines().length > 0;
     const shown = this.allProjects ? names : names.slice(0, SHOWN_PROJECTS);
-    if (project && project !== NO_PROJECT && !shown.includes(project)) shown.push(project);
+    if (project && !shown.includes(project)) shown.push(project);
     const off = this.busy ? "disabled" : "";
     const chip = (value, label, on) => `<button type="button" class="choice-chip" data-act="about" data-project="${esc(value)}" aria-pressed="${on}" ${off}>${esc(label)}</button>`;
-    setHTML(this.querySelector("[data-about]"), `<div class="choice-label">About</div><div class="choice-chips">${chip("", "Just a chat", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}${hasMachines ? chip(NO_PROJECT, "Machine", project === NO_PROJECT) : ""}</div>`);
+    setHTML(this.querySelector("[data-about]"), names.length
+      ? `<div class="choice-label">Project</div><div class="choice-chips">${chip("", "None", !project)}${shown.map(name => chip(name, name, name === project)).join("")}${shown.length < names.length ? `<button type="button" class="choice-chip" data-act="more">More…</button>` : ""}</div>`
+      : "");
 
     const targets = targetsFor(store.state, project);
     const target = this.target();
-    const emptyTargets = project === NO_PROJECT ? "No machine online can start a session right now." : `Nothing online can run ${esc(project)} right now.`;
-    setHTML(this.querySelector("[data-targets]"), !project ? "" : `<div class="choice-label">Run on</div>${targets.map(t => `<div class="choice-row">
+    const emptyTargets = `Nothing online can run ${esc(project)} right now.`;
+    setHTML(this.querySelector("[data-targets]"), `<div class="choice-label">Where</div>${targets.map(t => `<div class="choice-row">
       <button type="button" class="choice-option" data-act="target" data-target="${esc(t.id)}" aria-pressed="${t.id === target?.id}" ${t.disabled ? "disabled" : off}><i class="choice-radio" aria-hidden="true"></i><span><strong>${esc(t.label)}</strong><small>${esc(t.detail)}</small></span></button>
       ${t.kind === "role" ? `<button type="button" class="choice-details" data-act="role-details" data-id="${esc(t.role.id)}" aria-label="What ${esc(t.label)} can reach">Details</button>` : ""}</div>`).join("")
       || `<div class="panel-empty">${emptyTargets}</div>`}`);
@@ -202,7 +213,7 @@ class PiNewPanel extends HTMLElement {
     if (target?.kind === "role" && this.models.target !== target.id) void this.loadModels(target);
     const models = target?.kind === "role" ? this.models.list : [];
     setHTML(this.querySelector("[data-model]"), !models.length ? "" : `<label class="field"><span>Model</span><select name="model"><option value="">Role default</option>${models.map(m => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}</select></label>`);
-    setHTML(this.querySelector("[data-actions]"), `${this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : ""}<div class="panel-actions">${this.busy ? `<span class="panel-hint" role="status">${esc(this.busy)}</span>` : ""}<button type="submit" class="btn btn-primary" ${this.busy || (project && !target) ? "disabled" : ""}>Start</button></div><div class="new-panel-foot"><button type="button" class="link-btn" data-act="add-project">Add project…</button><button type="button" class="link-btn" data-act="connect-machine">Connect machine…</button></div>`);
+    setHTML(this.querySelector("[data-actions]"), `${this.error ? `<div class="panel-error" role="alert">${esc(this.error)}</div>` : ""}<div class="panel-actions">${this.busy ? `<span class="panel-hint" role="status">${esc(this.busy)}</span>` : ""}<button type="submit" class="btn btn-primary" ${this.busy || !target ? "disabled" : ""}>Start</button></div><div class="new-panel-foot"><button type="button" class="link-btn" data-act="add-project">Add project…</button><button type="button" class="link-btn" data-act="connect-machine">Connect machine…</button></div>`);
     this.querySelector("[name='task']").disabled = !!this.busy;
   }
 }

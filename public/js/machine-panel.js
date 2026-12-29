@@ -366,10 +366,13 @@ class PiMachinePanel extends HTMLElement {
 
     const { device, tab = "history", project: initialProject = "" } = machinePanel;
     const machine = store.machine(device);
+    const liveAll = (store.state.remoteSessions || []).filter(r => r.device === device);
+    const hostOffline = !machine || machine.online === false;
     const projects = machine?.projects || [];
     const canSpawn = !!machine?.capabilities?.spawn;
     const hasHistory = !!machine?.capabilities?.history;
-    const activeTab = tab === "spawn" && canSpawn ? "spawn" : tab === "sign-ins" || !hasHistory ? "sign-ins" : "history";
+    const showHistoryTab = hasHistory || liveAll.length > 0;
+    const activeTab = tab === "spawn" && canSpawn ? "spawn" : tab === "sign-ins" || !showHistoryTab ? "sign-ins" : "history";
     if (this.flow && this.flow.device !== device) this.cancelSignIn();
     if (activeTab === "sign-ins" && this.signIns.device !== device) void this.loadSignIns(device);
 
@@ -380,7 +383,7 @@ class PiMachinePanel extends HTMLElement {
         : (projects[0]?.name || "");
       this.spawnState = { key: panelKey, project: defaultProject, cwd: "", label: "" };
     }
-    if (activeTab === "history" && this.historyState.key !== panelKey && !this.historyState.loading) {
+    if (activeTab === "history" && hasHistory && this.historyState.key !== panelKey && !this.historyState.loading) {
       void this.loadHistory(device, { q: "", project: initialProject, key: panelKey });
     }
 
@@ -389,13 +392,14 @@ class PiMachinePanel extends HTMLElement {
     const focus = this.captureFocus();
 
     dialog.setAttribute("aria-label", `Machine ${device}`);
+    const subtitle = hostOffline && liveAll.length > 0 ? "Machine · host daemon offline" : hostOffline ? "Machine · offline" : "Machine";
     setHTML(head, `<button type="button" class="ghost-btn session-picker-back" data-act="close" aria-label="Close" title="Close">${icon("chevronLeft")}</button>
-      <div class="panel-head-title"><div class="modal-title">${esc(device)}</div><div class="session-picker-subtitle">Machine</div></div>`);
+      <div class="panel-head-title"><div class="modal-title">${esc(device)}</div><div class="session-picker-subtitle">${subtitle}</div></div>`);
 
-    if (hasHistory || canSpawn) {
+    if (showHistoryTab || canSpawn) {
       tabsHost.hidden = false;
       setHTML(tabsHost, `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Machine views">
-        ${[hasHistory && ["history", "History"], canSpawn && ["spawn", "+ New session"], ["sign-ins", "Sign-ins"]].filter(Boolean).map(([id, label]) => `<button type="button" role="tab" aria-selected="${activeTab === id}" aria-pressed="${activeTab === id}" data-act="tab" data-tab="${id}">${label}</button>`).join("")}
+        ${[showHistoryTab && ["history", hasHistory ? "History" : "Sessions"], canSpawn && ["spawn", "+ New session"], ["sign-ins", "Sign-ins"]].filter(Boolean).map(([id, label]) => `<button type="button" role="tab" aria-selected="${activeTab === id}" aria-pressed="${activeTab === id}" data-act="tab" data-tab="${id}">${label}</button>`).join("")}
       </div></div>`);
     } else {
       tabsHost.hidden = true;
@@ -456,11 +460,15 @@ class PiMachinePanel extends HTMLElement {
                 ${canSpawn ? `<button type="button" class="btn btn-secondary btn-sm" data-act="resume-history" data-id="${esc(item.sessionId)}" ${this.busy ? "disabled" : ""}>Resume</button>` : ""}
               </div>`).join("");
 
-      bodyHtml = `${errBanner}${activeSection}<section class="panel-section">
+      const historySection = hasHistory
+        ? `<section class="panel-section">
         <div class="panel-section-title">Archived History (read-only)</div>
         ${filterBar}
         <div class="machine-history-results">${histBody}</div>
-      </section>`;
+      </section>`
+        : `<div class="panel-empty">Host daemon is offline — starting new sessions and browsing archived history are unavailable while live sessions stay connected.</div>`;
+
+      bodyHtml = `${errBanner}${activeSection}${historySection}`;
     }
 
     setHTML(body, bodyHtml);

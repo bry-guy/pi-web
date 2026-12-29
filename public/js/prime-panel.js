@@ -1,6 +1,7 @@
 import { api, refreshPrimes, refreshWorkers } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
-import { esc, icon, runWhen, workerStateLabel } from "./shell.js";
+import { esc, icon, openPrimeConversation, restoreConversation, runWhen, selectSession, workerStateLabel } from "./shell.js";
+import { primeSessionsOf } from "./sidebar-model.js";
 import { setHTML, store, toast } from "./store.js";
 import { workerAction, workerCard } from "./workers.js";
 
@@ -88,6 +89,29 @@ class PiPrimePanel extends HTMLElement {
     if (tabBtn) {
       this.tab = tabBtn.dataset.tab || "workflows";
       this.render();
+      return;
+    }
+    if (e.target.closest("[data-act='open-prime-conversation']")) {
+      store.set({ primePanelAgent: null });
+      void openPrimeConversation(agent);
+      return;
+    }
+    const sessBtn = e.target.closest("[data-act='open-prime-session']");
+    if (sessBtn) {
+      const { pid, id, closed } = sessBtn.dataset;
+      if (!pid || !id) return;
+      if (closed === "1") {
+        await this.runAction(`session:${id}`, async () => {
+          const res = await restoreConversation(id);
+          if (res) {
+            store.set({ primePanelAgent: null });
+            selectSession(pid, id, { showOperation: true });
+          }
+        }, err => toast(`Could not open session: ${err.message || err}`, "error"));
+      } else {
+        store.set({ primePanelAgent: null });
+        selectSession(pid, id, { showOperation: true });
+      }
       return;
     }
     if (e.target.closest("[data-act='refresh-prime-panel']")) {
@@ -278,6 +302,35 @@ class PiPrimePanel extends HTMLElement {
     return `${runnerSection}${workerSection}`;
   }
 
+  renderSessionsTab(agent) {
+    const { conversation, ephemeral } = primeSessionsOf(store.state, agent);
+    const activeId = store.inProject() ? store.state.sessionId : null;
+    const convHtml = `<section class="session-history">
+      <div class="session-context-heading"><span>Conversation</span></div>
+      <div class="panel-rows">
+        <button type="button" class="panel-row" data-act="open-prime-conversation" ${conversation && activeId === conversation.id ? `aria-current="true"` : ""}>
+          <div class="panel-row-text"><strong class="lbl">${esc(conversation?.title || agent)}</strong><small class="when">${conversation ? (activeId === conversation.id ? "Open now" : (runWhen(conversation.updatedAt) || "Persistent conversation")) : "Start persistent conversation"}</small></div>
+        </button>
+      </div>
+    </section>`;
+
+    const kindLabel = k => ({ run: "run", agent: "worker call", session: "session" })[k] || k;
+    const ephemHtml = `<section class="session-history">
+      <div class="session-context-heading session-history-heading"><span>Runs &amp; worker calls</span><span>${ephemeral.length}</span></div>
+      ${ephemeral.length
+        ? `<div class="panel-rows">${ephemeral.map(item => {
+            const busy = this.busyActions.has(`session:${item.id}`);
+            const meta = [kindLabel(item.kind), item.closed ? "finished" : (item.streaming ? "running" : "open"), runWhen(item.updatedAt)].filter(Boolean).join(" · ");
+            return `<button type="button" class="panel-row" data-act="open-prime-session" data-pid="${esc(item.pid)}" data-id="${esc(item.id)}" data-closed="${item.closed ? "1" : "0"}" ${activeId === item.id ? `aria-current="true"` : ""} ${busy ? `disabled aria-busy="true"` : ""}>
+              <div class="panel-row-text"><strong class="lbl">${esc(item.title)}</strong><small class="when">${esc(busy ? "Opening…" : meta)}</small></div>
+            </button>`;
+          }).join("")}</div>`
+        : `<div class="session-history-empty">No ephemeral runs or worker-call sessions yet.</div>`}
+    </section>`;
+
+    return `${convHtml}${ephemHtml}`;
+  }
+
   renderMemoryTab() {
     if (!this.memory?.configured) {
       return `<div class="session-history-empty">Canonical memory is not active on this prime yet.</div>`;
@@ -331,15 +384,19 @@ class PiPrimePanel extends HTMLElement {
     }
     const headActions = `<div class="panel-head-actions"><button class="ghost-btn" data-act="refresh-prime-panel" title="Refresh" aria-label="Refresh" ${this.loading ? "disabled" : ""}>${icon("refresh")}</button></div>`;
     const head = `<button class="ghost-btn session-picker-back" data-act="close-prime-panel" aria-label="Close" title="Close">${icon("chevronLeft")}</button><div class="panel-head-title"><div class="modal-title">${esc(agent)}</div><div class="session-picker-subtitle">Prime</div></div>${headActions}`;
+    const { ephemeral } = primeSessionsOf(store.state, agent);
     const tabs = `<div class="prime-tabs"><div class="segmented" role="tablist" aria-label="Prime views">
       <button role="tab" aria-selected="${this.tab === "workflows"}" aria-pressed="${this.tab === "workflows"}" data-act="prime-tab" data-tab="workflows">Workflows &amp; Runs</button>
+      <button role="tab" aria-selected="${this.tab === "sessions"}" aria-pressed="${this.tab === "sessions"}" data-act="prime-tab" data-tab="sessions">Sessions${ephemeral.length ? ` (${ephemeral.length})` : ""}</button>
       <button role="tab" aria-selected="${this.tab === "memory"}" aria-pressed="${this.tab === "memory"}" data-act="prime-tab" data-tab="memory">Memory</button>
     </div></div>`;
     const body = this.error
       ? `<div class="logs-error">${esc(this.error)}</div>`
-      : this.tab === "memory"
-        ? (this.loading && !this.memory ? `<div class="session-history-empty">Loading memory…</div>` : this.renderMemoryTab())
-        : (this.loading && !this.overview ? `<div class="session-history-empty">Loading prime…</div>` : this.renderActivityTab(agent));
+      : this.tab === "sessions"
+        ? this.renderSessionsTab(agent)
+        : this.tab === "memory"
+          ? (this.loading && !this.memory ? `<div class="session-history-empty">Loading memory…</div>` : this.renderMemoryTab())
+          : (this.loading && !this.overview ? `<div class="session-history-empty">Loading prime…</div>` : this.renderActivityTab(agent));
 
     if (!this.querySelector(".session-picker")) {
       this.innerHTML = `<div class="session-picker-scrim"><section class="session-picker prime-panel-modal" role="dialog" aria-modal="true"><div class="session-picker-head"></div><div class="prime-tabs-host"></div><div class="session-picker-body"></div></section></div>`;

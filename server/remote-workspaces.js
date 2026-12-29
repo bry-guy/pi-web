@@ -167,6 +167,12 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
   const wordless = nodes => nodes?.map(({ sync, ...n }) => ({ ...n, ...(n.children ? { children: wordless(n.children) } : {}) }));
   const kept = projects => projects.map(p => ({ ...p, ...(p.sessions ? { sessions: wordless(p.sessions) } : {}), ...(p.closed ? { closed: wordless(p.closed) } : {}) }));
   const agentIn = text => { try { return JSON.parse(text || "{}")?.agent; } catch { return null; } };
+  const agentKindIn = text => {
+    try {
+      const k = JSON.parse(text || "{}")?.kind;
+      return k === "conversation" || k === "run" ? k : "agent";
+    } catch { return "agent"; }
+  };
 
   function sessionNode(id) {
     const find = nodes => { for (const s of nodes || []) { if (s.id === id) return s; const hit = find(s.children); if (hit) return hit; } return null; };
@@ -504,6 +510,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
     const creating = c.req.method === "POST" && /^\/projects\/[^/]+\/sessions$/.test(rest);
     const body = creating ? await c.req.text() : hasBody ? c.req.raw.body : undefined;
     const agent = creating ? agentIn(body) : null;
+    const agentKind = creating && agent ? agentKindIn(body) : "agent";
     let res;
     try {
       res = await fetchImpl(`${url}/v1${workerPath(name, rest)}${search}`, { method: c.req.method, headers, body, duplex: "half", signal: c.req.raw.signal });
@@ -518,7 +525,7 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
     for (const h of DROP_HEADERS) out.delete(h);
     if (res.ok && agent) {
       const created = await res.json().catch(() => ({}));
-      markAgent(created.id, agent);
+      markAgent(created.id, agent, agentKind);
       return new Response(JSON.stringify(created), { status: res.status, headers: out });
     }
     const closed = c.req.method === "POST" && rest.match(/^\/sessions\/([^/]+)\/close$/);

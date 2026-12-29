@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { openNew } from "./new-panel.js";
 import { esc, icon, machineDot, newPiProject, openSpawnedRemoteSession, restoreConversation, roleStateLabel, selectArchivedSession, selectChat, selectSession } from "./shell.js";
-import { NO_PROJECT, roleName, roleRuns, targetsFor, workModel } from "./sidebar-model.js";
+import { roleName, roleRuns, targetsFor, workModel } from "./sidebar-model.js";
 import { setHTML, store } from "./store.js";
 
 function timeValue(value) {
@@ -192,7 +192,7 @@ class PiBrowsePanel extends HTMLElement {
     if (act === "machine-new") {
       const device = t.dataset.device;
       this.close();
-      openNew({ project: NO_PROJECT, target: `machine:${device}` });
+      openNew({ project: null, target: `machine:${device}` });
       return;
     }
 

@@ -3,7 +3,7 @@ import { activeOperations, beginOperation, completeOperation, operationForScope,
 import { setHTML, store, toast } from "./store.js";
 import { hasChoices, openNew } from "./new-panel.js";
 import { openBrowse } from "./browse-panel.js";
-import { CLUSTER, chatGroups, colorsFor, itemState, MACHINE_COLORS, machineColors, PROJECT_COLORS, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
+import { CLUSTER, chatGroups, colorsFor, itemState, MACHINE_COLORS, machineColors, primeProjectOf, primeSessionsOf, PROJECT_COLORS, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
 
@@ -115,7 +115,9 @@ export function machineDot(device) {
 }
 const colorClass = (index, size) => `kc-${index % size} ${index >= size ? "split" : ""}`;
 function machineColorClass(device) {
-  const online = store.machine(device)?.online !== false && !!store.machine(device);
+  const m = store.machine(device);
+  const hasLive = (store.state.remoteSessions || []).some(r => r.device === device);
+  const online = (!!m && m.online !== false) || hasLive;
   return `${colorClass(machineColors(store.state).get(device) ?? 0, MACHINE_COLORS)} ${online ? "online" : "offline"}`;
 }
 /** What a category's heading opens: the same as its chip in the other view. */
@@ -197,11 +199,40 @@ export function activePrimeForSession(sessionId, project = null) {
   if (!primes.length || !project) return null;
   for (const prime of primes) {
     const name = prime.project || prime.name || prime.agent;
-    if (name && (project.group === name || project.id === `pp-${name}` || project.name === name)) {
-      return { prime: { ...prime, agent: prime.agent || prime.name || name }, kind: "session" };
+    if (name && (project.group === name || project.id === `pp-${name}` || project.name === name || project.workspace === name)) {
+      const node = sessionId ? findNode(project.sessions, sessionId) : null;
+      const kind = node?.agentKind === "conversation" ? "conversation" : node?.agentKind === "run" ? "run" : "session";
+      return { prime: { ...prime, agent: prime.agent || prime.name || name }, kind };
     }
   }
   return null;
+}
+
+const primeOpensInFlight = new Set();
+/** Opens a prime's single persistent `conversation` session, creating it if it doesn't exist yet. */
+export async function openPrimeConversation(agent) {
+  if (!agent || primeOpensInFlight.has(agent)) return;
+  const { conversation } = primeSessionsOf(store.state, agent);
+  if (conversation) {
+    selectSession(conversation.pid, conversation.id, { showOperation: true });
+    return;
+  }
+  const proj = primeProjectOf(store.state, agent);
+  if (!proj) {
+    store.set({ primePanelAgent: agent, drawerOpen: false });
+    return;
+  }
+  primeOpensInFlight.add(agent);
+  try {
+    const res = await api.newProjectSession(proj.id, { agent, kind: "conversation", name: agent });
+    await refreshState().catch(() => {});
+    if (res?.id) selectSession(res.projectId || proj.id, res.id, { showOperation: true });
+    else store.set({ primePanelAgent: agent, drawerOpen: false });
+  } catch (err) {
+    store.setError(`Could not open ${agent}: ${err.message || err}`);
+  } finally {
+    primeOpensInFlight.delete(agent);
+  }
 }
 
 export const roleStateLabel = role => ({ none: "Not started yet", sleeping: "Asleep", starting: "Starting", running: "Awake", conflict: "Unavailable" })[role.state] || role.state;
@@ -723,6 +754,7 @@ class PiSidebar extends HTMLElement {
     else if (act === "machine-history") store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" }, drawerOpen: false });
     else if (act === "role-details") store.set({ rolePanel: t.dataset.id, drawerOpen: false });
     else if (act === "cluster") store.set({ view: "settings", settingsCategory: "workers", drawerOpen: false });
+    else if (act === "open-prime") { e.stopPropagation(); void openPrimeConversation(t.dataset.agent); }
     else if (act === "prime-panel") { e.stopPropagation(); store.set({ primePanelAgent: t.dataset.agent, drawerOpen: false }); }
   }
 
@@ -988,10 +1020,9 @@ class PiSidebar extends HTMLElement {
     const metaOf = item => item.device || "";
     const matching = (name, items) => !q || fuzzyMatch(name, q) ? items : items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q));
     for (const p of primes) {
-      const items = matching(p.name, p.items);
-      if (q && !items.length && !fuzzyMatch(p.name, q)) continue;
-      if (!q && !items.length) continue;
-      this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: "project prime", items, state: rollupState([p, ...p.items]), count: items.length || "", q, metaOf });
+      if (q && !fuzzyMatch(p.name, q) && !p.items.some(item => fuzzyMatch(item.title, q))) continue;
+      if (!q && !p.conversation) continue;
+      out.push(this.primeRow(p));
     }
     for (const p of projects) {
       const items = matching(p.name, p.items);
@@ -1009,21 +1040,22 @@ class PiSidebar extends HTMLElement {
     const metaOf = item => item.project || "";
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
-      this.groupRows(out, { key: `machine:${m.device}`, target: { device: m.device }, label: m.device, kind: "machine", items: m.items, count: m.online ? m.items.length : "offline", metaOf });
+      const count = m.hostOnline ? m.items.length : `${m.items.length} · host offline`;
+      this.groupRows(out, { key: `machine:${m.device}`, target: { device: m.device }, label: m.device, kind: "machine", items: m.items, count, metaOf });
     }
+  }
+
+  primeRow(p) {
+    const s = store.state;
+    const status = itemState(p);
+    const activePrime = s.view === "chat" && store.inProject() ? activePrimeForSession(s.sessionId, store.project())?.prime?.agent : null;
+    const active = activePrime === p.name || s.primePanelAgent === p.name;
+    return `<div class="row-wrap"><div class="row conversation prime ${status} ${active ? "active" : ""}" role="button" tabindex="0" ${active ? `aria-current="true"` : ""} data-act="open-prime" data-agent="${esc(p.name)}" title="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="row-body"><span class="lbl">${esc(p.name)}</span></span></div></div>`;
   }
 
   renderPrimes(out, primes) {
     if (!primes.length) { out.push(`<div class="side-empty">No primes configured.</div>`); return; }
-    for (const p of primes) {
-      if (p.items.length) {
-        const lead = p.waiting && !p.items.some(item => item.waiting) ? "waiting" : rollupState([p, ...p.items]);
-        this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: "project prime", items: p.items, state: lead, count: p.items.length });
-      } else {
-        const status = itemState(p);
-        out.push(`<div class="row-wrap"><div class="row conversation prime ${status} ${store.state.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="row-body"><span class="lbl">${esc(p.name)}</span></span></div></div>`);
-      }
-    }
+    for (const p of primes) out.push(this.primeRow(p));
   }
 
   renderWorkersRoom(out, workers, roles) {
