@@ -59,6 +59,8 @@ test("createPrimeDmHub syncs peers, routes outbound/local/inbound DMs, and enfor
 
   assert.equal(ws.sent[0].op, "sync_peers");
   assert.deepEqual(ws.sent[0].peers.map(p => p.address), ["pi:labrat", "pi:secretary"]);
+  // The relay rejects the whole sync if any key has other characters (hub.go sessionKeyPattern).
+  for (const p of ws.sent[0].peers) assert.match(p.sessionKey, /^[A-Za-z0-9_-]{1,128}$/);
 
   // Relay pushes remote peers (including a one-way worker:labrat duplicate that should be hidden).
   ws.receive({
@@ -107,6 +109,7 @@ test("createPrimeDmHub syncs peers, routes outbound/local/inbound DMs, and enfor
   const outFrame = ws.sent.at(-1);
   assert.equal(outFrame.op, "send");
   assert.equal(outFrame.from, "pi:secretary");
+  assert.match(outFrame.fromSessionKey, /^[A-Za-z0-9_-]{1,128}$/);
   assert.equal(outFrame.to, "mac/pi:swarm");
   ws.receive({ op: "send_ack", reqId: outFrame.reqId, messageId: outFrame.messageId, ok: true, sentTo: "mac/pi:swarm", status: "submitted" });
   const remoteRes = await sendPromise;
@@ -115,14 +118,31 @@ test("createPrimeDmHub syncs peers, routes outbound/local/inbound DMs, and enfor
   assert.equal(remoteBody.ok, true);
   assert.equal(remoteBody.sent_to, "mac/pi:swarm");
 
-  // Inbound DM from a Mac session delivers to secretary and sends deliver_ack.
-  ws.receive({ op: "deliver", messageId: "m_in_1", from: "mac/pi:swarm", to: "pi:secretary", text: "Merged!" });
+  // Inbound DM, in the relay's deliverFrame shape: acked by deliveryId, then reported as a receipt.
+  const inbound = {
+    op: "deliver", deliveryId: "d1", messageId: "m_in_1", fromHost: "mac", fromAddress: "mac/pi:swarm",
+    fromSessionKey: "key1", to: "pi:secretary", toSessionKey: "prime-secretary", text: "Merged!",
+  };
+  ws.receive(inbound);
+  assert.deepEqual(ws.sent.at(-1), { op: "deliver_ack", deliveryId: "d1", ok: true });
   await new Promise(r => setImmediate(r));
   assert.equal(delivered.length, 2);
   assert.equal(delivered[1].name, "secretary");
   assert.equal(delivered[1].from, "mac/pi:swarm");
-  assert.equal(ws.sent.at(-1).op, "deliver_ack");
-  assert.equal(ws.sent.at(-1).ok, true);
+  assert.deepEqual(ws.sent.at(-1), {
+    op: "receipt", toHost: "mac", toAddress: "pi:swarm", toSessionKey: "key1",
+    fromPeer: "pi:secretary", messageId: "m_in_1", status: "delivered",
+  });
+
+  // A repeat after a lost ack is acked again but not delivered again.
+  ws.receive({ ...inbound, deliveryId: "d2" });
+  assert.deepEqual(ws.sent.at(-1), { op: "deliver_ack", deliveryId: "d2", ok: true });
+  await new Promise(r => setImmediate(r));
+  assert.equal(delivered.length, 2);
+
+  // A sender that doesn't match its host is refused.
+  ws.receive({ ...inbound, deliveryId: "d3", messageId: "m_in_2", fromAddress: "tau/pi:swarm" });
+  assert.equal(ws.sent.at(-1).ok, false);
 
   hub.stop();
 });

@@ -9,7 +9,12 @@ import { tokenMatches } from "./token.js";
 
 const MAX_TEXT = 32_000;
 const QUEUE_MODES = new Set(["off", "blip", "always"]);
+const MAX_SEEN = 512;
+const SENDER_RE = /^[a-z0-9][a-z0-9-]{0,31}\/(?:pi|cc):[\w.-]{1,128}$/;
 const TARGET_RE = /^[a-z0-9][a-z0-9-]{0,31}\/(?:pi|cc):[\w.-]{1,128}$|^worker:[a-z0-9][a-z0-9-]{0,62}(?::[A-Za-z0-9_-]{8,128})?$/;
+
+// The relay accepts only [A-Za-z0-9_-] in session keys.
+const sessionKeyFor = primeName => `prime-${primeName}`;
 
 /** Deterministic per-Prime bearer token so running sandboxes keep working across workspaced restarts. */
 export function tokenForPrime(secret, primeName) {
@@ -74,6 +79,8 @@ export function createPrimeDmHub({
   let remotePeers = [];
   const pending = new Map(); // reqId -> { resolve, timer }
   const recent = new Map(); // primeName -> timestamps in last 60s
+  const seen = new Set(); // fromHost/messageId already accepted
+  const lines = new Map(); // primeName -> the delivery its next DM waits for, to keep order
 
   const primeNames = () => [...new Set((getPrimeNames?.() || []).filter(n => validName(n)))].sort();
 
@@ -100,7 +107,7 @@ export function createPrimeDmHub({
       address: `pi:${name}`,
       name,
       kind: "pi",
-      sessionKey: `prime:${name}`,
+      sessionKey: sessionKeyFor(name),
       displayName: name,
     }));
     sendFrame({ op: "sync_peers", peers });
@@ -114,24 +121,51 @@ export function createPrimeDmHub({
     }
   }
 
-  async function handleDeliver(msg) {
-    const messageId = String(msg?.messageId || "");
-    const to = String(msg?.to || "");
-    const from = String(msg?.from || "");
-    const text = String(msg?.text || "");
+  function handleDeliver(msg) {
+    const messageId = String(msg.messageId || "");
+    const from = String(msg.fromAddress || "");
+    const fromHost = String(msg.fromHost || "");
+    const to = String(msg.to || "");
+    const text = String(msg.text || "");
     const primeName = to.startsWith("pi:") ? to.slice(3) : "";
-    if (!primeName || !primeNames().includes(primeName) || !deliverToPrime) {
-      sendFrame({ op: "deliver_ack", messageId, ok: false, error: "unknown prime", retryable: false });
+    const ack = result => sendFrame({ op: "deliver_ack", deliveryId: msg.deliveryId, ...result });
+    if (!messageId || !text || !SENDER_RE.test(from) || !from.startsWith(`${fromHost}/`)) {
+      ack({ ok: false, retryable: false, error: "Invalid delivery" });
       return;
     }
-    try {
-      await deliverToPrime(primeName, { from, text, messageId });
-      sendFrame({ op: "deliver_ack", messageId, ok: true });
-    } catch (err) {
-      const msgText = String(err?.message || err).slice(0, 180);
-      log(`workspaced: prime DM ${messageId} to ${primeName} failed: ${JSON.stringify(msgText)}`);
-      sendFrame({ op: "deliver_ack", messageId, ok: false, error: msgText, retryable: true });
+    if (!primeNames().includes(primeName) || !deliverToPrime) {
+      ack({ ok: false, retryable: false, error: "Unknown prime" });
+      return;
     }
+    // Waking a Prime outlasts the relay's 5s ack timeout, so acknowledge on receipt and report the
+    // outcome as a receipt. The relay repeats a DM whose ack was lost; never deliver it twice.
+    ack({ ok: true });
+    const key = `${fromHost}/${messageId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value);
+
+    const receipt = status => sendFrame({
+      op: "receipt",
+      toHost: fromHost,
+      toAddress: from.slice(fromHost.length + 1),
+      toSessionKey: String(msg.fromSessionKey || ""),
+      fromPeer: to,
+      messageId,
+      status,
+    });
+    const run = (lines.get(primeName) || Promise.resolve()).then(async () => {
+      try {
+        await deliverToPrime(primeName, { from, text, messageId });
+        receipt("delivered");
+      } catch (err) {
+        log(`workspaced: prime DM ${JSON.stringify(messageId)} to ${primeName} failed: ${JSON.stringify(String(err?.message || err).slice(0, 180))}`);
+        receipt("dropped");
+      } finally {
+        if (lines.get(primeName) === run) lines.delete(primeName);
+      }
+    });
+    lines.set(primeName, run);
   }
 
   function handleFrame(raw) {
@@ -153,7 +187,7 @@ export function createPrimeDmHub({
         });
       }
     } else if (msg.op === "deliver") {
-      void handleDeliver(msg);
+      handleDeliver(msg);
     } else if (msg.op === "error") {
       log(`workspaced: switchboard relay error: ${JSON.stringify(String(msg.error || "").slice(0, 200))}`);
     }
@@ -238,7 +272,7 @@ export function createPrimeDmHub({
       reqId,
       messageId,
       from: `pi:${fromPrime}`,
-      fromSessionKey: `prime:${fromPrime}`,
+      fromSessionKey: sessionKeyFor(fromPrime),
       to: target,
       toSessionKey: "",
       text: body,
