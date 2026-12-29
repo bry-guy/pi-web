@@ -63,6 +63,12 @@ export function primeSessionsOf(s, name) {
   return { conversation, ephemeral };
 }
 
+/** What an item is waiting on. Marking it read hides it until this changes. */
+export function inboxSignature(item) {
+  if (!item.waiting && !item.ask) return "";
+  return `${item.ask?.ask_id || ""}|${item.waiting ? item.waitingDialog || "waiting" : ""}`;
+}
+
 /**
  * Every open session, seen two ways: by what it is about (primes, projects, then standalone) and by where it runs (machines,
  * then workers). `workers` are the roles whose worker is awake; their runs are
@@ -243,19 +249,39 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
     unread: !!s.unread?.[c.id],
     waiting: false,
   }));
+  // An ask that names a session belongs to that session's row; the others get their own.
+  const asks = s.primeAsks || [];
+  const everyone = [...allItems, ...chatItems];
+  const byId = new Map(everyone.map(item => [item.id, item]));
+  for (const ask of asks) {
+    const item = byId.get(ask.target?.session_id || ask.target?.sessionId);
+    if (item) item.ask = ask;
+  }
+  for (const todo of s.todos || []) if (byId.has(todo.id)) byId.get(todo.id).todo = true;
   const isNeedsYou = item => !!(item.waiting || item.unread);
+  const inInbox = item => !!(item.todo || item.unread || (inboxSignature(item) && s.dismissed?.[item.id] !== inboxSignature(item)));
   const active = allItems.filter(item => isNeedsYou(item) || item.streaming).sort((a, b) => isNeedsYou(b) - isNeedsYou(a));
   const needsSeen = new Set();
   const needsYou = [];
-  for (const item of [...allItems, ...chatItems]) {
-    if (!isNeedsYou(item) || needsSeen.has(item.id)) continue;
+  for (const item of everyone) {
+    if (!inInbox(item) || needsSeen.has(item.id)) continue;
     needsSeen.add(item.id);
     needsYou.push(item);
   }
   for (const p of primes) {
-    if (p.waiting && !p.items.some(item => item.waiting)) {
-      needsYou.push({ id: `prime:${p.name}`, kind: "prime-run", prime: p.name, title: p.name, waiting: true, updatedAt: p.updatedAt || "" });
+    if (p.waiting && !p.items.some(item => item.waiting) && !asks.some(ask => ask.prime === p.name)) {
+      const row = { id: `prime:${p.name}`, kind: "prime-run", prime: p.name, title: p.name, waiting: true, updatedAt: p.updatedAt || "" };
+      if (inInbox(row)) needsYou.push(row);
     }
+  }
+  for (const ask of asks) {
+    if (byId.has(ask.target?.session_id || ask.target?.sessionId)) continue;
+    const row = { id: `ask:${ask.ask_id}`, kind: "ask", ask, prime: ask.prime, title: ask.subject || ask.prime || "Question", project: ask.prime, waiting: true, updatedAt: ask.updated_at || ask.created_at || "" };
+    if (inInbox(row)) needsYou.push(row);
+  }
+  // Flagged, but not open anywhere right now: its machine is asleep or the session was closed.
+  for (const todo of s.todos || []) {
+    if (!byId.has(todo.id)) needsYou.push({ ...todo, closed: true, todo: true, updatedAt: todo.at || "" });
   }
   needsYou.sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
 

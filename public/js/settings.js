@@ -5,6 +5,7 @@ import { esc, icon } from "./shell.js";
 import { disablePush, enablePush, setPushMode, testPush } from "./push.js";
 import { operationFeedback, workerErrorMessage } from "./panel-utils.js";
 import { Usage } from "./usage.js";
+import { Diagnostics } from "./diagnostics.js";
 import { workerAction as runWorkerAction, workerCard } from "./workers.js";
 
 
@@ -19,6 +20,7 @@ const CATEGORIES = [
   ["defaults", "Defaults"],
   ["notifications", "Notifications"],
   ["appearance", "Appearance"],
+  ["diagnostics", "Diagnostics"],
 ];
 // Pages under a category: not in the list, and their Back returns to the parent.
 const SUBPAGES = { extensions: ["pi", "Extensions"], skills: ["pi", "Skills"] };
@@ -32,8 +34,7 @@ const WORKERS_POLL_MS = 5_000;
 // #settings is the category list; #settings/<category> is one page.
 export function settingsRoute(hash) {
   const match = /^#settings(?:\/([a-z]+))?$/.exec(hash);
-  // Diagnostics moved into Pi; keep old links working.
-  const id = match?.[1] === "diagnostics" ? "pi" : match?.[1];
+  const id = match?.[1];
   return match ? { view: "settings", settingsCategory: CATEGORY_IDS.has(id) ? id : null } : null;
 }
 const settingsHash = (open, category) => !open ? "" : category ? `#settings/${category}` : "#settings";
@@ -42,6 +43,7 @@ class PiSettings extends HTMLElement {
   connectedCallback() {
     this.feedback = null;
     this.usage = new Usage(() => this.render());
+    this.diagnostics = new Diagnostics(() => this.render());
     this.drafts = new Map();
     this.detailsOpen = new Map();
     this.workerResults = null;
@@ -104,6 +106,7 @@ class PiSettings extends HTMLElement {
     clearInterval(this.workersTimer);
     this.workersTimer = null;
     this.usage.stop();
+    this.diagnostics.stop();
   }
   // Opening pushes a history entry, moving between pages replaces it, and closing
   // goes back over it, so Back leaves Settings in one step.
@@ -725,6 +728,8 @@ class PiSettings extends HTMLElement {
   render() {
     if (store.state.view === "settings" && store.state.settingsCategory === "usage") void this.usage.load();
     else this.usage.stop();
+    if (store.state.view === "settings" && store.state.settingsCategory === "diagnostics") this.diagnostics.start();
+    else this.diagnostics.stop();
     if (store.state.view !== "settings" && !store.state.settingsCategory) {
       this.syncWorkers();
       return;
@@ -743,6 +748,7 @@ class PiSettings extends HTMLElement {
       defaults: () => this.defaultsPage(),
       notifications: () => this.notificationsPage(),
       appearance: () => this.appearancePage(),
+      diagnostics: () => this.diagnostics.html(),
       extensions: () => this.resourcesPage("extensions"),
       skills: () => this.resourcesPage("skills"),
     };

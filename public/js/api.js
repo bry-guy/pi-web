@@ -75,6 +75,15 @@ export const api = {
   primeCancelRun: id => fetch(`/api/prime-runner/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", headers: JH, body: "{}" }).then(j),
   primeMemory: name => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory`, { cache: "no-store" }).then(j),
   primeMemoryTopic: (name, slug) => fetch(`/api/prime-runner/primes/${encodeURIComponent(name)}/memory/topics/${encodeURIComponent(slug)}`, { cache: "no-store" }).then(j),
+  primeAsks: (query = "") => fetch(`/api/prime-runner/asks${query}`, { cache: "no-store" }).then(j),
+  decideAsk: (id, choice, note = "") => fetch(`/api/prime-runner/asks/${encodeURIComponent(id)}/decide`, { method: "POST", headers: JH, body: JSON.stringify({ choice, note }) }).then(j),
+  setTodo: todo => fetch(`/api/inbox/todos/${encodeURIComponent(todo.id)}`, { method: "PUT", headers: JH, body: JSON.stringify(todo) }).then(j),
+  clearTodo: id => fetch(`/api/inbox/todos/${encodeURIComponent(id)}`, { method: "DELETE" }).then(j),
+  diagnostics: () => fetch("/api/diagnostics", { cache: "no-store" }).then(j),
+  memBriefs: () => fetch("/api/mem/briefs?limit=30", { cache: "no-store" }).then(j),
+  memBrief: id => fetch(`/api/mem/briefs/${encodeURIComponent(id)}`, { cache: "no-store" }).then(j),
+  memSearch: q => fetch(`/api/mem/search?q=${encodeURIComponent(q)}`, { cache: "no-store" }).then(j),
+  memTurn: id => fetch(`/api/mem/turns/${encodeURIComponent(id)}`, { cache: "no-store" }).then(j),
   newProject: body => fetch("/api/projects", { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),
   machines: () => fetch("/api/machines", { cache: "no-store" }).then(j),
   roleModels: (project, role) => fetch(`/api/roles/models?${new URLSearchParams({ project, role })}`, { cache: "no-store" }).then(j),
@@ -188,8 +197,10 @@ export async function refreshPrimes({ force = false } = {}) {
   if (primesRefreshPromise) return primesRefreshPromise;
   const request = (async () => {
     try {
-      const ov = await api.primeRunnerOverview();
+      const [ov, pending] = await Promise.all([api.primeRunnerOverview(), api.primeAsks().catch(() => null)]);
       lastPrimesFetchAt = Date.now();
+      const asks = Array.isArray(pending?.asks) && !pending.error ? pending.asks : null;
+      if (asks && JSON.stringify(asks) !== JSON.stringify(store.state.primeAsks)) store.set({ primeAsks: asks });
       if (!ov?.configured) {
         if (lastPrimesKey !== "off") {
           lastPrimesKey = "off";
@@ -262,6 +273,8 @@ function applyState(s) {
     endedChats: s.endedChats || [],
     remoteSessions: s.remoteSessions || [],
     remoteMachines: s.remoteMachines || [],
+    todos: s.todos || [],
+    memAvailable: !!s.memAvailable,
     ...(Array.isArray(s.primes) ? { primes: s.primes } : {}),
     buildId: s.buildId || null,
     startedAt: s.startedAt || null,
@@ -294,6 +307,7 @@ function applyState(s) {
     transcript.streaming = !!remote.streaming;
   }
   store.noteFinished({ refresh: true });
+  store.forgetAnswered();
   store.notify("transcript");
 }
 
@@ -658,6 +672,10 @@ function applyUiEvent(evt) {
     completeOperationSnapshot(evt.operation);
     return true;
   }
+  if (evt.type === "inbox_todos") {
+    store.set({ todos: Array.isArray(evt.todos) ? evt.todos : [] });
+    return true;
+  }
   if (evt.type === "remote_machines") {
     store.set({ remoteMachines: Array.isArray(evt.machines) ? evt.machines : [] });
     return true;
@@ -691,6 +709,7 @@ function applyUiEvent(evt) {
     } else if (activeRemoteId && !prevOnline && activeNext) {
       void openTranscript(activeRemoteId, { scrollToLatest: false });
     }
+    store.forgetAnswered();
     return true;
   }
   return false;

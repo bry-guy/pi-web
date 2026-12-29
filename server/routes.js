@@ -43,6 +43,9 @@ import { register as registerLifecycle } from "./routes/lifecycle.js";
 import { register as registerBranches } from "./routes/branches.js";
 import { register as registerSettings } from "./routes/settings.js";
 import { register as registerMemory } from "./routes/memory.js";
+import { register as registerMem } from "./routes/mem.js";
+import { createTodos, register as registerInbox } from "./routes/inbox.js";
+import { register as registerDiagnostics } from "./routes/diagnostics.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
 import { registerMachineLoginRoutes } from "./machine-login.js";
 import { createUsage, registerUsageRoute } from "./usage.js";
@@ -63,8 +66,9 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   const githubFlows = new GitHubDeviceFlowManager(github);
   const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, { hub });
   const remote = remoteWorkspacesFromEnv(process.env, { hub, sup });
+  const todos = createTodos({ hub });
   const deps = {
-    remote, remoteSessions, sup, extensionUi, hub, github, githubFlows, authFlows, guardedWorkspaceSessions,
+    todos, remote, remoteSessions, sup, extensionUi, hub, github, githubFlows, authFlows, guardedWorkspaceSessions,
     streamSSE, fs, execFile, path, ws, API_CAPABILITIES, API_CONTRACT_VERSION, BUILD_ID,
     chatsDir, loadBindings, loadConfig, newId, normalizeHookSets, normalizeHooks, normalizePiConfig,
     normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath,
@@ -116,6 +120,9 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerMemory(api, deps);
   const primeRunner = injectedPrimeRunner !== undefined ? injectedPrimeRunner : primeRunnerClientFromEnv(process.env);
   registerPrimeRunnerRoutes(api, { primeRunner, remote });
+  registerMem(api);
+  registerInbox(api, { hub, todos });
+  registerDiagnostics(api, { remote, remoteSessions, primeRunner });
 
   return api;
 }

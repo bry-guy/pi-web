@@ -21,6 +21,8 @@ Web creates the chats worker with the first chat. Chats that web ran itself befo
 | `PI_WEB_PRESTART_COMMAND` | unset | Shell run before start, e.g. fetching dotfiles or seeding `config.json` (120 s limit) |
 | `PI_SYNC_SERVER_URL` | unset | Optional [pi-sync](https://github.com/bry-guy/pi-sync) server |
 | `PI_WEB_PRIME_RUNNER_URL` | unset | Optional [prime-runner](https://github.com/bry-guy/prime-runner) service URL for the Primes panel |
+| `PI_WEB_DMS_RELAY_URL` | unset | Optional Switchboard relay; its `/healthz` is shown in Settings → Diagnostics |
+| `PI_WEB_MEM_BIN` | `mem` | The [mem](https://github.com/bry-guy/mem) CLI. The mem view shows only when it is installed on the web server |
 | `PI_WEB_PRIME_RUNNER_TOKEN` / `PRIME_RUNNER_TOKEN` | unset | Bearer token forwarded to `prime-runner` when set |
 
 Everything else (default model, Pi profile and packages, repository source) is in **Settings** or [`config.json`](configuration.md).

@@ -10,6 +10,8 @@ import "./new-panel.js";
 import "./browse-panel.js";
 import { settingsRoute } from "./settings.js";
 import "./files.js";
+import "./inbox.js";
+import "./mem-view.js";
 import "./repo-picker.js";
 import "./app.js";
 import { connectSSE, openTranscript, paintCachedState, refreshPrimes, refreshState, resumeConnection } from "./api.js";

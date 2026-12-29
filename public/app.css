@@ -2263,3 +2263,53 @@ aside.rail.rail-collapsed .rail-pane { display: none; }
   .row-wrap.swipe-armed::after { color: var(--surface); }
   .row.conversation.swiping { position: relative; z-index: 1; }
 }
+
+/* ---------- Inbox detail, mem, Diagnostics: plain text and hairlines, no cards ---------- */
+pi-inbox, pi-mem { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.reading { max-width: 720px; margin: 0 auto; padding: 28px 24px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.reading p { margin: 0 0 14px; }
+.reading h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; line-height: 1.35; }
+.reading h3, .diagnostics h3 { margin: 26px 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.reading ul { margin: 0; padding-left: 18px; }
+.reading li + li { margin-top: 6px; }
+.reading-muted, .reading-empty { color: var(--muted); font-size: 13.5px; }
+.reading-empty { text-align: center; padding-top: 18vh; }
+.inbox-question { font-weight: 500; white-space: pre-wrap; }
+.inbox-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.inbox-question ~ .inbox-last { margin-top: 20px; color: var(--muted); }
+.inbox-reply { display: flex; align-items: flex-end; gap: 10px; width: 100%; max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: 10px 24px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hairline); }
+.inbox-reply[hidden] { display: none; }
+.inbox-reply textarea { flex: 1; min-width: 0; max-height: 40vh; field-sizing: content; padding: 7px 0; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: 15px/1.45 var(--sans); }
+.todo-flag { color: var(--orange); }
+
+.mem-search { width: 100%; box-sizing: border-box; padding: 6px 0 12px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; outline: 0; background: transparent; color: var(--text); font: 16px var(--sans); }
+.mem-search:focus { border-bottom-color: var(--muted); }
+.mem-search[hidden] { display: none; }
+.mem-body > .reading-muted { padding-top: 16px; }
+.reading-row { border-bottom: 1px solid var(--hairline); }
+.reading-row:last-child { border-bottom: 0; }
+.reading-row > button, .reading-row > summary, div.reading-row:not(:has(> button)) { display: block; width: 100%; box-sizing: border-box; padding: 12px 0; font: inherit; text-align: left; color: inherit; }
+.reading-row > button { border: 0; background: transparent; cursor: pointer; }
+.reading-row > summary { list-style: none; cursor: pointer; }
+.reading-row > summary::-webkit-details-marker { display: none; }
+.reading-row > p { margin: 0 0 14px; color: var(--muted); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.reading-row-title { min-width: 0; font-size: 14.5px; font-weight: 500; }
+.reading-row-meta { flex-shrink: 0; font-size: 12.5px; color: var(--muted); }
+.reading-row-meta.warn { color: var(--orange); }
+.reading-row-sub { display: block; font-size: 13px; color: var(--muted); }
+.reading-excerpt { max-height: 50vh; margin: 0 0 14px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.55 var(--sans); color: var(--muted); }
+.reading-back, .reading-link { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.reading-back { display: flex; align-items: center; gap: 4px; min-height: 32px; margin: 0 0 12px -4px; font-size: 13.5px; }
+.reading-back .icon { width: 16px; height: 16px; }
+.reading-link { color: var(--accent); }
+.row .inbox-read:hover, .row .inbox-read:focus-visible { color: var(--green); }
+@media (max-width: 760px) {
+  .reading { padding: 20px 16px; }
+  .inbox-reply { padding-inline: 16px; }
+  .inbox-reply textarea { font-size: 16px; }
+  .room-util { flex-wrap: wrap; }
+  .room-util .room-btn[hidden] { display: none; }
+  .row-wrap.swipe-close:has(.inbox-read)::after { content: "Read"; }
+  .row-wrap.swipe-armed:has(.inbox-read) { background: var(--green); }
+}

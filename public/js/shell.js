@@ -6,6 +6,7 @@ import { openBrowse } from "./browse-panel.js";
 import { CLUSTER, chatGroups, colorsFor, itemState, MACHINE_COLORS, machineColors, primeProjectOf, primeSessionsOf, PROJECT_COLORS, roleName, rollupState, runTitle, workModel } from "./sidebar-model.js";
 import { launchSetup } from "./panel-utils.js";
 import { openChatsMenu, openProjectMenu } from "./project-menu.js";
+import { inboxPreview, isTodo, markInboxRead, openInboxItem, setTodo } from "./inbox.js";
 
 export const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export const mobile = () => matchMedia("(max-width: 760px)").matches;
@@ -67,6 +68,7 @@ export const icon = name => {
     download: '<path d="M10 3.5v9"/><path d="m6.5 9.5 3.5 3.5 3.5-3.5"/><path d="M4 15.5h12"/>',
     externalLink: '<path d="M11.5 4H16v4.5"/><path d="M16 4 9.5 10.5"/><path d="M14 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V7.5A1.5 1.5 0 0 1 5 6h3.5"/>',
     inbox: '<path d="M3 11.5 5 4h10l2 7.5V16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4.5Z"/><path d="M3 11.5h4l1.5 2h3l1.5-2h4"/>',
+    memory: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H16v12H5.5A1.5 1.5 0 0 0 4 17.5v-12Z"/><path d="M4 17.5A1.5 1.5 0 0 0 5.5 19H16v-3"/>',
     machines: '<rect x="3" y="4" width="14" height="9.5" rx="1.5"/><path d="M1.5 16h17"/>',
     projects: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H8l1.6 2h5.9A1.5 1.5 0 0 1 17 7.5v7A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5v-9Z"/>',
     primes: '<path d="M10 2.5 16.5 10 10 17.5 3.5 10 10 2.5Z"/>',
@@ -683,6 +685,14 @@ class PiSidebar extends HTMLElement {
       void closeConversation(t.dataset.id, t.dataset.kind);
       return;
     }
+    if (act === "inbox-read") {
+      e.stopPropagation();
+      const item = store.inboxItems.find(entry => entry.id === t.dataset.id);
+      if (item) markInboxRead(item);
+      return;
+    }
+    if (act === "inbox-item") { store.set({ view: "inbox", inboxItem: t.dataset.id, drawerOpen: false }); return; }
+    if (act === "mem") { store.set({ view: "mem", drawerOpen: false }); return; }
     if (act === "collapse") {
       e.preventDefault();
       e.stopPropagation();
@@ -801,7 +811,7 @@ class PiSidebar extends HTMLElement {
     if (this.dataset.layout !== "rail") {
       this.dataset.layout = "rail";
       const rooms = [
-        ["inbox", "Needs you", "inbox"],
+        ["inbox", "Inbox", "inbox"],
         ["machines", "Machines", "machines"],
         ["projects", "Projects", "projects"],
         ["primes", "Primes", "primes"],
@@ -817,6 +827,7 @@ class PiSidebar extends HTMLElement {
           <div class="room-group">${rooms.slice(3).map(roomBtn).join("")}</div>
           <div class="room-spacer" aria-hidden="true"></div>
           <div class="room-util">
+            <button type="button" class="room-btn" data-act="mem" title="Past sessions (mem)" aria-label="Past sessions" hidden>${icon("memory")}<span class="room-util-label">Past sessions</span></button>
             <button type="button" class="room-btn" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}<span class="room-util-label">Settings</span></button>
           </div>
         </nav>
@@ -918,18 +929,18 @@ class PiSidebar extends HTMLElement {
   }
 
   /** One conversation: calm, chip-free row. Context chips belong in the chat header bar, not the sidebar. */
-  conversationRow(item, { nested = false, meta = "", sub = "" } = {}) {
+  conversationRow(item, { nested = false, meta = "", sub = "", inbox = false } = {}) {
     const s = store.state;
-    const act = { remote: "remote-row", session: "session-row", chat: "chat-row", "prime-run": "prime-panel" }[item.kind];
-    const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
+    const act = inbox ? "inbox-item" : { remote: "remote-row", session: "session-row", chat: "chat-row", "prime-run": "prime-panel" }[item.kind];
+    const selected = inbox && s.view === "inbox" ? item.id === s.inboxItem : s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
     const closing = closesInFlight.has(item.id);
     const state = itemState(item);
     const dot = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state];
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
     return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${sub ? "has-sub" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${item.prime ? `data-agent="${esc(item.prime)}"` : ""} title="${esc([item.title, item.project, item.tag].filter(Boolean).join(" · "))}">
-      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="row-body"><span class="lbl">${esc(item.title)}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ""}</span>${meta ? `<span class="row-meta">${esc(meta)}</span>` : ""}
-      ${item.kind === "prime-run" ? "" : `<button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>`}
+      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="row-body"><span class="lbl">${inbox && item.todo ? `<span class="todo-flag" title="To do">⚑</span> ` : ""}${esc(item.title)}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ""}</span>${meta ? `<span class="row-meta">${esc(meta)}</span>` : ""}
+      ${inbox ? `<button class="row-close inbox-read" data-act="inbox-read" data-id="${esc(item.id)}" title="Mark read" aria-label="Mark ${esc(item.title)} read">${icon("check")}</button>` : item.kind === "prime-run" ? "" : `<button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>`}
     </div></div>`;
   }
 
@@ -965,6 +976,7 @@ class PiSidebar extends HTMLElement {
     }
     this.categories = 0;
     this.needsYouCount = needsYou.length;
+    store.inboxItems = needsYou;
     this.hasMachinesLens = machines.length > 0;
     this.hasPrimes = primes.length > 0;
     this.hasWorkers = roles.length > 0;
@@ -1005,14 +1017,9 @@ class PiSidebar extends HTMLElement {
   }
 
   renderInbox(out, needsYou) {
-    if (!needsYou.length) {
-      out.push(`<div class="side-empty">All caught up.</div>`);
-      return;
-    }
+    if (!needsYou.length) out.push(`<div class="side-empty">All caught up.</div>`);
     for (const item of needsYou) {
-      const sub = item.waitingDialog || (item.waiting ? "Waiting for your answer" : "Unread reply");
-      const meta = item.device || item.project || "";
-      out.push(this.conversationRow(item, { sub, meta }));
+      out.push(this.conversationRow(item, { sub: inboxPreview(item), meta: item.device || item.project || "", inbox: true }));
     }
   }
 
@@ -1113,7 +1120,7 @@ class PiSidebar extends HTMLElement {
 
   renderSides(q) {
     const room = this.room || "projects";
-    const titles = { inbox: "Needs you", machines: "Machines", projects: "Projects", primes: "Primes", workers: "Workers", chats: "Chats" };
+    const titles = { inbox: "Inbox", machines: "Machines", projects: "Projects", primes: "Primes", workers: "Workers", chats: "Chats" };
     const titleEl = this.querySelector(".rail-room-title");
     if (titleEl) titleEl.textContent = q ? "Search" : (titles[room] || "Projects");
     const showChats = room === "chats";
@@ -1131,6 +1138,11 @@ class PiSidebar extends HTMLElement {
       const id = button.dataset.side;
       button.hidden = !visible[id];
       button.setAttribute("aria-pressed", String(!q && id === room));
+    }
+    const mem = this.querySelector(".room-rail [data-act='mem']");
+    if (mem) {
+      mem.hidden = !store.state.memAvailable;
+      mem.setAttribute("aria-pressed", String(store.state.view === "mem"));
     }
     const badge = this.querySelector(".room-badge");
     if (badge) {
@@ -1178,6 +1190,16 @@ class PiHeader extends HTMLElement {
       const { kind, id, label, device } = t.dataset;
       if (kind === "remote") store.set({ confirm: { type: "closeRemote", id, label, device, error: null } });
       else void closeConversation(id, kind);
+    } else if (act === "toggle-todo") {
+      e.stopPropagation();
+      const todo = this.todoTarget();
+      if (!todo) return;
+      const on = !isTodo(todo.id);
+      if (await setTodo(todo, on)) toast(on ? "Added to your Inbox." : "Removed from your Inbox.");
+    } else if (act === "inbox-open" || act === "inbox-read") {
+      e.stopPropagation();
+      const item = store.inboxItems.find(entry => entry.id === store.state.inboxItem);
+      if (item) act === "inbox-open" ? void openInboxItem(item) : markInboxRead(item);
     } else if (act === "machine-details") {
       e.stopPropagation();
       store.set({ machinePanel: { device: t.dataset.device, tab: "history", project: "" } });
@@ -1248,7 +1270,47 @@ class PiHeader extends HTMLElement {
     return `${project.name} · ${context?.branch || "detached HEAD"}`;
   }
 
+  /** The open conversation, as a to do remembers it. */
+  todoTarget() {
+    const s = store.state;
+    if (s.view === "inbox") {
+      const item = store.inboxItems.find(entry => entry.id === s.inboxItem);
+      return item && ["remote", "session", "chat"].includes(item.kind) ? { id: item.id, kind: item.kind, title: item.title, device: item.device || "", project: item.project || "" } : null;
+    }
+    if (s.view !== "chat" || s.archivedSession) return null;
+    const remote = store.remoteSession();
+    if (remote) return { id: remote.id, kind: "remote", title: remote.title, device: remote.device, project: remote.project || "" };
+    const chat = s.chats.find(item => item.id === s.chatId);
+    if (chat) return { id: chat.id, kind: "chat", title: chat.title || "Chat" };
+    const project = store.inProject() ? store.project() : null;
+    const node = project && store.findSession(s.sessionId);
+    return node ? { id: node.id, kind: "session", title: node.title, project: project.group || project.name } : null;
+  }
+
+  menuHtml(label, items) {
+    return `<div class="bar-menu"><button class="ghost-btn" data-act="conversation-menu" title="More" aria-label="More for ${esc(label)}" aria-haspopup="menu" aria-expanded="${!!this.menuOpen}">${icon("more")}</button>${this.menuOpen ? `<div class="bar-menu-list" role="menu">${items.join("")}</div>` : ""}</div>`;
+  }
+
+  /** Inbox and mem: the header names what is shown and carries its actions, so the page below is only text. */
+  renderReading() {
+    const s = store.state;
+    const item = s.view === "inbox" ? store.inboxItems.find(entry => entry.id === s.inboxItem) : null;
+    const title = item ? item.title : s.view === "mem" ? "Past sessions" : "Inbox";
+    const sub = item ? [item.device, item.project].filter(Boolean).join(" · ") : "";
+    const todo = item && this.todoTarget();
+    const open = mobile() ? s.drawerOpen : s.railOpen;
+    setHTML(this, `<header class="bar">
+      <button class="hamburger" data-act="sidebar-toggle" title="${open ? "Collapse sidebar" : "Expand sidebar"}" aria-label="${open ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${open}">${icon("sidebar")}</button>
+      <div class="bar-main"><div class="bar-title"><span>${esc(title)}</span></div>${sub ? `<div class="bar-sub"><span class="workspace-state">${esc(sub)}</span></div>` : ""}</div>
+      ${item ? `<button class="btn btn-secondary btn-sm header-action-btn" data-act="inbox-open">Open</button>${this.menuHtml(title, [
+        todo ? `<button type="button" role="menuitem" data-act="toggle-todo">${isTodo(item.id) ? "Clear to do" : "Mark as to do"}</button>` : "",
+        `<button type="button" role="menuitem" data-act="inbox-read">Mark read</button>`,
+      ])}` : ""}
+    </header>`);
+  }
+
   render() {
+    if (store.state.view === "inbox" || store.state.view === "mem") { this.renderReading(); return; }
     const s = store.state;
     const p = store.project();
     const inProject = store.inProject() && p;
@@ -1344,7 +1406,9 @@ class PiHeader extends HTMLElement {
       : chat ? [canGraduateChat ? item("graduate-chat", "Continue in project…") : "", close("chat", chat.id)]
       : role && node ? [item("role-details", `About ${esc(roleName(role))}`, `data-id="${esc(role.id)}"`), close("session", node.id)]
       : [];
-    const menu = !menuItems.length ? "" : `<div class="bar-menu"><button class="ghost-btn" data-act="conversation-menu" title="More" aria-label="More for ${esc(title)}" aria-haspopup="menu" aria-expanded="${!!this.menuOpen}">${icon("more")}</button>${this.menuOpen ? `<div class="bar-menu-list" role="menu">${menuItems.join("")}</div>` : ""}</div>`;
+    const todo = this.todoTarget();
+    if (todo) menuItems.unshift(item("toggle-todo", isTodo(todo.id) ? "Clear to do" : "Mark as to do"));
+    const menu = menuItems.length ? this.menuHtml(title, menuItems) : "";
     const needsAttn = mobile() && (
       (s.remoteSessions || []).some(r => r.waiting || r.waitingDialog || s.unread?.[r.id]) ||
       (s.primes || []).some(p => (p.pendingApprovals || 0) > 0) ||
