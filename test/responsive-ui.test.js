@@ -139,7 +139,7 @@ test("responsive UI behaviors: loading state, context dedupe, optimistic pickers
   const p1 = newChat();
   const p2 = newChat();
   assert.equal(root.querySelector(".rail [data-act='new-chat']").disabled, true);
-  assert.match(root.querySelector(".rail [data-act='new-chat']").textContent, /Creating chat/);
+  assert.match(root.querySelector(".rail [data-act='new-chat']").getAttribute("aria-label") || "", /Creating chat/);
   releaseNewChat();
   await Promise.all([p1, p2]);
   assert.equal(calls.filter(c => c === "POST /api/chats").length, 1);

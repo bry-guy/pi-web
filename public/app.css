@@ -2048,7 +2048,153 @@ pi-browse-panel { display: contents; }
 .browse-subhead { margin-top: 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
 .browse-footer { display: flex; justify-content: flex-start; padding-top: 6px; border-top: 1px solid var(--hairline); }
 
+/* ---------- P1 room rail (desktop left rail, mobile bottom bar) ---------- */
+aside.rail {
+  width: 306px; flex: 0 0 306px;
+  flex-direction: row;
+  overflow: hidden;
+}
+aside.rail.rail-collapsed {
+  width: 50px; flex: 0 0 50px;
+}
+aside.rail.rail-collapsed .rail-pane { display: none; }
+
+.room-rail {
+  width: 50px; flex: 0 0 50px;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 10px 0 8px; gap: 3px;
+  background: var(--surface);
+  border-right: 1px solid var(--hairline);
+}
+.room-rail-logo { margin-bottom: 6px; flex-shrink: 0; }
+.room-group, .room-util { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 100%; }
+.room-sep { width: 22px; height: 1px; background: var(--hairline); margin: 4px 0; }
+.room-spacer { flex: 1; }
+.room-btn {
+  position: relative;
+  width: 36px; height: 36px;
+  display: grid; place-items: center;
+  border: 0; border-radius: var(--radius-md);
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
+}
+.room-btn[hidden] { display: none; }
+.room-btn:hover, .room-btn:focus-visible { background: var(--hover); color: var(--text); outline: 0; }
+.room-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.room-btn .icon { width: 18px; height: 18px; }
+.room-lbl { display: none; }
+.room-badge {
+  position: absolute; top: 2px; right: 2px;
+  min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 99px;
+  background: var(--orange); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
+}
+.room-badge[hidden] { display: none; }
+
+.rail-pane {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column;
+  background: var(--rail-bg, var(--surface));
+}
+.rail-pane .rail-head {
+  padding: 10px 8px 6px 12px; gap: 6px;
+}
+.rail-room-title {
+  flex: 1; min-width: 0;
+  font-size: 15px; font-weight: 600; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rail-head-acts { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.rail-head-acts .ghost-btn { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: var(--radius-md); }
+.rail-head-acts .ghost-btn .icon { width: 17px; height: 17px; }
+.rail-head-new { color: var(--accent); }
+.rail-mobile-logo, .rail-head-acts .rail-mobile-util, .rail-head-acts .rail-mobile-close { display: none; }
+.rail-pane .rail-actions { padding: 0 10px 8px; }
+
+/* Calm, chip-free sidebar rows */
+.row.conversation { align-items: flex-start; padding-top: 7px; padding-bottom: 7px; }
+.row.conversation .live-dot { margin-top: 6px; flex-shrink: 0; }
+.row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.row-body .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.conversation.waiting .row-body .lbl,
+.row.conversation.unread .row-body .lbl { font-weight: 600; }
+.row-sub {
+  margin-top: 1px;
+  font-size: 12px; line-height: 1.35;
+  color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.row-meta {
+  flex: 0 0 auto;
+  margin-left: 6px; margin-top: 1px;
+  font-size: 11.5px; color: var(--faint);
+  white-space: nowrap;
+}
+.row.conversation:hover .row-meta,
+.row.conversation:focus-within .row-meta { opacity: 0.7; }
+
+/* Context chips in chat header bar */
+.workspace-trigger { display: inline-flex; align-items: center; gap: 5px; flex-wrap: nowrap; min-width: 0; }
+.hdr-chip {
+  display: inline-flex; align-items: center;
+  padding: 1px 6px; border-radius: 5px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 11px; font-weight: 500; line-height: 1.45;
+  white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+}
+.hdr-chip.prime {
+  background: color-mix(in oklch, var(--accent) 14%, transparent);
+  color: var(--accent); font-weight: 600;
+}
+.hdr-chip.worker {
+  background: color-mix(in oklch, var(--green) 14%, transparent);
+  color: var(--green); font-weight: 600;
+}
+
+.hamburger.has-attention::after {
+  content: "";
+  position: absolute; top: 8px; right: 7px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--orange);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
 @media (max-width: 760px) {
+  aside.rail {
+    width: min(320px, 88vw); flex: none;
+    flex-direction: column;
+  }
+  aside.rail.rail-collapsed { width: min(320px, 88vw); }
+  aside.rail.rail-collapsed .rail-pane { display: flex; }
+  .rail-pane { order: 1; flex: 1; min-height: 0; }
+  .rail-mobile-logo { display: none; }
+  .rail-head-acts .rail-mobile-util, .rail-head-acts .rail-mobile-close { display: grid; }
+  .rail-head-acts .rail-desktop-collapse { display: none; }
+  .rail-head-acts .ghost-btn { width: 34px; height: 34px; }
+  .room-rail {
+    order: 2;
+    width: 100%; flex: 0 0 auto;
+    flex-direction: row; justify-content: space-around;
+    padding: 4px 4px max(6px, env(safe-area-inset-bottom));
+    gap: 2px;
+    border-right: 0; border-top: 1px solid var(--hairline);
+  }
+  .room-rail-logo, .room-sep, .room-spacer, .room-util { display: none; }
+  .room-group { display: contents; }
+  .room-btn {
+    flex: 1; min-width: 0;
+    width: auto; height: 46px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; padding: 3px 2px;
+  }
+  .room-lbl {
+    display: block;
+    font-size: 10px; font-weight: 600; line-height: 1;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .room-badge { top: 2px; right: calc(50% - 18px); }
   .side-switch button { min-height: 40px; }
   .rail-cta-icon { width: 44px; min-height: 44px; }
   .key-chip, .side-collapse { min-height: 44px; }

@@ -398,8 +398,8 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.doesNotMatch(root.querySelector(".composer textarea").placeholder, /Another session/);
   assert.equal(root.querySelector("[data-id='sibling']").classList.contains("streaming"), true);
   assert.equal(root.querySelector("pi-header [data-act='settings']"), null);
-  assert.equal(root.querySelector("pi-sidebar .rail-foot").tagName, "BUTTON", "the whole sidebar footer row is the settings button");
-  root.querySelector("pi-sidebar .rail-foot").click();
+  assert.equal(root.querySelector("pi-sidebar [data-act='settings']").tagName, "BUTTON", "the sidebar has a settings button");
+  root.querySelector("pi-sidebar [data-act='settings']").click();
   assert.equal(store.state.view, "settings");
   assert.ok(root.querySelector("pi-settings"));
   assert.equal(root.querySelector("main.col").classList.contains("settings-open"), true);
@@ -1111,10 +1111,11 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const sidebar = root.querySelector("pi-sidebar");
   root.querySelector("pi-header [data-act='sidebar-toggle']").click();
   assert.equal(store.state.railOpen, false);
-  assert.equal(sidebar.dataset.layout, "mini");
+  assert.equal(sidebar.querySelector("aside.rail").classList.contains("rail-collapsed"), true, "collapsing hides the list pane while keeping the icon rail pinned");
+  assert.ok(sidebar.querySelector(".room-rail [data-side='inbox']"), "room rail stays accessible when collapsed");
   root.querySelector("pi-header [data-act='sidebar-toggle']").click();
   assert.equal(store.state.railOpen, true);
-  assert.equal(sidebar.dataset.layout, "rail");
+  assert.equal(sidebar.querySelector("aside.rail").classList.contains("rail-collapsed"), false);
   assert.equal(sidebar.querySelector("[data-act='projects']"), null, "projects has no separate navigation entry");
   assert.equal(root.querySelector("[data-screen='projects']"), null, "projects has no separate screen");
   store.set({ view: "chat" });
@@ -1435,38 +1436,28 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const labels = () => [...work().querySelectorAll(".row.project .lbl")].map(label => label.textContent);
   const machineLabels = () => [...work().querySelectorAll(".row.machine .lbl")].map(label => label.textContent);
   assert.equal(root.querySelector("pi-sidebar .projects-section").hidden, true, "local projects step aside when machines are active");
-  const lens = name => root.querySelector(`pi-sidebar [data-side='${name}']`).click();
+  const lens = name => root.querySelector(`pi-sidebar .room-rail [data-side='${name}']`).click();
   const ids = () => [...work().querySelectorAll("[data-act='remote-row']")].map(row => row.dataset.id).sort();
-  const bar = id => work().querySelector(`[data-act='remote-row'][data-id='${id}'] .key-bar`);
-  const hue = el => el.className.match(/kc-\d/)[0];
-  const chip = (kind, name) => root.querySelector(`pi-sidebar .key-foot [data-${kind}='${name}'] .key-bar`);
+  const meta = id => work().querySelector(`[data-act='remote-row'][data-id='${id}'] .row-meta`)?.textContent || "";
   assert.deepEqual(labels(), ["extra-proj", "pi-web-ecosystem", "Standalone"], "only projects with open sessions, then those in none");
   assert.deepEqual(machineLabels(), []);
-  assert.equal(bar("rs-eco").getAttribute("aria-label"), "tau", "by project, a row's colour says where it runs");
-  assert.equal(hue(bar("rs-eco")), hue(chip("device", "tau")), "and the key below has the same colour");
-  assert.notEqual(hue(chip("device", "tau")), hue(chip("device", "readonly-box")));
+  assert.equal(meta("rs-eco"), "tau", "by project, quiet right-aligned text says where it runs");
+  assert.equal(work().querySelector(".key-bar, .row-tag"), null, "sidebar rows carry no color bars or chips");
   const byProject = ids();
   lens("machines");
   assert.deepEqual(labels(), []);
   assert.deepEqual(machineLabels(), ["readonly-box", "tau"], "connected machines appear even when idle");
   assert.deepEqual(ids(), byProject, "both views list every session once");
-  assert.equal(bar("rs-eco").getAttribute("aria-label"), "pi-web-ecosystem", "by machine, a row's colour says what it is about");
-  assert.equal(hue(bar("rs-eco")), hue(chip("project", "pi-web-ecosystem")));
-  assert.equal(bar("rs-home"), null, "a session in no project has no colour");
-  assert.equal(root.querySelector("pi-sidebar .key-foot [data-device]"), null, "by machine, the key is the projects");
-  chip("project", "pi-web-ecosystem").parentElement.click();
-  assert.equal(store.state.browsePanel.project, "pi-web-ecosystem");
-  root.querySelector("pi-browse-panel [data-act='project-new']").click();
-  assert.equal(store.state.newPanel?.project, "pi-web-ecosystem", "a project's chip leads to a new session in it");
-  store.set({ newPanel: null, browsePanel: null });
+  assert.equal(meta("rs-eco"), "pi-web-ecosystem", "by machine, quiet right-aligned text says what it is about");
+  assert.equal(meta("rs-home"), "", "a session in no project has no right-side project label");
   work().querySelector("[data-act='remote-row'][data-id='rs-eco']").click();
-  assert.equal(root.querySelector("[data-side='machines']").getAttribute("aria-pressed"), "true", "opening a session keeps the view");
+  assert.equal(root.querySelector(".room-rail [data-side='machines']").getAttribute("aria-pressed"), "true", "opening a session keeps the view");
   lens("projects");
   assert.equal(work().querySelectorAll("button:not(.row-close)").length, 0, "rows carry no controls");
   const ecoRow = work().querySelector("[data-act='remote-row'][data-id='rs-eco']");
   assert.ok(ecoRow);
   assert.doesNotMatch(ecoRow.getAttribute("title") || "", /\/|~/, "remote row tooltip omits filepath");
-  assert.equal(ecoRow.firstElementChild.className.split(" ")[0], "key-bar", "the colour comes first");
+  assert.equal(ecoRow.firstElementChild.className, "live-dot", "status dot sits first on the left");
 
   // A category's name opens it. Collapsed, only one category shows its sessions, and a tap on another shows that one first.
   const category = key => work().querySelector(`[data-key='${key}']`);
@@ -1508,21 +1499,25 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.doesNotMatch(activePanelText, /~/, "machine panel active rows omit filepaths");
   store.set({ machinePanel: null });
   assert.doesNotMatch(work().textContent, /Past sessions/, "the sidebar lists only what is open");
-  root.querySelector("pi-sidebar .key-foot [data-device='readonly-box']").click();
+  lens("machines");
+  work().querySelector("[data-act='machine-history'][data-device='readonly-box']").click();
   assert.equal(store.state.machinePanel.device, "readonly-box");
   store.set({ machinePanel: null });
 
-  // The switch shows one side; a dot marks the other when something there needs the user; a search shows both.
+  // The room rail switches rooms and shows a live count badge on Needs you.
   const side = name => root.querySelector(`pi-sidebar .side-${name}`);
-  store.set({ sideTab: "chats", remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-eco" ? { ...r, waiting: true } : r) });
+  store.set({ sideTab: "chats", sideRoom: "chats", remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-eco" ? { ...r, waiting: true } : r) });
   assert.deepEqual([side("work").hidden, side("chats").hidden], [true, false]);
-  assert.ok(root.querySelector("[data-side='projects']").classList.contains("needs-you"));
-  assert.equal(root.querySelector("[data-side='machines']").classList.contains("needs-you"), false, "one dot, not one per view");
+  const badge = root.querySelector(".room-rail .room-badge");
+  assert.equal(badge.hidden, false, "Needs you room shows a count badge");
+  lens("inbox");
+  assert.equal(side("work").hidden, false);
+  assert.match(work().querySelector(".row.waiting")?.textContent || "", /Eco task/);
   lens("projects");
   assert.equal(side("work").hidden, false);
   const waitingRow = work().querySelector(".row.waiting");
   assert.match(waitingRow.textContent, /Eco task/);
-  assert.equal(waitingRow.querySelector(".lbl").previousElementSibling.className, "live-dot", "status dot sits on the left before the session label");
+  assert.equal(waitingRow.querySelector(".live-dot"), waitingRow.firstElementChild, "status dot sits on the left before the session label");
   // Idle rows keep a blank aligned dot slot; streaming beats unread and carries a turn-start animation-delay.
   store.set({
     unread: { ...store.state.unread, "rs-home": true, "rs-ad-hoc": true },
@@ -1533,13 +1528,13 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(streamingRow.querySelector(".live-dot").getAttribute("style") || "", /animation-delay:-\d+ms/);
   const unreadRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
   assert.equal(unreadRow.classList.contains("unread"), true);
-  assert.equal(unreadRow.querySelector(".lbl").previousElementSibling.className, "live-dot");
+  assert.equal(unreadRow.querySelector(".live-dot"), unreadRow.firstElementChild);
   store.set({
     unread: Object.fromEntries(Object.entries(store.state.unread).filter(([k]) => k !== "rs-home" && k !== "rs-ad-hoc")),
     remoteSessions: store.state.remoteSessions.map(r => r.id === "rs-ad-hoc" ? { ...r, streaming: false } : r),
   });
   const idleRow = work().querySelector("[data-act='remote-row'][data-id='rs-home']");
-  assert.equal(idleRow.querySelector(".lbl").previousElementSibling.className, "live-dot");
+  assert.equal(idleRow.querySelector(".live-dot"), idleRow.firstElementChild);
   assert.equal(idleRow.querySelector(".live-dot").getAttribute("aria-hidden"), "true", "idle row keeps an invisible aligned dot slot");
   lens("projects");
   store.set({ query: "homelab" });
@@ -1783,31 +1778,24 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       store.notify("state");
       const run = root.querySelector("pi-sidebar .work-list [data-id='run-1'][data-pid='pp-homelab-infra-proposer']");
       assert.equal(run.querySelector(".lbl").textContent, "Fix it");
-      assert.equal(run.querySelector(".key-bar").getAttribute("aria-label"), "cluster", "a role's run has the cluster's colour");
-      store.set({ workLens: "machines" });
+      store.setSideRoom("machines");
       const work = root.querySelector("pi-sidebar .work-list");
       const awake = { ...role, workspace: "homelab-infra-proposer", state: "running" };
-      assert.equal(work.querySelector("[data-key='sec:workers']"), null, "a sleeping worker is not listed");
-      assert.equal(work.querySelector("[data-id='run-1']"), null, "and its runs are running nowhere");
-      assert.doesNotMatch(work.textContent, /infra-proposer/, "roles without a worker are not listed");
+      assert.equal(work.querySelector("[data-id='run-1']"), null, "Machines room lists machine sessions, not cluster runs");
+      store.setSideRoom("workers");
+      assert.match(work.textContent, /infra-proposer/, "Workers room lists available roles");
       store.set({ roles: [awake] });
-      assert.ok(work.querySelector("[data-key='sec:workers']"));
       const worker = () => work.querySelector(".row.worker");
-      assert.equal(worker().querySelector(".key-bar").getAttribute("aria-label"), "homelab", "by machine, a worker has its project's colour");
+      assert.ok(worker(), "awake worker appears in Workers room");
       assert.equal(worker().dataset.id, "run-1", "it opens its latest run");
-      store.set({ workLens: "projects" });
-      assert.ok(worker(), "awake workers are in both views");
-      assert.match(worker().textContent, /infra-proposer.*homelab/, "by project, it names the project it is for");
-      assert.equal(worker().querySelector(".key-bar").getAttribute("aria-label"), "cluster");
-      assert.equal(work.querySelectorAll(".row.conversation:not(.worker)[data-id='run-1']").length, 1, "the run itself stays with its project");
+      assert.equal(worker().querySelector(".row-meta").textContent, "homelab");
       store.set({ projects: before.projects });
       worker().click();
       assert.equal(store.state.rolePanel, "homelab/infra-proposer", "with no runs it opens the worker's details");
       store.set({ rolePanel: null, projects: [...before.projects, project] });
-      root.querySelector("pi-sidebar .key-foot [data-act='cluster']").click();
-      assert.deepEqual([store.state.view, store.state.settingsCategory], ["settings", "workers"]);
-      store.set({ view: "chat" });
-      store.set({ newPanel: null, workLens: "projects", roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
+      store.setSideRoom("projects");
+      assert.equal(work.querySelectorAll(".row.conversation[data-id='run-1']").length, 1, "the run itself stays with its project");
+      store.set({ newPanel: null, roles: [{ ...role, workspace: "homelab-infra-proposer", state: "sleeping" }] });
       assert.equal(work.querySelector("[data-id='run-0']"), null, "a closed run is off the sidebar");
       root.querySelector("pi-sidebar [data-act='open-browse']").click();
       const history = root.querySelector("pi-browse-panel");
@@ -2395,16 +2383,16 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
     store.state.projects.push(labratProj);
     setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
+    store.setSideRoom("primes");
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
-    assert.ok(primeGroup().querySelector("[aria-label='Waiting for your answer']"), "open, it shows an approval no listed run accounts for");
+    assert.ok(root.querySelector("pi-sidebar .row.prime [aria-label='Waiting for your answer']"), "Primes room shows a prime needing approval");
+    root.querySelector("pi-sidebar .row.prime").click();
+    assert.equal(store.state.primePanelAgent, "labrat", "tapping a prime in the Primes room opens its runs and memory");
+    store.set({ primePanelAgent: null });
+    store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
     store.setSideCollapsed(true);
     assert.ok(primeGroup().classList.contains("waiting"), "folded, it still shows that a run needs approval");
     store.setSideCollapsed(false);
-    primeGroup().click();
-    root.querySelector("pi-browse-panel .browse-project [data-act='open-prime']").click();
-    assert.equal(store.state.primePanelAgent, "labrat", "a prime's category leads to its runs and memory");
-    store.set({ primePanelAgent: null });
-    store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
     const primeRuns = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
     assert.deepEqual(primeRuns.map(row => row.querySelector(".lbl").textContent), ["Standing check"], "only what its runner is doing now");
     assert.equal(primeRuns[0].querySelector(".row-close"), null);
@@ -2546,7 +2534,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     swipe(swipeRow(), 130);
     assert.deepEqual([store.state.confirm.type, store.state.confirm.id], ["closeRemote", "rs-swipe"]);
     store.set({ confirm: null, ...prior });
-    swipe(rail.querySelector(".rail-foot"), 160);
+    swipe(rail.querySelector(".room-rail"), 160);
     assert.equal(store.state.drawerOpen, false);
 
     // On a phone, switching conversations adds no Back step, and Back never jumps to another one.
