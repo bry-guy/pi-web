@@ -744,6 +744,27 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   const providerRows = [...root.querySelectorAll("pi-settings .provider-row")].map(row => [row.querySelector(".sr-title").textContent, row.querySelector(".provider-actions")?.textContent.trim()]);
   assert.deepEqual(providerRows, [["Claude", "Sign out"], ["Anthropic", "Add key"], ["OpenAI", "Add key"]], "a subscription and an API key for one provider are separate rows, each with one action");
   assert.doesNotMatch(root.querySelector("pi-settings").textContent, /Default model/, "only the active category renders");
+  {
+    const settingsEl = root.querySelector("pi-settings");
+    settingsEl.flow = {
+      id: "f-ultra",
+      state: "waiting_input",
+      notification: { type: "auth_url", url: "https://accounts.google.com/o/oauth2/v2/auth?state=x", instructions: "Complete authentication in your browser." },
+      notices: [{ type: "info", message: "Google Unpaid Services terms apply.", links: [{ label: "Unpaid Services terms", url: "https://ai.google.dev/gemini-api/terms#unpaid-services" }] }],
+      prompt: { id: "p_1", type: "text", message: "Continue with Google.", placeholder: "http://127.0.0.1:38259/oauth2callback" },
+    };
+    settingsEl.render();
+    const card = settingsEl.querySelector(".auth-flow-card");
+    const links = [...card.querySelectorAll(".auth-note a")].map(a => [a.textContent, a.getAttribute("href")]);
+    assert.deepEqual(links, [
+      ["Open authorization page", "https://accounts.google.com/o/oauth2/v2/auth?state=x"],
+      ["Unpaid Services terms", "https://ai.google.dev/gemini-api/terms#unpaid-services"],
+    ]);
+    assert.match(card.textContent, /Google Unpaid Services terms apply\./);
+    assert.match(card.querySelector(".auth-prompt label").textContent, /localhost page that won't load/);
+    settingsEl.flow = null;
+    settingsEl.render();
+  }
   store.set({ settingsCategory: "pi" });
   assert.doesNotMatch(root.querySelector("pi-settings").textContent, /Pi profile & extensions/);
   assert.match(root.querySelector("pi-settings").textContent, /Dotfiles profile/);

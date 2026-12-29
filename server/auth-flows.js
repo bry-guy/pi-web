@@ -108,6 +108,7 @@ export class AuthFlow {
     this.pendingInput = null;
     this.publicPrompt = null;
     this.notification = null;
+    this.notices = [];
     this.error = null;
     this.timer = setTimeout(() => this.fail(coded("auth_flow_timeout")), FLOW_TTL_MS);
     this.timer.unref?.();
@@ -119,7 +120,23 @@ export class AuthFlow {
       prompt: prompt => this.waitForInput(prompt),
       notify: event => {
         const notification = sanitizeNotification(event);
-        if (notification) this.notification = notification;
+        if (!notification) return;
+        const primary = notification.type === "auth_url" || notification.type === "device_code";
+        const hasPrimary = this.notification?.type === "auth_url" || this.notification?.type === "device_code";
+        if (primary || !hasPrimary) {
+          this.notification = notification;
+          return;
+        }
+        // Keep secondary info/progress notices alongside an active auth_url or device_code
+        // (for example, Google AI Ultra emits its terms notice right after auth_url).
+        if (notification.type === "progress") {
+          const index = this.notices.findIndex(item => item.type === "progress");
+          if (index >= 0) this.notices[index] = notification;
+          else this.notices.push(notification);
+        } else if (!this.notices.some(item => item.type === notification.type && item.message === notification.message)) {
+          this.notices.push(notification);
+          if (this.notices.length > 5) this.notices.shift();
+        }
       },
     };
   }
@@ -227,6 +244,7 @@ export class AuthFlow {
       state: this.state,
       ...(this.publicPrompt ? { prompt: this.publicPrompt } : {}),
       ...(this.notification ? { notification: this.notification } : {}),
+      ...(this.notices.length ? { notices: this.notices } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
   }
