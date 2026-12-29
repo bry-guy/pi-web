@@ -8,7 +8,7 @@ import { inboxSignature, workModel } from "../public/js/sidebar-model.js";
 import { createPrimeRunnerClient, registerPrimeRunnerRoutes } from "../server/prime-runner-client.js";
 import { register as registerDiagnostics } from "../server/routes/diagnostics.js";
 import { createTodos, register as registerInbox } from "../server/routes/inbox.js";
-import { createMemRunner, memInstalled, register as registerMem } from "../server/routes/mem.js";
+import { createMemRunner, createMemSyncer, ensureMemSyncConfig, memInstalled, register as registerMem } from "../server/routes/mem.js";
 
 const put = body => ({ method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -99,4 +99,40 @@ test("diagnostics reports each service on its own, so one failure hides nothing"
     ["prime-runner", "off", "Not configured"],
     ["mem", "off", "Not on this server"],
   ]);
+});
+
+test("mem syncer writes read-only pull config, warns without S3 creds, and tracks pull status", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-mem-sync-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const missingCreds = createMemSyncer({
+    env: { MEM_HOME: dir, PI_WEB_MEM_S3_ENDPOINT: "http://garage:3900", PI_WEB_MEM_S3_BUCKETS: "mem-shared" },
+    hasMem: () => true,
+  });
+  assert.equal(missingCreds.status().state, "warn");
+  assert.equal(missingCreds.status().status, "Needs S3 secret");
+
+  const runs = [];
+  const syncer = createMemSyncer({
+    env: {
+      MEM_HOME: dir,
+      PI_WEB_MEM_S3_ENDPOINT: "http://garage:3900",
+      PI_WEB_MEM_S3_REGION: "garage",
+      PI_WEB_MEM_S3_BUCKETS: "mem-shared",
+      PI_WEB_MEM_HOST: "pi-web",
+      MEM_S3_ACCESS_KEY_ID: "ak-test",
+      MEM_S3_SECRET_ACCESS_KEY: "sk-test",
+    },
+    hasMem: () => true,
+    mem: { run: async args => { runs.push(args); return { available: true, data: { pulled: 3 } }; } },
+    log: () => {},
+  });
+  assert.equal(ensureMemSyncConfig(syncer.config), true);
+  const res = await syncer.pullOnce();
+  assert.equal(res.ok, true);
+  assert.deepEqual(runs, [["sync", "pull", "--json"]]);
+  const written = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+  assert.deepEqual(written.sync, { host: "pi-web", endpoint: "http://garage:3900", region: "garage", pull: ["mem-shared"] });
+  assert.equal(syncer.status().state, "ok");
+  assert.equal(syncer.status().status, "Synced");
 });

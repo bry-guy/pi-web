@@ -1,3 +1,16 @@
+FROM golang:1.26-bookworm AS mem-builder
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /src
+COPY MEM_COMMIT ./
+RUN set -eu; \
+    sha="$(tr -d '[:space:]' < MEM_COMMIT)"; \
+    case "$sha" in (*[!0-9a-f]*|'') echo "MEM_COMMIT must be a 40-character commit" >&2; exit 1 ;; esac; \
+    [ "${#sha}" -eq 40 ]; \
+    curl -fsSL --proto '=https' --tlsv1.2 --max-time 120 \
+      "https://codeload.github.com/bry-guy/mem/tar.gz/${sha}" \
+      | tar -xz --strip-components=1; \
+    CGO_ENABLED=1 go build -tags 'fts5' -o /usr/local/bin/mem ./cmd/mem
+
 ARG BASE_IMAGE=ghcr.io/bry-guy/pi-web:latest
 FROM ${BASE_IMAGE}
 
@@ -59,6 +72,8 @@ RUN set -eu; \
     tar -xzf "$tmp/agy.tar.gz" -C "$tmp" antigravity; \
     install -m 0755 "$tmp/antigravity" /usr/local/bin/agy; \
     rm -rf "$tmp"
+
+COPY --from=mem-builder /usr/local/bin/mem /usr/local/bin/mem
 
 RUN mkdir -p /data/pi-ez-operator-home \
     && ln -sf /usr/local/bin/pi-web-git-credential-helper /usr/local/bin/pi-ez-web-git-credential-helper \
