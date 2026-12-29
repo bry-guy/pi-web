@@ -1609,13 +1609,14 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     await new Promise(resolve => setTimeout(resolve, 600));
     assert.deepEqual(messages, ["Tidy up"]);
 
-    // New -> No project can start an ad-hoc session on any spawn-capable machine (even one with 0 projects).
+    // New -> Project: None + Where: tau starts an ad-hoc session on any spawn-capable machine (no pseudo-project needed).
     spawnRequests.length = 0;
     root.querySelector(".rail [data-act='new-chat']").click();
-    const noProjBtn = panel.querySelector("[data-act='about'][data-project='__no_project__']");
-    assert.ok(noProjBtn, "No project chip is offered when a spawn-capable machine is online");
-    noProjBtn.click();
-    assert.deepEqual([...panel.querySelectorAll("[data-act='target']")].map(t => t.dataset.target), ["machine:tau"]);
+    const noneBtn = panel.querySelector("[data-act='about'][data-project='']");
+    assert.ok(noneBtn, "None project chip is offered");
+    noneBtn.click();
+    assert.deepEqual([...panel.querySelectorAll("[data-act='target']")].map(t => t.dataset.target), ["chat", "machine:tau"]);
+    panel.querySelector("[data-act='target'][data-target='machine:tau']").click();
     submit();
     assert.deepEqual(spawnRequests, [{}], "No project spawn omits project field");
     resolveSpawn();
@@ -2380,23 +2381,40 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
       state.primes = primes;
       store.set({ primes, ...extra });
     };
-    const labratProj = { id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [], contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }], sessions: [], workspace: "labrat", workspaceState: "running" };
+    const labratProj = {
+      id: "pp-labrat", kind: "folder", name: "labrat", group: "labrat", branches: [],
+      contexts: [{ id: "folder", kind: "folder", branch: null, path: "/data/projects/labrat" }],
+      sessions: [
+        { id: "labrat-conv", title: "labrat", agent: "labrat", agentKind: "conversation", updatedAt: "2026-12-29T05:00:00Z", children: [] },
+        { id: "labrat-ephem", title: "triage run", agent: "labrat", agentKind: "run", updatedAt: "2026-12-29T06:00:00Z", children: [] },
+      ],
+      closed: [{ id: "labrat-old", title: "old check", agent: "labrat", agentKind: "run", updatedAt: "2026-12-28T05:00:00Z" }],
+      workspace: "labrat", workspaceState: "running",
+    };
     store.state.projects.push(labratProj);
     setPrimes([{ name: "labrat", agent: "labrat", project: "labrat", running: true, pendingApprovals: 1 }]);
+    store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
     store.setSideRoom("primes");
     assert.equal(root.querySelector(".projects-list [data-id='group:labrat']"), null, "prime project is hidden from Projects sidebar");
     assert.ok(root.querySelector("pi-sidebar .row.prime [aria-label='Waiting for your answer']"), "Primes room shows a prime needing approval");
-    root.querySelector("pi-sidebar .row.prime").click();
-    assert.equal(store.state.primePanelAgent, "labrat", "tapping a prime in the Primes room opens its runs and memory");
+    const primeRows = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
+    assert.deepEqual(primeRows.map(row => row.querySelector(".lbl").textContent), ["labrat"], "only the prime's persistent row appears in the sidebar, never ephemeral runs");
+    assert.equal(root.querySelector("pi-sidebar [data-id='labrat-ephem']"), null, "ephemeral prime runs stay off the sidebar");
+    assert.doesNotMatch(root.querySelector("pi-sidebar .work-list").textContent, /Standing check|Runs & memory/);
+    primeRows[0].click();
+    assert.equal(store.state.projectId, "pp-labrat", "clicking a prime opens its persistent conversation directly");
+    assert.equal(store.state.sessionId, "labrat-conv");
+    assert.equal(store.state.primePanelAgent, null, "clicking a prime does not open the modal");
+    // Clicking the chat header on a prime session opens the prime header info modal with Workflows, Sessions, and Memory.
+    root.querySelector("pi-header [data-act='prime-panel']").click();
+    assert.equal(store.state.primePanelAgent, "labrat", "header opens prime info modal");
+    panel().querySelector("[data-act='prime-tab'][data-tab='sessions']").click();
+    assert.match(panel().textContent, /triage run/, "Sessions tab lists ephemeral runs");
+    assert.match(panel().textContent, /old check/, "Sessions tab lists finished runs");
+    panel().querySelector("[data-act='open-prime-session'][data-id='labrat-ephem']").click();
+    assert.equal(store.state.primePanelAgent, null);
+    assert.equal(store.state.sessionId, "labrat-ephem", "clicking an ephemeral run in the header modal opens it");
     store.set({ primePanelAgent: null });
-    store.set({ primeRuns: [{ run_id: "r1", prime: "labrat", workflow: "__brief__", status: "running" }, { run_id: "r2", prime: "labrat", workflow: "triage", status: "completed" }] });
-    store.setSideCollapsed(true);
-    assert.ok(primeGroup().classList.contains("waiting"), "folded, it still shows that a run needs approval");
-    store.setSideCollapsed(false);
-    const primeRuns = [...root.querySelectorAll("pi-sidebar .row.conversation[data-agent='labrat']")];
-    assert.deepEqual(primeRuns.map(row => row.querySelector(".lbl").textContent), ["Standing check"], "only what its runner is doing now");
-    assert.equal(primeRuns[0].querySelector(".row-close"), null);
-    assert.doesNotMatch(root.querySelector("pi-sidebar .work-list").textContent, /Runs & memory/);
 
     const bootFetch = globalThis.fetch;
     const approved = [];
@@ -2628,6 +2646,42 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(systemBtn.getAttribute("aria-pressed"), "true");
 
     store.set({ view: "chat", settingsCategory: null });
+  }
+
+  // New modal separates optional Project chips (no fake Machine project) from Where targets, and Machines room distinguishes host-offline.
+  {
+    const { store } = await import("../public/js/store.js");
+    const { openNew } = await import("../public/js/new-panel.js");
+    store.set({
+      remoteMachines: [{ device: "tau", online: true, capabilities: { spawn: true, history: true }, projects: [{ name: "homelab" }] }],
+      remoteSessions: [{ id: "rs-mac", device: "macbook", project: null, title: "Live on macbook", streaming: false }],
+    });
+    openNew({ project: null, target: null });
+    const modal = root.querySelector("pi-new-panel");
+    const projectLabels = [...modal.querySelectorAll("[data-act='about']")].map(b => b.textContent);
+    assert.equal(projectLabels[0], "None");
+    assert.ok(!projectLabels.includes("Machine"), "Machine is not lumped in as a pseudo-project");
+    const whereIds = [...modal.querySelectorAll("[data-act='target']")].map(b => b.dataset.target);
+    assert.deepEqual(whereIds, ["chat", "machine:tau"], "Where offers Quick chat and spawnable machines when no project is picked");
+    store.set({ newPanel: null });
+
+    store.setSideRoom("machines");
+    const macHeading = root.querySelector("pi-sidebar .row.machine[data-device='macbook'] .count");
+    assert.equal(macHeading?.textContent, "1 · host offline", "machine with live sessions but disconnected host daemon is not labeled offline");
+
+    // Incoming and outgoing DMs render inline in the chat thread.
+    const activeId = store.activeKey();
+    store.transcript(activeId).records = [
+      { id: "dm-1", role: "dm", direction: "in", peer: "pi:brain", text: "Handing off UX tweaks", at: Date.now() },
+      { id: "dm-2", role: "dm", direction: "out", peer: "pi:brain", text: "Opened PR #129", at: Date.now() },
+    ];
+    store.notify("transcript");
+    const dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
+    assert.equal(dmCards.length, 2, "incoming and outgoing DM cards render in the thread");
+    assert.match(dmCards[0].textContent, /DM from pi:brain/);
+    assert.match(dmCards[0].textContent, /Handing off UX tweaks/);
+    assert.match(dmCards[1].textContent, /DM to pi:brain/);
+    assert.match(dmCards[1].textContent, /Opened PR #129/);
   }
 
   dom.window.close();

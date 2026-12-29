@@ -764,6 +764,13 @@ function applyTranscriptRecords(evt, t, replay) {
     case "report":
       if (evt.record && !byId(recs, evt.record.id)) recs.push(evt.record);
       break;
+    case "dm": {
+      if (!evt.record) break;
+      const existing = byId(recs, evt.record.id);
+      if (existing) Object.assign(existing, evt.record);
+      else recs.push(evt.record);
+      break;
+    }
     case "text_delta": {
       let r = byId(recs, evt.messageId);
       if (!r) {

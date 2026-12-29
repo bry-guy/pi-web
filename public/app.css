@@ -444,6 +444,11 @@ header.bar {
 .bang .bh-cmd { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bang pre { padding: 10px 13px; }
 .report .markdown-content { padding: 10px 13px; }
+.block.dm { border-left: 2px solid var(--accent); }
+.block.dm .block-head { cursor: default; }
+.block.dm .block-head:hover { background: transparent; }
+.block.dm .dm-dir { color: var(--accent); font-weight: 600; }
+.block.dm .markdown-content { padding: 10px 13px; }
 .diff-body { font-family: var(--mono); font-size: 11.5px; line-height: 1.7; overflow-x: auto; }
 .diff-line { padding: 0 12px; white-space: pre; }
 .diff-line .sign { display: inline-block; width: 14px; color: var(--faint); }

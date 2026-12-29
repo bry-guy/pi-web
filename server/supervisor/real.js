@@ -642,6 +642,14 @@ export class RealSupervisor {
           hub.emit(id, "report", { record });
           break;
         }
+        if (evt.message?.role === "custom" && evt.message.customType === BRIDGE_MESSAGE) {
+          const record = dmRecordFromCustom({ id: st.session.sessionManager.getLeafId?.() || `dm:${Date.now().toString(36)}`, content: evt.message.content, details: evt.message.details, timestamp: evt.message.timestamp });
+          if (record) {
+            st.liveRecords.set(record.id, record);
+            hub.emit(id, "dm", { record });
+          }
+          break;
+        }
         if (evt.message?.role === "assistant" && st.msgId) {
           const record = st.liveRecords.get(st.msgId);
           if (record) delete record.streaming;
@@ -656,6 +664,13 @@ export class RealSupervisor {
           toolId: evt.toolCallId, name: evt.toolName,
           argsSummary: summarizeArgs(evt.toolName, evt.args),
         });
+        if (evt.toolName === "dm_send") {
+          const dm = dmRecordFromToolCall(evt.toolCallId, evt.args, Date.now());
+          if (dm) {
+            st.liveRecords.set(dm.id, dm);
+            hub.emit(id, "dm", { record: dm });
+          }
+        }
         break;
       }
       case "tool_execution_end": {
@@ -677,6 +692,14 @@ export class RealSupervisor {
           toolId: evt.toolCallId, ok: !evt.isError, output,
           meta: "", durationMs,
         });
+        if (m.name === "dm_send") {
+          const dm = st.liveRecords.get(`dm:${evt.toolCallId}`);
+          const peer = dmPeerFromResult(evt.result);
+          if (dm && peer && peer !== dm.peer) {
+            dm.peer = peer;
+            hub.emit(id, "dm", { record: dm });
+          }
+        }
         const diff = maybeDiff(evt.toolName, m.args, evt.result);
         if (diff) {
           const diffRecord = toolDiffRecord(evt.toolCallId, diff);
@@ -1775,6 +1798,7 @@ function snapshotRecords(st) {
 export function entriesToRecords(entries) {
   const records = [];
   const tools = new Map();
+  const dms = new Map();
   const subagents = new SubagentActivityStore();
   for (const entry of entries || []) {
     if (entry.type === "custom" && entry.customType === "pi-web:bang") {
@@ -1808,6 +1832,11 @@ export function entriesToRecords(entries) {
       records.push(reportRecord(entry));
       continue;
     }
+    if (entry.type === "custom_message" && entry.customType === BRIDGE_MESSAGE) {
+      const dm = dmRecordFromCustom(entry);
+      if (dm) records.push(dm);
+      continue;
+    }
     if (entry.type === "custom" || entry.type === "custom_message") continue;
     if (entry.type !== "message") continue;
     const message = entry.message || {};
@@ -1835,6 +1864,13 @@ export function entriesToRecords(entries) {
           const record = { id: c.id, role: "tool", tool: c.name, arg: summarizeArgs(c.name, c.arguments || c.args), meta: "", out: "", at };
           records.push(record);
           tools.set(c.id, record);
+          if (c.name === "dm_send") {
+            const dm = dmRecordFromToolCall(c.id, c.arguments || c.args, at);
+            if (dm) {
+              records.push(dm);
+              dms.set(c.id, dm);
+            }
+          }
         }
       }
       continue;
@@ -1843,6 +1879,11 @@ export function entriesToRecords(entries) {
       const toolId = message.toolCallId || message.tool_call_id || message.id;
       const record = tools.get(toolId) || [...records].reverse().find(r => r.role === "tool" && !r.out);
       if (record) record.out = renderToolResult(message);
+      const dm = dms.get(toolId);
+      if (dm) {
+        const peer = dmPeerFromResult(message);
+        if (peer) dm.peer = peer;
+      }
     }
   }
   return records;
@@ -1914,8 +1955,33 @@ function agyNativeToolRecord(entry) {
 }
 
 const PRIME_REPORT = "pi-web:prime-report";
+const BRIDGE_MESSAGE = "bridge-message";
 function reportRecord(entry) {
   return { id: entry.id, role: "report", text: reportText(contentText(entry.content), entry.details), at: entryTime(entry) };
+}
+// Peer DMs arrive as bridge-message custom_message entries with a boilerplate first paragraph naming the sender and reply handle.
+function dmRecordFromCustom(entry) {
+  const raw = contentText(entry.content).trim();
+  if (!raw) return null;
+  const senderMatch = raw.match(/^Peer message from "([^"]+)"/);
+  const peer = String(entry.details?.sender || senderMatch?.[1] || "peer");
+  const body = raw.replace(/^Peer message from [^\n]*(?:\n[^\n]+)*\n\n/, "").trim() || raw;
+  return { id: entry.id, role: "dm", direction: "in", peer, text: body, at: entryTime(entry) };
+}
+export function dmRecordFromToolCall(toolCallId, args, at = 0) {
+  if (!toolCallId || !args || typeof args !== "object") return null;
+  const text = typeof args.text === "string" ? args.text.trim() : "";
+  if (!text) return null;
+  const peer = typeof args.to === "string" && args.to.trim() ? args.to.trim() : "peer";
+  return { id: `dm:${toolCallId}`, role: "dm", direction: "out", peer, text, at };
+}
+export function dmPeerFromResult(result) {
+  const raw = renderToolResult(result);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.sent_to === "string" && parsed.sent_to.trim() ? parsed.sent_to.trim() : null;
+  } catch { return null; }
 }
 // The model reads the report's first paragraph (a label saying whose words follow); the chat shows details.head there.
 export function reportText(text, details) {

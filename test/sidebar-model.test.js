@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatGroups, colorsFor, machineColors, NO_PROJECT, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
+import { chatGroups, colorsFor, machineColors, NO_PROJECT, primeSessionsOf, rollupState, targetsFor, workModel } from "../public/js/sidebar-model.js";
 
 const role = (over = {}) => ({ id: "homelab/op", project: "homelab", role: "infra/op", workspace: "homelab-op", state: "sleeping", description: "Reads.", ...over });
 const state = {
@@ -43,21 +43,51 @@ test("a project is listed once, deduplicated, with idle projects separated and u
   assert.deepEqual(withoutLegacy.projects[0].items.map(i => i.id), ["a", "b", "r", "f"]);
 });
 
-test("workers are the roles that are awake, and a prime takes in its own project", () => {
+test("workers are the roles that are awake, and a prime keeps only its persistent conversation in the sidebar", () => {
   assert.deepEqual(workModel(state).workers, []);
   const awake = workModel({ ...state, roles: [role({ state: "running" })] });
   assert.deepEqual(awake.workers.map(w => [w.name, w.project, w.host, w.items.length]), [["op", "homelab", "cluster", 2]]);
   assert.deepEqual(awake.projects[0].items.map(i => i.id), ["a", "b", "r", "f"], "their runs stay with the project");
-  const prime = workModel({ ...state, primes: [{ name: "homelab", pendingApprovals: 1 }], primeRuns: [{ run_id: "p", prime: "homelab", workflow: "triage", status: "waiting_approval" }, { run_id: "done", prime: "homelab", status: "completed" }] });
-  assert.deepEqual(prime.projects, []);
-  assert.deepEqual(prime.primes.map(p => [p.name, p.waiting, p.items.map(i => i.id)]), [["homelab", true, ["p", "a", "b", "r", "f"]]]);
-  assert.deepEqual(prime.active.map(i => i.id).slice(0, 2), ["p", "b"]);
+  const labratProj = {
+    id: "pp-labrat", name: "labrat", group: "labrat", workspace: "labrat",
+    sessions: [
+      { id: "conv-1", title: "labrat", agent: "labrat", agentKind: "conversation", updatedAt: "2026-12-29T05:00:00Z", children: [] },
+      { id: "ephem-run", title: "triage", agent: "labrat", agentKind: "run", updatedAt: "2026-12-29T06:00:00Z", children: [] },
+      { id: "worker-call", title: "check pods", agent: "labrat", agentKind: "agent", updatedAt: "2026-12-29T06:30:00Z", children: [] },
+    ],
+    closed: [{ id: "old-run", title: "old triage", agent: "labrat", agentKind: "run", updatedAt: "2026-12-28T05:00:00Z" }],
+  };
+  const primeState = {
+    ...state,
+    projects: [...state.projects, labratProj],
+    primes: [{ name: "labrat", pendingApprovals: 1 }],
+    primeRuns: [{ run_id: "p", prime: "labrat", workflow: "triage", status: "waiting_approval" }, { run_id: "done", prime: "labrat", status: "completed" }],
+  };
+  const prime = workModel(primeState);
+  assert.deepEqual(prime.primes.map(p => [p.name, p.waiting, p.items.map(i => i.id)]), [["labrat", true, ["conv-1"]]]);
+  assert.equal(prime.active.some(i => i.id === "p" || i.id === "ephem-run" || i.id === "worker-call"), false, "ephemeral runs and worker calls stay out of active");
+  const split = primeSessionsOf(primeState, "labrat");
+  assert.equal(split.conversation.id, "conv-1");
+  assert.deepEqual(split.ephemeral.map(e => e.id), ["worker-call", "ephem-run", "old-run"]);
+});
+
+test("a machine missing from remoteMachines but with live sessions is online with hostOnline false", () => {
+  const m = workModel({
+    remoteMachines: [{ device: "tau", online: true, capabilities: { spawn: true }, projects: [] }],
+    remoteSessions: [{ id: "live-1", device: "macbook", project: "homelab", title: "Live work" }],
+    projects: [],
+    roles: [],
+  }).machines;
+  const mac = m.find(x => x.device === "macbook");
+  assert.equal(mac.online, true);
+  assert.equal(mac.hostOnline, false);
+  assert.equal(mac.items.length, 1);
 });
 
 test("a project runs only on machines that can start it, and as its own roles", () => {
   assert.deepEqual(targetsFor(state, "homelab").map(t => t.id), ["machine:tau", "role:homelab/op"]);
-  assert.deepEqual(targetsFor(state, NO_PROJECT).map(t => t.id), ["machine:tau"], "NO_PROJECT offers every spawn-capable machine");
-  assert.deepEqual(targetsFor(state, null), []);
+  assert.deepEqual(targetsFor(state, null).map(t => t.id), ["chat", "machine:tau"], "without a project, Where offers Quick chat and every spawn-capable machine");
+  assert.deepEqual(targetsFor(state, NO_PROJECT).map(t => t.id), ["machine:tau"], "NO_PROJECT alias still offers every spawn-capable machine");
   assert.equal(targetsFor({ ...state, roles: [role({ state: "conflict", problem: "Wrong grant." })] }, "homelab")[1].disabled, true);
 });
 

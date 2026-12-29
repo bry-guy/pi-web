@@ -894,6 +894,19 @@ class PiThread extends HTMLElement {
       const attachments = renderFileAttachments(m.text, sessionId);
       return `<div class="msg"><div class="block report"><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}</div></div>`;
     }
+    if (m.role === "dm") {
+      const sessionId = store.activeKey();
+      const outgoing = m.direction === "out";
+      const label = outgoing ? `DM to ${m.peer || "peer"}` : `DM from ${m.peer || "peer"}`;
+      const attachments = renderFileAttachments(m.text, sessionId);
+      return `<div class="msg"><div class="block dm ${outgoing ? "dm-out" : "dm-in"}">
+        <div class="block-head">
+          <span class="dm-dir" aria-hidden="true">${outgoing ? "→" : "←"}</span>
+          <span class="bh-name">${esc(label)}</span>
+        </div>
+        <div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}
+      </div></div>`;
+    }
     if (m.role === "bang") {
       return `<div class="msg"><div class="block bang">
         <div class="block-head">

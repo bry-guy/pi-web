@@ -28,8 +28,40 @@ export function rollupState(items = []) {
 /** Where workspaced runs its workers and primes: the homelab Kubernetes cluster. It is a place, not a pi-sync machine. */
 export const CLUSTER = "cluster";
 const AWAKE = new Set(["running", "starting"]);
-const ACTIVE_PRIME_RUN = new Set(["running", "waiting_approval"]);
-const PRIME_RUN_NAMES = { __brief__: "Standing check", __follow_up__: "Follow-up" };
+
+export function primeProjectOf(s, name) {
+  if (!name) return null;
+  return (s.projects || []).find(p => p.id === `pp-${name}` || p.group === name || p.name === name || p.workspace === name) || null;
+}
+
+/**
+ * Splits a prime's sessions into its single persistent `conversation` session (if created)
+ * and all other ephemeral/finished runs & worker-call sessions (shown only inside the prime's header info modal).
+ */
+export function primeSessionsOf(s, name) {
+  const projects = (s.projects || []).filter(p => p.id === `pp-${name}` || p.group === name || p.name === name || p.workspace === name);
+  let conversation = null;
+  const ephemeral = [];
+  const seen = new Set();
+  for (const p of projects) {
+    for (const n of flatten(p.sessions)) {
+      if (!n?.id || seen.has(n.id)) continue;
+      seen.add(n.id);
+      if (n.agentKind === "conversation" && !conversation) {
+        conversation = { id: n.id, pid: p.id, title: n.title || name, updatedAt: n.activityAt || n.updatedAt || "", streaming: !!n.streaming, node: n };
+      } else {
+        ephemeral.push({ id: n.id, pid: p.id, title: n.title || "Session", kind: n.agentKind || "session", closed: false, updatedAt: n.activityAt || n.updatedAt || "", streaming: !!n.streaming });
+      }
+    }
+    for (const n of p.closed || []) {
+      if (!n?.id || seen.has(n.id)) continue;
+      seen.add(n.id);
+      ephemeral.push({ id: n.id, pid: p.id, title: n.title || "Session", kind: n.agentKind || "run", closed: true, updatedAt: n.activityAt || n.updatedAt || "", streaming: false });
+    }
+  }
+  ephemeral.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return { conversation, ephemeral };
+}
 
 /**
  * Every open session, seen two ways: by what it is about (primes, projects, then standalone) and by where it runs (machines,
@@ -52,16 +84,19 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
 
   const machineOf = (device, seed = null) => {
     if (!byMachine.has(device)) {
+      const hostOnline = seed ? seed.online !== false : false;
       byMachine.set(device, {
         device,
-        online: seed ? seed.online !== false : false,
+        hostOnline,
+        online: hostOnline,
         capabilities: seed?.capabilities || {},
         projects: seed?.projects || [],
         items: [],
       });
     } else if (seed) {
       const m = byMachine.get(device);
-      m.online = seed.online !== false;
+      m.hostOnline = seed.online !== false;
+      m.online = m.hostOnline || m.items.length > 0;
       m.capabilities = seed.capabilities || m.capabilities;
       m.projects = seed.projects || m.projects;
     }
@@ -158,20 +193,43 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
     .sort((a, b) => a.localeCompare(b));
 
   const machines = [...byMachine.values()]
-    .map(m => ({ ...m, items: [...m.items].sort((a, b) => Number(!a.project) - Number(!b.project) || String(a.project || "").localeCompare(String(b.project || ""))) }))
-    .sort((a, b) => Number(b.online) - Number(a.online) || a.device.localeCompare(b.device));
+    .map(m => ({
+      ...m,
+      online: m.hostOnline || m.items.length > 0,
+      items: [...m.items].sort((a, b) => Number(!a.project) - Number(!b.project) || String(a.project || "").localeCompare(String(b.project || ""))),
+    }))
+    .sort((a, b) => Number(b.online) - Number(a.online) || Number(b.hostOnline) - Number(a.hostOnline) || a.device.localeCompare(b.device));
 
   roles.sort((a, b) => a.name.localeCompare(b.name) || String(a.project).localeCompare(String(b.project)));
 
-  // A prime is a project that is always there: its sessions, plus whatever its runner is doing now.
+  // A prime has one persistent conversation session in the sidebar; ephemeral runs and worker-call sessions live in its header info modal.
   const primes = (s.primes || []).filter(p => p.name || p.agent).map(p => {
     const name = p.name || p.agent;
-    const runs = (s.primeRuns || []).filter(r => r.prime === name && ACTIVE_PRIME_RUN.has(r.status)).map(r => ({
-      id: r.run_id, kind: "prime-run", prime: name, title: PRIME_RUN_NAMES[r.workflow] || r.workflow || "Run",
-      waiting: r.status === "waiting_approval", streaming: r.status === "running", updatedAt: r.created_at,
-    }));
-    const state = { waiting: (p.pendingApprovals || 0) > 0, streaming: !!p.running };
-    return { name, ...state, updatedAt: p.updatedAt, items: [...runs, ...(byProject.get(name) || [])] };
+    const proj = primeProjectOf(s, name);
+    const { conversation } = primeSessionsOf(s, name);
+    const convItem = conversation ? enrich(name, {
+      id: conversation.id,
+      kind: "session",
+      pid: conversation.pid,
+      prime: name,
+      title: conversation.title || name,
+      tag: "prime",
+      updatedAt: conversation.updatedAt,
+      streaming: conversation.streaming,
+    }) : null;
+    const waiting = (p.pendingApprovals || 0) > 0 || !!convItem?.waiting;
+    const streamingNow = !!p.running || !!convItem?.streaming;
+    const unread = !!convItem?.unread;
+    return {
+      name,
+      projectId: proj?.id || null,
+      conversation: convItem,
+      waiting,
+      streaming: streamingNow,
+      unread,
+      updatedAt: convItem?.updatedAt || p.updatedAt || "",
+      items: convItem ? [convItem] : [],
+    };
   });
   const workers = roles.filter(r => AWAKE.has(r.state));
 
@@ -227,11 +285,15 @@ export const PROJECT_COLORS = 8;
 export const machineColors = s => colorsFor([...(s.remoteMachines || []), ...(s.remoteSessions || [])].map(m => m?.device).filter(Boolean), MACHINE_COLORS);
 
 export function targetsFor(s, project) {
-  if (!project) return [];
-  if (project === NO_PROJECT) {
-    return (s.remoteMachines || [])
+  if (!project || project === NO_PROJECT) {
+    const machines = (s.remoteMachines || [])
       .filter(m => m.capabilities?.spawn)
-      .map(m => ({ id: `machine:${m.device}`, kind: "machine", device: m.device, label: m.device, detail: "This machine, with its full access" }));
+      .map(m => ({ id: `machine:${m.device}`, kind: "machine", device: m.device, label: m.device, detail: "Start a session on this machine" }));
+    if (project === NO_PROJECT) return machines;
+    return [
+      { id: "chat", kind: "chat", label: "Quick chat", detail: "A standalone chat with no project" },
+      ...machines,
+    ];
   }
   const machines = (s.remoteMachines || [])
     .filter(m => m.capabilities?.spawn && (m.projects || []).some(p => p.name === project))
