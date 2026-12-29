@@ -3,18 +3,18 @@ export const CONSOLIDATE_TIERS = {
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
-    { provider: "anthropic", model: "claude-sonnet-4-5" },
+    { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   subagent: [
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
-    { provider: "anthropic", model: "claude-sonnet-4-5" },
+    { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   main: [
     { provider: "google-ai-ultra", model: "gemini-4-neon" },
     { provider: "anthropic", model: "claude-opus-5-6" },
-    { provider: "anthropic", model: "claude-sonnet-4-5" },
+    { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   advisor: [
     { provider: "google-ai-ultra", model: "gemini-4-carbon" },

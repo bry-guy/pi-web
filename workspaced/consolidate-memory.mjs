@@ -13,7 +13,7 @@ import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { classifyProviderError } from "./consolidate-tiers.js";
 
 const exec = promisify(execFile);
-const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5";
+const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
 const DEFAULT_GOOGLE_MODEL = "gemini-4-hydrogen";
 const DEFAULT_API_URL = "https://api.anthropic.com/v1/messages";
 
