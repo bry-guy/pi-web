@@ -103,6 +103,15 @@ spec:
                   name: switchboard-worker-gateway
                   key: token
                   optional: true
+            # Bidirectional Switchboard DMs for Primes (no Secret = off).
+            - name: SWITCHBOARD_RELAY_URL
+              value: ws://switchboard-relay.switchboard.svc:8090/v1/connect
+            - name: SWITCHBOARD_RELAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: switchboard-prime-relay
+                  key: token
+                  optional: true
           ports:
             - name: http
               containerPort: 3150

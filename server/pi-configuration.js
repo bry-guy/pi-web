@@ -28,6 +28,7 @@ export const WEB_SUBAGENT_EXTENSION = path.join(
   "subagent-telemetry.js",
 );
 export const FOLLOW_UP_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "follow-up.js");
+export const PRIME_DM_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "prime-dm.js");
 export const AGY_SIGN_IN_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "agy-sign-in.js");
 export const MODEL_TIERS_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "model-tiers.js");
 
