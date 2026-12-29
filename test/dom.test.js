@@ -2604,5 +2604,31 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     assert.equal(dlLink?.getAttribute("href"), `/api/sessions/${encodeURIComponent(activeId)}/file?path=%2FUsers%2Fbrain%2Fdev%2Ffacts%2Fdocs%2Fdeck.html&download=1`);
   }
 
+  // Theme setting defaults to system (auto OS dark/light) and switches cleanly between system, light, and dark.
+  {
+    const { store } = await import("../public/js/store.js");
+    store.set({ view: "settings", settingsCategory: "appearance" });
+    const systemBtn = root.querySelector("[data-theme-choice='system']");
+    const lightBtn = root.querySelector("[data-theme-choice='light']");
+    const darkBtn = root.querySelector("[data-theme-choice='dark']");
+    assert.ok(systemBtn && lightBtn && darkBtn, "Appearance renders System, Light, and Dark theme buttons");
+    assert.equal(systemBtn.getAttribute("aria-pressed"), "true", "System (auto) theme is selected by default");
+
+    lightBtn.click();
+    assert.equal(dom.window.document.documentElement.dataset.theme, "light");
+    assert.equal(lightBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(systemBtn.getAttribute("aria-pressed"), "false");
+
+    darkBtn.click();
+    assert.equal(dom.window.document.documentElement.dataset.theme, "dark");
+    assert.equal(darkBtn.getAttribute("aria-pressed"), "true");
+
+    systemBtn.click();
+    assert.equal(dom.window.document.documentElement.dataset.theme, "system");
+    assert.equal(systemBtn.getAttribute("aria-pressed"), "true");
+
+    store.set({ view: "chat", settingsCategory: null });
+  }
+
   dom.window.close();
 });

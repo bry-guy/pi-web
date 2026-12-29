@@ -2087,7 +2087,7 @@ aside.rail.rail-collapsed .rail-pane { display: none; }
   position: absolute; top: 2px; right: 2px;
   min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: 99px;
-  background: var(--orange); color: #fff;
+  background: var(--orange); color: var(--accent-ink);
   font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
 }
 .room-badge[hidden] { display: none; }
