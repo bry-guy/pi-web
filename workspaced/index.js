@@ -9,7 +9,8 @@ import { createAgentGrantsLoader, loadClusterServiceUrls, mergeAgentGrants } fro
 import { createModelAuthManager } from "./model-auth.js";
 import { followWorkspaceImage } from "./image-ref.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
-import { createWorkerDms } from "./dm.js";
+import { createPrimeDeliverer, createWorkerDms } from "./dm.js";
+import { createPrimeDmHub } from "./prime-dm.js";
 import { tokenMatches } from "./token.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
@@ -263,14 +264,38 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
     ? createPrimesLoader(env.WORKSPACED_PRIMES_DIR, { getPermissionCatalog: agentGrants ? () => agentGrants.get() : null, serviceUrls })
     : null;
   const getGrants = () => mergeAgentGrants(mergeGrants(staticGrants, primes?.get().grants), agentGrants?.get().grants);
+  const dmPort = Number(env.WORKSPACED_DM_PORT || 3151);
+  const primeDmUrl = String(env.WORKSPACED_PRIME_DM_URL || `http://pi-workspaced.pi-workspaced.svc.cluster.local:${dmPort}`).trim().replace(/\/+$/, "");
+  const primeDmParsed = (() => { try { const u = new URL(primeDmUrl); return { host: u.hostname, port: Number(u.port) || dmPort }; } catch { return { host: "pi-workspaced.pi-workspaced.svc.cluster.local", port: dmPort }; } })();
+  let primeDeliverer = null;
+  const primeDmHub = env.SWITCHBOARD_RELAY_URL && env.SWITCHBOARD_RELAY_TOKEN
+    ? createPrimeDmHub({
+        relayUrl: String(env.SWITCHBOARD_RELAY_URL).trim(),
+        relayToken: String(env.SWITCHBOARD_RELAY_TOKEN).trim(),
+        hostName: String(env.SWITCHBOARD_PRIME_HOST || "prime").trim() || "prime",
+        getPrimeNames: () => Object.keys(primes?.get().primes || {}),
+        deliverToPrime: (name, msg) => primeDeliverer(name, msg),
+      })
+    : null;
+  const primeDmConfig = primeDmHub?.enabled
+    ? {
+        enabled: true,
+        url: primeDmUrl,
+        host: primeDmParsed.host,
+        port: primeDmParsed.port,
+        isPrime: name => primeDmHub.isPrime(name),
+        tokenForPrime: name => primeDmHub.tokenForPrime(name),
+      }
+    : null;
   const raw = await providerFromEnv(getGrants(), env, local);
   // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
-  const openshell = config && openshellProvider({ kube: (await import("./kube.js")).inClusterKube(), config, grants: getGrants });
+  const openshell = config && openshellProvider({ kube: (await import("./kube.js")).inClusterKube(), config, grants: getGrants, primeDm: primeDmConfig });
   const provider = withGrantCheck(withOpenShell(raw, openshell), getGrants);
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
   const lifecycle = createLifecycle({ provider, idleMs: idleMinutes * 60_000, maxAwake });
+  primeDeliverer = createPrimeDeliverer({ provider, lifecycle });
   const ownOAuth = ["1", "true", "yes", "on"].includes(String(env.WORKSPACED_OWN_OAUTH || "").trim().toLowerCase());
   const modelAuth = createModelAuthManager({
     ownOAuth,
@@ -291,15 +316,17 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
       if (grant && !w.provider) await provider.setGrant(w.name, grant).catch(e => console.warn(`workspaced: could not refresh ${w.name}: ${e.message}`));
     }
   };
-  // Off unless it has its own token: the main port's "network" trust must not extend to the relay.
-  const dms = env.WORKSPACED_DM_TOKEN ? createWorkerDms({ provider, lifecycle, token: env.WORKSPACED_DM_TOKEN }) : null;
-  return { app, dms, provider: raw, modelAuth, refreshGrants };
+  // Off unless it has its own token or Prime Switchboard DMs are enabled.
+  const dms = (env.WORKSPACED_DM_TOKEN || primeDmHub?.enabled)
+    ? createWorkerDms({ provider, lifecycle, token: env.WORKSPACED_DM_TOKEN || "", primeDmHub })
+    : null;
+  return { app, dms, primeDmHub, provider: raw, modelAuth, refreshGrants };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3150);
   const env = process.env.WORKSPACED_PROVIDER === "kubernetes" ? await followWorkspaceImage(process.env) : process.env;
-  const { app, dms, refreshGrants } = await workspacedFromEnv(env);
+  const { app, dms, primeDmHub, refreshGrants } = await workspacedFromEnv(env);
   serve({ fetch: app.fetch, port, hostname: process.env.WORKSPACED_HOST || "0.0.0.0" });
   console.log(`workspaced (${process.env.WORKSPACED_PROVIDER || "local"}) → :${port}`);
   if (dms) {
@@ -307,5 +334,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     serve({ fetch: dms.fetch, port: dmPort, hostname: process.env.WORKSPACED_HOST || "0.0.0.0" });
     console.log(`workspaced worker DMs → :${dmPort}`);
   }
+  primeDmHub?.start();
   await refreshGrants();
 }

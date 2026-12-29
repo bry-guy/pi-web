@@ -70,13 +70,14 @@ export function resolveModelProviders({ model = false, modelProviders = null } =
 const codexEnv = (providers, account) => (account && providers.includes("openai-codex") ? [{ name: "PI_CODEX_ACCOUNT_ID", value: account }] : []);
 
 /** Short hash of a sandbox's creation inputs; stable while image, grant, and attached model providers are unchanged. */
-export function sandboxSpec(image, grant, modelProviders = [], codexAccount = null) {
+export function sandboxSpec(image, grant, modelProviders = [], codexAccount = null, { primeDm = false } = {}) {
   const normalized = Array.isArray(modelProviders) ? [...new Set(modelProviders.filter(k => k in FED_BY_KEY))].sort() : [];
   return createHash("sha256").update(JSON.stringify({
     image,
     grant: grant || null,
     ...(normalized.length ? { modelProviders: normalized } : {}),
     ...(normalized.includes("openai-codex") ? { codexAccount } : {}),
+    ...(primeDm ? { primeDm: true } : {}),
   })).digest("hex").slice(0, 16);
 }
 // Model login (docs/workspaced.md#model-login): gateway providers hold OAuth access tokens; sandboxes
@@ -246,7 +247,7 @@ export function openshellConfig(env = process.env) {
 // Base (as the spike's worker-policy.yaml: the app read-only, /data the only writable data) plus the
 // grant's egress rules, fed model APIs when attached, and npm for grant packages.
 // No rule, no network: OpenShell denies by default.
-export function sandboxPolicy(grant, { model = false, modelProviders = null } = {}) {
+export function sandboxPolicy(grant, { model = false, modelProviders = null, primeDmEndpoint = null } = {}) {
   const activeModels = resolveModelProviders({ model, modelProviders });
   const policy = {
     version: 1,
@@ -280,6 +281,8 @@ export function sandboxPolicy(grant, { model = false, modelProviders = null } = 
     })),
     // Scoped package names are %2F-encoded in registry paths; git:/https: packages also run npm install.
     ...(grant?.packages?.length ? { npm: named("npm", { host: "registry.npmjs.org", port: 443, access: "read-write", allow_encoded_slash: true }) } : {}),
+    // Prime-only Switchboard DM gateway on workspaced's DM port (never granted to role workers).
+    ...(primeDmEndpoint?.host && primeDmEndpoint?.port ? { "prime-dm": named("prime-dm", { host: primeDmEndpoint.host, port: primeDmEndpoint.port, access: "read-write" }) } : {}),
   };
   if (Object.keys(network).length) policy.network_policies = network;
   // Supervisor middleware registered on the gateway, run in the grant's order.
@@ -291,7 +294,7 @@ export function sandboxPolicy(grant, { model = false, modelProviders = null } = 
 
 // The argv after `openshell` that creates a worker's sandbox (flags as in the spike's run.sh t3).
 // model / modelProviders: attach fed gateway model providers and tell the worker where its placeholder files are.
-export function createArgs({ name, repository, grant, config, policyFile, model = false, modelProviders = null, codexAccount = null }) {
+export function createArgs({ name, repository, grant, config, policyFile, model = false, modelProviders = null, codexAccount = null, primeDm = null }) {
   const naming = config?.naming || DEFAULT_NAMING;
   const activeModels = resolveModelProviders({ model, modelProviders });
   const env = [
@@ -305,6 +308,10 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     ...(grant?.memory ? [
       { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
       { name: "PI_CANONICAL_MEMORY_AUTO_CONSOLIDATE", value: "0" },
+    ] : []),
+    ...(primeDm?.url && primeDm?.token ? [
+      { name: "PI_PRIME_DM_URL", value: primeDm.url },
+      { name: "PI_PRIME_DM_TOKEN", value: primeDm.token },
     ] : []),
     ...Object.entries(grant?.environment || {}).map(([n, value]) => ({ name: n, value })),
   ];
@@ -329,7 +336,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     ...providers.flatMap(p => ["--provider", p]),
     "--label", `${naming.openshellManagedLabel}=${naming.managedBy}`, "--label", `${naming.openshellNameLabel}=${name}`,
     "--annotation", `${naming.openshellGrantAnnotation}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${naming.openshellImageAnnotation}=${config.image}`,
-    "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant, activeModels, codexAccount)}`,
+    "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant, activeModels, codexAccount, { primeDm: Boolean(primeDm?.url && primeDm?.token) })}`,
     ...(repository ? ["--annotation", `${naming.openshellRepoAnnotation}=${repository}`] : []),
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -403,8 +410,14 @@ function toWorkspace(s, current = null, naming = DEFAULT_NAMING) {
 // Worst case a wake or create waits feedWaitMs + settleWaitMs (40 s) on the model login before workspaced polls its health.
 // setTimer/clearTimer: the feed retry timer, injectable for tests.
 // grants: the current grants (object or getter) by name, to tell sandboxes created from an older grant or image.
-export function openshellProvider({ kube, config, grants = null, exec = promisify(execFile), waitMs = 90_000, pollMs = 2_000, log = console.log, tlsCheckMs = 30_000, reconcileMs = 300_000, feedRetryMs = [5_000, 15_000, 45_000], feedWaitMs = 20_000, settleWaitMs = 20_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function openshellProvider({ kube, config, grants = null, primeDm = null, exec = promisify(execFile), waitMs = 90_000, pollMs = 2_000, log = console.log, tlsCheckMs = 30_000, reconcileMs = 300_000, feedRetryMs = [5_000, 15_000, 45_000], feedWaitMs = 20_000, settleWaitMs = 20_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const naming = config?.naming || DEFAULT_NAMING;
+  const primeDmFor = (name, grant) => {
+    if (!primeDm?.enabled || grant?.role || !primeDm.isPrime?.(name)) return null;
+    const token = primeDm.tokenForPrime?.(name);
+    if (!token || !primeDm.url || !primeDm.host || !primeDm.port) return null;
+    return { url: primeDm.url, host: primeDm.host, port: primeDm.port, token };
+  };
   // The CLI gets only what it reads: never workspaced's own token or the workers' secrets.
   const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|HOME|XDG_CONFIG_HOME|OPENSHELL_.*)$/.test(k)));
   const env = {
@@ -616,7 +629,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
     // shortcut: one page (100 sandboxes); follow next_page_token if a gateway ever holds more workers.
     const all = (typeof grants === "function" ? grants() : grants) || null;
     const currentModels = activeModelProviders();
-    const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g], currentModels, codexAccount()) : null) };
+    const current = { image: config.image, specOf: g => (all && all[g] ? sandboxSpec(config.image, all[g], currentModels, codexAccount(), { primeDm: Boolean(primeDmFor(g, all[g])) }) : null) };
     return (out.sandboxes || []).map(s => toWorkspace(s, current, naming)).filter(w => w.name).map(w => ({ ...w, pinned: pinned.has(w.name) }));
   }
   async function mustFind(name) {
@@ -684,9 +697,10 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       const dir = mkdtempSync(path.join(tmpdir(), "openshell-policy-"));
       try {
         const policyFile = path.join(dir, "policy.yaml");
-        writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders })));
+        const dm = primeDmFor(name, grant);
+        writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders, primeDmEndpoint: dm })));
         // --detach returns once OpenShell has the sandbox (~7 s), not when the worker answers; wake waits for it.
-        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount() }), 600_000);
+        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount(), primeDm: dm }), 600_000);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
