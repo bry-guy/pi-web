@@ -459,7 +459,7 @@ test("over https the proxy, SSE and health use the CLI's client certificate, re-
   const envs = [];
   const exec = async (_bin, args, opts) => { envs.push(opts.env); return { stdout: JSON.stringify({ sandboxes: args[1] === "list" ? [sandbox("agent")] : [] }), stderr: "" }; };
   const lines = [];
-  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0 });
+  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0, reconcileMs: 0 });
   const provider = withOpenShell(fakePrimary([]), openshell, { log: () => {}, refreshMs: 0 });
   await provider.refreshSandboxes();
   const lifecycle = createLifecycle({ provider, idleMs: 0, sweepMs: 0, log: () => {} });
@@ -490,7 +490,7 @@ test("an https gateway without a usable bundle logs it once and answers 502 for 
   const gw = await mtlsGateway();
   const lines = [];
   const exec = async () => ({ stdout: JSON.stringify({ sandboxes: [sandbox("agent")] }), stderr: "" });
-  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0 });
+  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0, reconcileMs: 0 });
   const primary = fakePrimary(["plain"]);
   const provider = withOpenShell(primary, openshell, { log: () => {}, refreshMs: 0 });
   await provider.refreshSandboxes();
@@ -962,7 +962,9 @@ test("workspaced finds a new OpenRouter key on its own timer, without a sandbox 
   assert.equal((await provider.list())[0].outdated, false);
   cli.gateway.providers.set("pi-web-openrouter", "deployer-key");
   const deadline = Date.now() + 5_000;
-  while (!logs.length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(logs, ["workspaced: OpenShell gateway has the OpenRouter key"]);
+  const found = () => logs.filter(l => l === "workspaced: OpenShell gateway has the OpenRouter key").length;
+  while (!found() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(found(), 1, "logged once, not per tick");
   assert.equal((await provider.list())[0].outdated, true);
 });
