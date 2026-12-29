@@ -2,6 +2,8 @@ export const CONSOLIDATE_TIERS = {
   notary: [
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
+    { provider: "antigravity", model: "gemini-helium" },
+    { provider: "antigravity", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
     { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
@@ -9,24 +11,32 @@ export const CONSOLIDATE_TIERS = {
   subagent: [
     { provider: "google-ai-ultra", model: "gemini-helium" },
     { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
+    { provider: "antigravity", model: "gemini-helium" },
+    { provider: "antigravity", model: "gemini-4-hydrogen" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
     { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
   ],
   main: [
     { provider: "google-ai-ultra", model: "gemini-4-neon" },
+    { provider: "antigravity", model: "gemini-4-neon" },
     { provider: "anthropic", model: "claude-opus-5-6" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
+    { provider: "openai-codex", model: "gpt-6.3-astra" },
   ],
   advisor: [
     { provider: "google-ai-ultra", model: "gemini-4-carbon" },
+    { provider: "antigravity", model: "gemini-4-carbon" },
     { provider: "anthropic", model: "claude-opus-5-6" },
   ],
 };
 
+export const TIER_THINKING = { main: "medium", advisor: "xhigh", subagent: "xhigh", notary: "off" };
+export const TIER_ADJUSTABLE = { main: ["off", "low", "medium", "high", "xhigh"] };
+
 const ALLOWANCE_RE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|credit balance|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
 const RATE_LIMIT_RE = /\b429\b|rate.?limit/i;
-const OVERLOAD_RE = /overloaded|\b529\b|\b50[023]\b/i;
+const OVERLOAD_RE = /overloaded|\b529\b|\b50[023]\b|^ACP (?:stalled|session failed)/i;
 const LOGGED_OUT_RE = /^\s*40[13]\b|\b40[13]\b|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
 const GONE_RE = /^\s*404\b|\b404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
 

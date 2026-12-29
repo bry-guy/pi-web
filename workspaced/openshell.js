@@ -20,6 +20,8 @@ import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspace
 // The worker image's node. A rule's binaries also match their child processes, so node covers
 // everything the worker runs (pi, git, the bash tool).
 const NODE = "/usr/local/bin/node";
+const AGY = "/usr/local/bin/agy";
+const AGY_MODEL_PROVIDER = "agy-google";
 
 // Gateway model providers workspaced feeds from model auth. Each provider is tracked independently so
 // an expired Anthropic login never blocks Google AI Ultra (and vice versa).
@@ -116,10 +118,11 @@ export function consolidateSandboxName(name) {
   return prefix ? `mc-${prefix}-${hash}` : `mc-${hash}`;
 }
 
-export function consolidatePolicy(providerAuthKeyOrKeys = "anthropic") {
-  const keys = (Array.isArray(providerAuthKeyOrKeys) ? providerAuthKeyOrKeys : [providerAuthKeyOrKeys])
-    .filter(k => k in FED_BY_KEY);
-  const resolvedKeys = keys.length ? [...new Set(keys)] : ["anthropic"];
+export function consolidatePolicy(providerAuthKeyOrKeys = "anthropic", { agyMiddlewares = null, agentDir = DEFAULT_NAMING.agentDir } = {}) {
+  const rawKeys = Array.isArray(providerAuthKeyOrKeys) ? providerAuthKeyOrKeys : [providerAuthKeyOrKeys];
+  const fedKeys = [...new Set(rawKeys.filter(k => k in FED_BY_KEY))];
+  const includeAgy = rawKeys.includes("antigravity");
+  const resolvedKeys = fedKeys.length || includeAgy ? fedKeys : ["anthropic"];
   const networkPolicies = Object.fromEntries(resolvedKeys.map(key => {
     const entry = FED_BY_KEY[key];
     return [entry.policyKey, {
@@ -128,16 +131,40 @@ export function consolidatePolicy(providerAuthKeyOrKeys = "anthropic") {
       binaries: [{ path: NODE }],
     }];
   }));
-  return {
+  if (includeAgy) {
+    networkPolicies["agy-google"] = {
+      name: "agy-google",
+      endpoints: [
+        { protocol: "rest", enforcement: "enforce", host: "oauth2.googleapis.com", port: 443, access: "read-write" },
+        { protocol: "rest", enforcement: "enforce", host: "cloudcode-pa.googleapis.com", port: 443, access: "read-write" },
+        { protocol: "rest", enforcement: "enforce", host: "daily-cloudcode-pa.googleapis.com", port: 443, access: "read-write" },
+        { protocol: "rest", enforcement: "enforce", host: "www.googleapis.com", port: 443, access: "read-only" },
+      ],
+      binaries: [{ path: AGY }, { path: NODE }],
+    };
+  }
+  const policy = {
     version: 1,
     filesystem_policy: {
       include_workdir: true,
-      read_only: ["/bin", "/usr", "/lib", "/proc", "/dev/urandom", "/etc", "/var/log", "/app"],
-      read_write: ["/tmp", "/dev/null", `${DATA}/memory`],
+      read_only: [
+        "/bin", "/usr", "/lib", "/proc", "/dev/urandom", "/etc", "/var/log", "/app",
+        ...(includeAgy ? [`${agentDir}/git`] : []),
+      ],
+      read_write: [
+        "/tmp", "/dev/null", `${DATA}/memory`,
+        ...(includeAgy ? [`${DATA}/home/.gemini`] : []),
+      ],
     },
     landlock: { compatibility: "best_effort" },
     network_policies: networkPolicies,
   };
+  if (includeAgy && Array.isArray(agyMiddlewares) && agyMiddlewares.length) {
+    policy.network_middlewares = Object.fromEntries(agyMiddlewares.map((m, i) => [`middleware-${i + 1}`, {
+      middleware: m.middleware, order: i, endpoints: { include: m.hosts }, ...(m.config ? { config: m.config } : {}),
+    }]));
+  }
+  return policy;
 }
 
 export function consolidateCreateArgs({
@@ -151,23 +178,38 @@ export function consolidateCreateArgs({
   codexAccount = null,
 }) {
   const naming = config?.naming || DEFAULT_NAMING;
-  const keys = Array.isArray(providerAuthKeys) && providerAuthKeys.length
-    ? [...new Set(providerAuthKeys.filter(k => k in FED_BY_KEY))]
-    : [providerAuthKey in FED_BY_KEY ? providerAuthKey : "anthropic"];
-  const primary = FED_BY_KEY[keys[0]] || FED_BY_KEY.anthropic;
+  const rawKeys = Array.isArray(providerAuthKeys) && providerAuthKeys.length ? providerAuthKeys : [providerAuthKey];
+  const fedKeys = [...new Set(rawKeys.filter(k => k in FED_BY_KEY))];
+  const includeAgy = rawKeys.includes("antigravity");
+  const keys = fedKeys.length || includeAgy ? fedKeys : ["anthropic"];
+  const primaryAuthKey = includeAgy && rawKeys[0] === "antigravity" ? "antigravity" : (FED_BY_KEY[keys[0]]?.authKey || "anthropic");
+  const agentSubPath = path.posix.relative(DATA, naming.agentDir);
   const env = [
     { name: "PI_CANONICAL_MEMORY_DIR", value: `${DATA}/memory` },
-    { name: "PI_CANONICAL_MEMORY_PROVIDER", value: primary.authKey },
+    { name: "PI_CANONICAL_MEMORY_PROVIDER", value: primaryAuthKey },
     ...(modelName ? [{ name: "PI_CANONICAL_MEMORY_MODEL", value: modelName }] : []),
     ...(Array.isArray(candidates) && candidates.length > 1
       ? [{ name: "PI_CANONICAL_MEMORY_CANDIDATES", value: JSON.stringify(candidates) }]
       : []),
     ...codexEnv(keys, codexAccount),
+    ...(includeAgy ? [
+      { name: "PI_CONSOLIDATE_BRIDGE_DIR", value: `${naming.agentDir}/git` },
+      { name: "PI_CODING_AGENT_DIR", value: "/tmp/consolidate-agent" },
+      { name: "XDG_CACHE_HOME", value: "/tmp/xdg-cache" },
+      { name: "XDG_CONFIG_HOME", value: "/tmp/xdg-config" },
+    ] : []),
   ];
-  const providers = keys.map(k => FED_BY_KEY[k].provider);
+  const providers = [...keys.map(k => FED_BY_KEY[k].provider), ...(includeAgy ? [AGY_MODEL_PROVIDER] : [])];
+  const volumeMounts = [
+    { name: "data", mount_path: `${DATA}/memory`, sub_path: "memory", read_only: false },
+    ...(includeAgy ? [
+      { name: "data", mount_path: `${DATA}/home/.gemini`, sub_path: "home/.gemini", read_only: false },
+      { name: "data", mount_path: `${naming.agentDir}/git`, sub_path: `${agentSubPath}/git`, read_only: true },
+    ] : []),
+  ];
   const driver = { kubernetes: {
     volumes: [{ name: "data", persistent_volume_claim: { claim_name: `ws-${name}`, read_only: false } }],
-    containers: { agent: { volume_mounts: [{ name: "data", mount_path: `${DATA}/memory`, sub_path: "memory", read_only: false }] } },
+    containers: { agent: { volume_mounts: volumeMounts } },
   } };
   return [
     "sandbox", "create", "--name", consolidateSandboxName(name), "--from", config.image, "--policy", policyFile,
@@ -717,9 +759,16 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       if (pvc.status !== 200) throw httpError(`kubernetes ${pvc.status}`, 502, "kubernetes_error");
       await feedFirst(name);
       const available = await probeGatewayProviders();
+      const allGrants = (typeof grants === "function" ? grants() : grants) || null;
+      const wsGrant = allGrants?.[name] || null;
+      const agyGranted = Boolean(wsGrant?.providers?.includes(AGY_MODEL_PROVIDER));
+      const agyMiddlewares = agyGranted
+        ? (wsGrant.middlewares || []).filter(m => m?.middleware === "oauth" || m?.config?.login === "agy")
+        : null;
+      if (agyGranted && !available.includes("antigravity")) available.push("antigravity");
       if (!available.length) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
       const parsed = parseModelAuth();
-      const isKnownExpired = key => accessTokenFor(FED_BY_KEY[key], parsed).expired;
+      const isKnownExpired = key => (key in FED_BY_KEY ? accessTokenFor(FED_BY_KEY[key], parsed).expired : false);
       const isValidNow = key => available.includes(key) && !isKnownExpired(key);
       const candidates = resolveConsolidateCandidates({ modelName, availableProviders: available, isValidNow, cooldowns: consolidateCooldowns });
       if (!candidates.length) throw httpError("model login is not available on the OpenShell gateway yet", 503, "model_login_required");
@@ -730,7 +779,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
       const dir = mkdtempSync(path.join(tmpdir(), "openshell-consolidate-"));
       try {
         const policyFile = path.join(dir, "policy.yaml");
-        writeFileSync(policyFile, YAML.stringify(consolidatePolicy(providerAuthKeys)));
+        writeFileSync(policyFile, YAML.stringify(consolidatePolicy(providerAuthKeys, { agyMiddlewares, agentDir: naming.agentDir })));
         await run(consolidateCreateArgs({
           name,
           config,

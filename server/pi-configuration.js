@@ -29,6 +29,7 @@ export const WEB_SUBAGENT_EXTENSION = path.join(
 );
 export const FOLLOW_UP_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "follow-up.js");
 export const AGY_SIGN_IN_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "agy-sign-in.js");
+export const MODEL_TIERS_EXTENSION = path.join(path.dirname(WEB_SUBAGENT_EXTENSION), "model-tiers.js");
 
 // The bridge package registers the `antigravity` provider (npm, git or local sources).
 export const isAntigravityBridgeSource = source => /(?:^|[:/])pi-antigravity-bridge(?:@[^/]*|\.git)?\/?$/i.test(source || "");

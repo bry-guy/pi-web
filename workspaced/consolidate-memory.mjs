@@ -9,7 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { consolidate } from "@bry-guy/pi-canonical-memory/consolidate";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { checkAuthStatus } from "../server/extensions/agy-sign-in.js";
 import { placeholderFetch, sandboxModelAuthFor, sandboxPlaceholders } from "../server/sandbox-models.js";
 import { classifyProviderError } from "./consolidate-tiers.js";
 
@@ -47,9 +48,44 @@ export function parseConsolidationCandidates(env = process.env) {
   return candidates;
 }
 
+function findAntigravityBridgeExtension(env = process.env) {
+  if (env.PI_CONSOLIDATE_BRIDGE_EXTENSION && existsSync(env.PI_CONSOLIDATE_BRIDGE_EXTENSION)) return env.PI_CONSOLIDATE_BRIDGE_EXTENSION;
+  const base = env.PI_CONSOLIDATE_BRIDGE_DIR;
+  if (!base) return null;
+  for (const rel of [
+    "github.com/bry-guy/pi-antigravity-bridge/packages/pi-antigravity-bridge/extensions/index.ts",
+    "github.com/bry-guy/pi-antigravity-bridge/extensions/index.ts",
+  ]) {
+    const full = path.join(base, rel);
+    if (existsSync(full)) return full;
+  }
+  return null;
+}
+
+async function prepareAntigravity(runtime, { env, agentDir, checkAgyAuth }) {
+  const status = await checkAgyAuth().catch(() => ({ installed: false, signedIn: false, account: null }));
+  if (!status.installed || !status.signedIn) {
+    return { ok: false, reason: "not configured: antigravity is not signed in" };
+  }
+  const extPath = findAntigravityBridgeExtension(env);
+  if (!extPath) return { ok: false, reason: "not configured: pi-antigravity-bridge is not installed" };
+  const loader = new DefaultResourceLoader({
+    cwd: process.cwd(),
+    agentDir,
+    settingsManager: SettingsManager.inMemory(),
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    additionalExtensionPaths: [extPath],
+  });
+  await loader.reload();
+  const { runtime: extRuntime } = loader.getExtensions();
+  for (const { name, config } of extRuntime.pendingProviderRegistrations) runtime.registerProvider(name, config);
+  return { ok: true, reason: null };
+}
+
 /** One prompt to one model through pi, the same way a worker's turns reach it. */
-function piCompleter(runtime, { provider, model: id }, fetch) {
+function piCompleter(runtime, { provider, model: id }, fetch, agyStatus) {
   return async (prompt, signal) => {
+    if (provider === "antigravity" && agyStatus && !agyStatus.ok) throw new Error(agyStatus.reason);
     const model = runtime.getModel(provider, id);
     if (!model) throw new Error(`unknown model ${provider}/${id}`);
     const messages = [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }];
@@ -69,6 +105,7 @@ export async function runConsolidateMemory({
   fetchImpl = globalThis.fetch,
   sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)),
   maxCoreLines = Number(env.PI_CANONICAL_MEMORY_MAX_CORE_LINES || 150),
+  checkAgyAuth = checkAuthStatus,
 } = {}) {
   const candidates = parseConsolidationCandidates(env);
   const failedAttempts = [];
@@ -78,6 +115,9 @@ export async function runConsolidateMemory({
     const authPath = path.join(authDir, "auth.json");
     writeFileSync(authPath, JSON.stringify(sandboxModelAuthFor(Object.keys(sandboxPlaceholders(env)))), { mode: 0o600 });
     const runtime = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
+    const agyStatus = candidates.some(c => c.provider === "antigravity")
+      ? await prepareAntigravity(runtime, { env, agentDir: authDir, checkAgyAuth })
+      : null;
     const fetch = placeholderFetch(fetchImpl, env);
     const maxAttempts = candidates.length === 1 ? 2 : 1;
 
@@ -86,7 +126,7 @@ export async function runConsolidateMemory({
         const candidate = candidates[active];
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           try {
-            return await piCompleter(runtime, candidate, fetch)(prompt, signal);
+            return await piCompleter(runtime, candidate, fetch, agyStatus)(prompt, signal);
           } catch (err) {
             if (signal?.aborted || err?.name === "AbortError") throw err;
             const message = err?.message || String(err);

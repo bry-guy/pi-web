@@ -9,7 +9,7 @@ import { exportSyncEnvironment, loadBindings, loadConfig, prepareSessionVisibili
 import { commandInfo, parseSlashCommand } from "../commands.js";
 import { activityFromEntry, activityFromToolResult, normalizeActivity } from "../activity.js";
 import { SubagentActivityStore } from "../subagent-activity.js";
-import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
+import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, MODEL_TIERS_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
 import { PRIME_SESSION } from "../follow-ups.js";
 import { GitHubClient } from "../github.js";
 import { findProjectByWorkspace } from "../lifecycle.js";
@@ -60,6 +60,7 @@ async function registerExtensionProviders(SDKModule, runtime, extensionPaths) {
   const { errors, runtime: extensionRuntime } = loader.getExtensions();
   for (const error of errors || []) console.error(`pi-web: provider extension ${error.path} failed to load: ${error.error}`);
   for (const { name, config } of extensionRuntime.pendingProviderRegistrations) runtime.registerProvider(name, config);
+  for (const { definition } of extensionRuntime.pendingVirtualModelRegistrations || []) runtime.registerVirtualModel(definition);
 }
 
 let sdk = null;
@@ -155,12 +156,14 @@ export class RealSupervisor {
 
   async _providerExtensions(SDKModule) {
     this.antigravityBridge = await this._antigravityBridgeConfigured(SDKModule);
-    if (!this.antigravityBridge) return [];
+    const paths = [MODEL_TIERS_EXTENSION];
+    if (!this.antigravityBridge) return paths;
     const agentDir = SDKModule.getAgentDir();
     await this.updatePackages();
     const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
     const { extensions } = await new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }).resolve();
-    return extensions.filter(extension => extension.enabled && isAntigravityBridgeSource(extension.metadata?.source)).map(extension => extension.path);
+    const bridgePaths = extensions.filter(extension => extension.enabled && isAntigravityBridgeSource(extension.metadata?.source)).map(extension => extension.path);
+    return [...bridgePaths, ...paths];
   }
 
   async _agyAuthStatus({ fresh = false } = {}) {
@@ -168,6 +171,7 @@ export class RealSupervisor {
     if (!fresh && this.agyAuthCache && now - this.agyAuthCache.at < 5_000) return this.agyAuthCache.status;
     const status = await this._checkAgyAuth().catch(() => ({ installed: false, signedIn: false, account: null }));
     this.agyAuthCache = { at: now, status };
+    globalThis.__piWebAgySignIn = { ...(globalThis.__piWebAgySignIn || {}), signedIn: status.signedIn };
     return status;
   }
 
@@ -193,6 +197,7 @@ export class RealSupervisor {
         const runtime = await SDKModule.ModelRuntime.create();
         await this._providerExtensions(SDKModule)
           .then(extensionPaths => registerExtensionProviders(SDKModule, runtime, extensionPaths)).catch(error => console.error("pi-web: extension providers unavailable", publicError(error?.message || String(error))));
+        if (this.antigravityBridge) await this._agyAuthStatus({ fresh: true }).catch(() => {});
         this.runtime = runtime;
         return runtime;
       })();
@@ -337,7 +342,7 @@ export class RealSupervisor {
       // A prime's session web collects follow-ups from (marked when web created it) also gets the follow-up tools.
       const prime = (sessionManager.getEntries?.() || []).some(entry => entry.type === "custom" && entry.customType === PRIME_SESSION);
       const bridge = !!this.antigravityBridge;
-      const extensionPaths = [WEB_SUBAGENT_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
+      const extensionPaths = [WEB_SUBAGENT_EXTENSION, MODEL_TIERS_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
       const resolved = await this.piConfiguration.resolve();
       const configuredPackages = Array.isArray(resolved.settings?.packages) ? resolved.settings.packages : [];
       await this.updatePackages();
@@ -353,14 +358,26 @@ export class RealSupervisor {
           agentDir,
           settingsManager,
           additionalExtensionPaths: extensionPaths,
-          ...(syncExtensionPath ? { extensionsOverride: result => ({
-            ...result,
-            extensions: result.extensions.filter(extension => (
-              !extension.commands?.has("sync") ||
-              path.resolve(extension.path || "") === path.resolve(syncExtensionPath) ||
-              !/(?:^|[/\\])pi-sync[/\\](?:.*[/\\])?extensions[/\\]sync\.[jt]s$/.test(extension.path || "")
-            )),
-          }) } : {}),
+          extensionsOverride: result => {
+            const hasUserTiers = result.extensions.some(extension => (
+              path.resolve(extension.path || "") !== path.resolve(MODEL_TIERS_EXTENSION) &&
+              /(?:^|[/\\])model-tiers\.[jt]s$/.test(extension.path || "")
+            ));
+            return {
+              ...result,
+              extensions: result.extensions.filter(extension => {
+                if (hasUserTiers && path.resolve(extension.path || "") === path.resolve(MODEL_TIERS_EXTENSION)) return false;
+                if (syncExtensionPath) {
+                  if (
+                    extension.commands?.has("sync") &&
+                    path.resolve(extension.path || "") !== path.resolve(syncExtensionPath) &&
+                    /(?:^|[/\\])pi-sync[/\\](?:.*[/\\])?extensions[/\\]sync\.[jt]s$/.test(extension.path || "")
+                  ) return false;
+                }
+                return true;
+              }),
+            };
+          },
         });
         if (resolveOnly) {
           const packageManager = new SDKModule.DefaultPackageManager({ cwd, agentDir, settingsManager });
@@ -761,7 +778,7 @@ export class RealSupervisor {
   async message(id, text, mode, images = [], clientMessageId = null) {
     const st = await this._attachForInput(id);
     if (this.pendingPrompts.has(id) && !st.session.isStreaming) throw Object.assign(new Error("The conversation is busy."), { code: "session_busy" });
-    if (!isUsableModel(st.session.model)) {
+    if (!isUsableModel(st.session.model) || (st.session.model?.provider === "tier" && !(await this.listModels()).some(m => m.provider !== "tier"))) {
       throw Object.assign(new Error("model_required"), { code: "model_required" });
     }
     if (clientMessageId) st.pendingMessages.push({ clientMessageId, text });
@@ -1414,6 +1431,9 @@ export class RealSupervisor {
         if (agyAuth.installed && !agyAuth.signedIn) {
           models = models.filter(model => model.provider !== "antigravity");
         }
+      }
+      if (!models.some(model => model.provider !== "tier")) {
+        models = models.filter(model => model.provider !== "tier");
       }
       this.modelError = runtime.getError?.()
         ? { code: "model_runtime_error", message: "Model discovery reported a provider configuration error." }
