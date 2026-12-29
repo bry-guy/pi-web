@@ -216,8 +216,8 @@ spec:
               value: "0"
             # Decoupled prime scheduler, workflow runner, and memory consolidator (bry-guy/prime-runner).
             # Switchboard relay; only its /healthz is read, for Settings → Diagnostics.
-            - name: PI_WEB_DMS_RELAY_URL
-              value: http://dms-relay.dms.svc.cluster.local:8090
+            - name: PI_WEB_SWITCHBOARD_URL
+              value: http://switchboard-relay.switchboard.svc.cluster.local:8090
             # Read-only mem pull from Garage into /data/mem.
             - name: MEM_HOME
               value: /data/mem
