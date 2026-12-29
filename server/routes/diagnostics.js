@@ -59,7 +59,7 @@ function defaultMemStatus(hasMem) {
 
 export function register(api, {
   remote = null, remoteSessions = null, primeRunner = null, fetchImpl = globalThis.fetch,
-  relayUrl = () => process.env.PI_WEB_DMS_RELAY_URL || "", hasMem = memInstalled, memSync = null,
+  relayUrl = () => process.env.PI_WEB_SWITCHBOARD_URL || "", hasMem = memInstalled, memSync = null,
 } = {}) {
   api.get("/diagnostics", async c => {
     const probes = [
