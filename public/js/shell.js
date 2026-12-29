@@ -769,14 +769,14 @@ class PiSidebar extends HTMLElement {
     if (this.dataset.layout !== "rail") {
       this.dataset.layout = "rail";
       const rooms = [
-        ["inbox", "Needs you", "Inbox", "inbox"],
-        ["machines", "Machines", "Mach", "machines"],
-        ["projects", "Projects", "Proj", "projects"],
-        ["primes", "Primes", "Primes", "primes"],
-        ["workers", "Workers", "Work", "workers"],
-        ["chats", "Chats", "Chats", "chats"],
+        ["inbox", "Needs you", "inbox"],
+        ["machines", "Machines", "machines"],
+        ["projects", "Projects", "projects"],
+        ["primes", "Primes", "primes"],
+        ["workers", "Workers", "workers"],
+        ["chats", "Chats", "chats"],
       ];
-      const roomBtn = ([id, title, short, ic]) => `<button type="button" class="room-btn" data-act="side" data-side="${id}" title="${title}" aria-label="${title}" aria-pressed="false">${icon(ic)}<span class="room-lbl">${short}</span>${id === "inbox" ? `<span class="room-badge" hidden></span>` : ""}</button>`;
+      const roomBtn = ([id, title, ic]) => `<button type="button" class="room-btn" data-act="side" data-side="${id}" title="${title}" aria-label="${title}" aria-pressed="false">${icon(ic)}${id === "inbox" ? `<span class="room-badge" hidden></span>` : ""}</button>`;
       setHTML(this, `<aside class="rail">
         <nav class="room-rail" aria-label="Views">
           <button type="button" class="rail-logo room-rail-logo" data-act="collapse" title="Toggle sidebar" aria-label="Toggle sidebar">π</button>
@@ -785,24 +785,21 @@ class PiSidebar extends HTMLElement {
           <div class="room-group">${rooms.slice(3).map(roomBtn).join("")}</div>
           <div class="room-spacer" aria-hidden="true"></div>
           <div class="room-util">
-            <button type="button" class="room-btn" data-act="open-browse" title="History: closed sessions, projects, machines &amp; primes" aria-label="History">${icon("history")}</button>
             <button type="button" class="room-btn" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}</button>
           </div>
         </nav>
         <div class="rail-pane">
           <div class="rail-head">
-            <button type="button" class="rail-logo rail-mobile-logo" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">π</button>
             <div class="rail-room-title">Projects</div>
             <div class="rail-head-acts">
-              <button type="button" class="ghost-btn rail-mobile-util" data-act="open-browse" title="History" aria-label="History">${icon("history")}</button>
-              <button type="button" class="ghost-btn rail-mobile-util" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}</button>
-              <button type="button" class="ghost-btn rail-head-new" data-act="new-chat" title="New" aria-label="New">${icon("plus")}</button>
               <button type="button" class="ghost-btn rail-desktop-collapse" data-act="collapse" title="Collapse list" aria-label="Collapse list">${icon("sidebar")}</button>
               <button type="button" class="ghost-btn rail-mobile-close" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">${icon("close")}</button>
             </div>
           </div>
           <div class="rail-actions">
             <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
+            <button type="button" class="rail-act-btn rail-history-btn" data-act="open-browse" title="History: closed sessions, projects, machines &amp; primes" aria-label="History">${icon("history")}</button>
+            <button type="button" class="rail-act-btn rail-new-btn" data-act="new-chat" title="New" aria-label="New">${icon("plus")}<span>New</span></button>
           </div>
           <div class="rail-scroll">
             <div class="side-work">
