@@ -181,11 +181,25 @@ export class RealSupervisor {
     } catch { /* cache is optional */ }
   }
 
+  async _clearStaleAntigravityCredential(runtime) {
+    // pi-antigravity-bridge uses apiKey: "not-used" and delegates OAuth to `agy`.
+    // A leftover OAuth entry in auth.json makes pi-ai's checkProviderAuth() short-circuit
+    // to undefined and hide every antigravity/* model from the runtime.
+    const provider = runtime.getProviders?.().find(item => item.id === "antigravity");
+    if (!provider || provider.auth?.oauth) return;
+    if (await runtime.checkAuth("antigravity").catch(() => undefined)) return;
+    const credentials = await runtime.listCredentials?.().catch(() => []) || [];
+    if (!credentials.some(item => item.providerId === "antigravity")) return;
+    await runtime.logout("antigravity").catch(() => {});
+  }
+
   async _refreshAntigravityProvider(runtime) {
     const SDKModule = await SDK();
     this._clearAgyModelsCache(SDKModule);
     const extensionPaths = await this._providerExtensions(SDKModule);
     if (extensionPaths.length) await registerExtensionProviders(SDKModule, runtime, extensionPaths);
+    await this._clearStaleAntigravityCredential(runtime);
+    await runtime.refresh?.({ allowNetwork: false }).catch(() => {});
     if (globalThis.__piWebAgySignIn) globalThis.__piWebAgySignIn.signedIn = true;
   }
 
@@ -197,7 +211,11 @@ export class RealSupervisor {
         const runtime = await SDKModule.ModelRuntime.create();
         await this._providerExtensions(SDKModule)
           .then(extensionPaths => registerExtensionProviders(SDKModule, runtime, extensionPaths)).catch(error => console.error("pi-web: extension providers unavailable", publicError(error?.message || String(error))));
-        if (this.antigravityBridge) await this._agyAuthStatus({ fresh: true }).catch(() => {});
+        if (this.antigravityBridge) {
+          await this._clearStaleAntigravityCredential(runtime);
+          await runtime.refresh?.({ allowNetwork: false }).catch(() => {});
+          await this._agyAuthStatus({ fresh: true }).catch(() => {});
+        }
         this.runtime = runtime;
         return runtime;
       })();

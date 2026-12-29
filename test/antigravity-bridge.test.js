@@ -67,6 +67,49 @@ test("with the bridge among the packages, its antigravity provider registers and
   }
 });
 
+test("a stale antigravity OAuth entry in auth.json does not hide bridge models", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "piweb-agy-stale-auth-"));
+  try {
+    const bridge = path.join(tmp, "pkgs", "pi-antigravity-bridge");
+    fakePackage(bridge, "@estebanforge/pi-antigravity-bridge", `export default function (pi) {
+      pi.registerProvider("antigravity", { name: "Antigravity (agy)", baseUrl: "agy-bridge://antigravity", apiKey: "not-used", api: "agy-bridge",
+        models: ["gemini-4-neon", "gemini-4-carbon"].map(id => ({ id, name: id, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 })),
+        streamSimple: () => { throw new Error("not in tests"); } });
+    }`);
+    const agentDir = path.join(tmp, "pi");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, "auth.json"), JSON.stringify({
+      antigravity: { type: "oauth", access: "stale", refresh: "stale", expires: 1 },
+      anthropic: { type: "oauth", access: "keep", refresh: "keep", expires: 9999999999999 },
+    }));
+    const script = `
+      import fs from 'node:fs';
+      import { EventHub } from './server/events.js';
+      import { RealSupervisor } from './server/supervisor/real.js';
+      const supervisor = new RealSupervisor(new EventHub());
+      supervisor._checkAgyAuth = async () => ({ installed: true, signedIn: true, account: "user@example.com" });
+      const models = (await supervisor.listModels()).filter(m => m.provider === "antigravity").map(m => m.id).sort();
+      const provider = (await supervisor.listProviders()).find(p => p.id === "antigravity");
+      const authKeys = Object.keys(JSON.parse(fs.readFileSync(process.env.PI_CODING_AGENT_DIR + "/auth.json", "utf8"))).sort();
+      console.log(JSON.stringify({ models, availableModels: provider?.availableModels, configured: provider?.configured, authKeys }));
+      process.exit(0);
+    `;
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: path.resolve("."),
+      env: { ...process.env, PI_WEB_HOME: path.join(tmp, "web"), PI_CODING_AGENT_DIR: agentDir, PI_WEB_PACKAGES: JSON.stringify([bridge]), PI_OFFLINE: "1" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    const result = JSON.parse(output.trim().split("\n").at(-1));
+    assert.deepEqual(result.models, ["antigravity/gemini-4-carbon", "antigravity/gemini-4-neon"]);
+    assert.equal(result.availableModels, 2);
+    assert.equal(result.configured, true);
+    assert.deepEqual(result.authKeys, ["anthropic"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 const nativeEntries = [
   { type: "custom", id: "n1", parentId: "a1", timestamp: "2026-01-01T00:00:01.000Z", customType: "agy-native-event", data: { name: "Edit", status: "completed", path: "/w/a.js", diff: "-old\n+new", output: "edited" } },
   { type: "custom", id: "n2", parentId: "n1", timestamp: "2026-01-01T00:00:02.000Z", customType: "agy-native-event", data: { name: "Run", status: "failed", command: "npm test\n--watch", diff: "x", output: "1 failing" } },

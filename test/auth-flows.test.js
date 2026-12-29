@@ -64,3 +64,41 @@ test("auth flow validates select values", async () => {
   await wait(5);
   assert.equal(flow.view().state, "complete");
 });
+
+test("auth flow preserves auth_url when a secondary info or progress notice follows", async () => {
+  const fake = {
+    async listProviders() { return [{ id: "google-ai-ultra", authMethods: [{ id: "oauth" }] }]; },
+    async loginProvider(_id, _type, interaction) {
+      interaction.notify({ type: "auth_url", url: "https://accounts.google.com/o/oauth2/v2/auth?state=abc" });
+      interaction.notify({
+        type: "info",
+        message: "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms.",
+        links: [{ label: "Unpaid Services terms", url: "https://ai.google.dev/gemini-api/terms#unpaid-services" }],
+      });
+      interaction.notify({ type: "progress", message: "Waiting for browser callback…" });
+      interaction.notify({ type: "progress", message: "Still waiting…" });
+      const value = await interaction.prompt({
+        type: "text",
+        message: "Continue with Google in your browser.",
+        placeholder: "http://127.0.0.1:38259/oauth2callback",
+      });
+      assert.equal(value, "http://127.0.0.1:38259/oauth2callback?code=ok&state=abc");
+    },
+  };
+  const manager = new AuthFlowManager(fake);
+  const flow = await manager.start("google-ai-ultra", "oauth");
+  await wait(5);
+  const view = flow.view();
+  assert.equal(view.state, "waiting_input");
+  assert.equal(view.notification.type, "auth_url");
+  assert.equal(view.notification.url, "https://accounts.google.com/o/oauth2/v2/auth?state=abc");
+  assert.equal(view.notices.length, 2);
+  assert.equal(view.notices[0].type, "info");
+  assert.match(view.notices[0].message, /Unpaid Services terms/);
+  assert.deepEqual(view.notices[0].links, [{ label: "Unpaid Services terms", url: "https://ai.google.dev/gemini-api/terms#unpaid-services" }]);
+  assert.deepEqual(view.notices[1], { type: "progress", message: "Still waiting…" });
+
+  flow.submit(view.prompt.id, "http://127.0.0.1:38259/oauth2callback?code=ok&state=abc");
+  await wait(10);
+  assert.equal(flow.view().state, "complete");
+});
