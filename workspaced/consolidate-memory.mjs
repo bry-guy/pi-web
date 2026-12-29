@@ -17,8 +17,9 @@ import { classifyProviderError } from "./consolidate-tiers.js";
 const exec = promisify(execFile);
 
 /** Ensures a local git repo exists in `dir` and commits any post-consolidation changes locally. */
-export async function commitMemoryRepo(dir, { notesCount = 0 } = {}) {
-  const git = (args) => exec("git", args, { cwd: dir });
+export async function commitMemoryRepo(dir, { notesCount = 0, execImpl = exec } = {}) {
+  const safeDir = path.resolve(dir);
+  const git = (args) => execImpl("git", ["-c", `safe.directory=${safeDir}`, ...args], { cwd: dir });
   if (!existsSync(path.join(dir, ".git"))) {
     await git(["init", "-q"]);
   }

@@ -20,7 +20,7 @@ import {
   withOpenShell,
 } from "../workspaced/openshell.js";
 import { createWorkspaced } from "../workspaced/index.js";
-import { runConsolidateMemory } from "../workspaced/consolidate-memory.mjs";
+import { commitMemoryRepo, runConsolidateMemory } from "../workspaced/consolidate-memory.mjs";
 import { parseResetAt, resolveConsolidateCandidates } from "../workspaced/consolidate-tiers.js";
 import { register as registerMemory } from "../server/routes/memory.js";
 import { CANONICAL_MEMORY_EXTENSION, sandboxResources } from "../server/pi-configuration.js";
@@ -835,5 +835,30 @@ test("consolidator attaches agy-google and falls back through antigravity when s
     assert.equal(res.consolidated, 1);
   } finally {
     rmSync(dirSignedIn, { recursive: true, force: true });
+  }
+});
+
+test("commitMemoryRepo passes safe.directory on every git invocation", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-safe-dir-"));
+  try {
+    writeFileSync(path.join(dir, "core.md"), "# Core\n", "utf8");
+    const calls = [];
+    const execImpl = async (bin, args, opts) => {
+      calls.push({ bin, args, cwd: opts?.cwd });
+      if (args.includes("status")) return { stdout: "?? core.md\n" };
+      if (args.includes("rev-parse")) return { stdout: "abc1234\n" };
+      return { stdout: "" };
+    };
+    const res = await commitMemoryRepo(dir, { notesCount: 2, execImpl });
+    assert.deepEqual(res, { committed: true, commitSha: "abc1234" });
+    assert.ok(calls.length >= 4);
+    const expected = `safe.directory=${path.resolve(dir)}`;
+    for (const c of calls) {
+      assert.equal(c.bin, "git");
+      assert.equal(c.args[0], "-c");
+      assert.equal(c.args[1], expected);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
