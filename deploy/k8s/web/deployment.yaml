@@ -218,6 +218,29 @@ spec:
             # Switchboard relay; only its /healthz is read, for Settings → Diagnostics.
             - name: PI_WEB_DMS_RELAY_URL
               value: http://dms-relay.dms.svc.cluster.local:8090
+            # Read-only mem pull from Garage into /data/mem.
+            - name: MEM_HOME
+              value: /data/mem
+            - name: PI_WEB_MEM_S3_ENDPOINT
+              value: http://garage.garage.svc.cluster.local:3900
+            - name: PI_WEB_MEM_S3_REGION
+              value: garage
+            - name: PI_WEB_MEM_S3_BUCKETS
+              value: mem-shared
+            - name: PI_WEB_MEM_HOST
+              value: pi-web
+            - name: MEM_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pi-web-mem-s3
+                  key: MEM_S3_ACCESS_KEY_ID
+                  optional: true
+            - name: MEM_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pi-web-mem-s3
+                  key: MEM_S3_SECRET_ACCESS_KEY
+                  optional: true
             - name: PI_WEB_PRIME_RUNNER_URL
               value: http://prime-runner.prime-runner.svc.cluster.local:3160
             - name: PI_WEB_PRIME_RUNNER_TOKEN

@@ -2,6 +2,7 @@
 // Degrades cleanly to { configured: false } when `mem` is not installed on this host.
 import { execFile as defaultExecFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 // No leading "-": these are passed to the CLI as arguments.
@@ -40,6 +41,129 @@ export function createMemRunner({ bin = memBin, execFileImpl = defaultExecFile }
   }
 
   return { run };
+}
+
+export function memSyncConfigFromEnv(env = process.env) {
+  const endpoint = String(env.PI_WEB_MEM_S3_ENDPOINT || "").trim();
+  const buckets = String(env.PI_WEB_MEM_S3_BUCKETS || "").split(",").map(s => s.trim()).filter(Boolean);
+  const region = String(env.PI_WEB_MEM_S3_REGION || "garage").trim() || "garage";
+  const host = String(env.PI_WEB_MEM_HOST || "pi-web").trim() || "pi-web";
+  const home = String(env.MEM_HOME || "").trim()
+    || path.join(env.XDG_DATA_HOME || path.join(env.HOME || os.homedir(), ".local", "share"), "mem");
+  const hasCredentials = !!(String(env.MEM_S3_ACCESS_KEY_ID || "").trim() && String(env.MEM_S3_SECRET_ACCESS_KEY || "").trim());
+  const rawInterval = Number.parseInt(env.PI_WEB_MEM_SYNC_INTERVAL_MS || "", 10);
+  const intervalMs = Number.isFinite(rawInterval) && rawInterval >= 10_000 ? rawInterval : 120_000;
+  return {
+    configured: !!(endpoint && buckets.length),
+    endpoint,
+    buckets,
+    region,
+    host,
+    home,
+    hasCredentials,
+    intervalMs,
+  };
+}
+
+/** Write/update the read-only `sync.pull` block in $MEM_HOME/config.json without storing secrets on disk. */
+export function ensureMemSyncConfig(cfg) {
+  if (!cfg?.configured) return false;
+  fs.mkdirSync(cfg.home, { recursive: true });
+  const file = path.join(cfg.home, "config.json");
+  let existing = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) existing = parsed;
+  } catch { /* start fresh */ }
+  const next = {
+    ...existing,
+    sync: {
+      host: cfg.host,
+      endpoint: cfg.endpoint,
+      region: cfg.region,
+      pull: cfg.buckets,
+    },
+  };
+  const body = `${JSON.stringify(next, null, 2)}\n`;
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, body, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return true;
+}
+
+export function createMemSyncer({
+  env = process.env,
+  mem = createMemRunner(),
+  hasMem = () => memInstalled(),
+  log = msg => console.error(msg),
+} = {}) {
+  const cfg = memSyncConfigFromEnv(env);
+  let timer = null;
+  let inFlight = null;
+  let lastSyncAt = null;
+  let lastError = null;
+  let everStarted = false;
+
+  async function pullOnce() {
+    if (!cfg.configured || !cfg.hasCredentials || !hasMem()) return { skipped: true };
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      try {
+        ensureMemSyncConfig(cfg);
+        const timeoutMs = lastSyncAt ? 60_000 : 180_000;
+        const res = await mem.run(["sync", "pull", "--json"], { timeoutMs });
+        if (!res.available) {
+          lastError = "mem binary not found";
+          return { ok: false, error: lastError };
+        }
+        lastSyncAt = new Date().toISOString();
+        lastError = null;
+        return { ok: true, data: res.data };
+      } catch (error) {
+        lastError = String(error?.message || error);
+        log(`pi-web: mem sync pull failed: ${lastError}`);
+        return { ok: false, error: lastError };
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  }
+
+  function start() {
+    if (everStarted || !cfg.configured || !cfg.hasCredentials || !hasMem()) return;
+    everStarted = true;
+    void pullOnce();
+    timer = setInterval(() => { void pullOnce(); }, cfg.intervalMs);
+    timer.unref?.();
+  }
+
+  function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  function status() {
+    if (!hasMem()) {
+      return { state: "off", status: "Not on this server", detail: "The mem CLI and its database are not installed where pi-web runs." };
+    }
+    if (!cfg.configured) {
+      return { state: "ok", status: "Installed", detail: "Read from the mem CLI on this server." };
+    }
+    if (!cfg.hasCredentials) {
+      return {
+        state: "warn",
+        status: "Needs S3 secret",
+        detail: "Create secret pi-web-mem-s3 (MEM_S3_ACCESS_KEY_ID, MEM_S3_SECRET_ACCESS_KEY) in pi-ez-web to sync mem.",
+      };
+    }
+    const target = `${cfg.buckets.join(", ")} from ${cfg.endpoint}`;
+    if (lastError) return { state: "warn", status: "Sync failed", detail: `${lastError} (${target}).` };
+    if (inFlight && !lastSyncAt) return { state: "ok", status: "Syncing…", detail: `Pulling ${target}.` };
+    if (lastSyncAt) return { state: "ok", status: "Synced", detail: `Last pulled ${lastSyncAt} (${target}).` };
+    return { state: "ok", status: "Configured", detail: `Ready to pull ${target}.` };
+  }
+
+  return { config: cfg, pullOnce, start, stop, status };
 }
 
 export function register(api, { mem = createMemRunner() } = {}) {

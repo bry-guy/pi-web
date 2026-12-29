@@ -13,6 +13,7 @@ import { ensureProjectFolder } from "./pi-projects.js";
 import { hub } from "./events.js";
 import { sandboxModelAuthFor, sandboxPlaceholders } from "./sandbox-models.js";
 import { buildApi } from "./routes.js";
+import { createMemSyncer } from "./routes/mem.js";
 import { createSupervisor } from "./supervisor/index.js";
 import { publicError } from "./pi-configuration.js";
 import { writeLog } from "./logging.js";
@@ -186,7 +187,9 @@ export function createApp({ uiOnly = uiOnlyEnabled() } = {}) {
       c.header("x-request-id", requestId);
       await next();
     });
-    app.route("/api", buildApi(sup, { extensionUi }));
+    const memSync = realMode ? createMemSyncer() : null;
+    if (memSync) memSync.start();
+    app.route("/api", buildApi(sup, { extensionUi, memSync }));
   }
   addStaticRoutes(app, { uiOnly });
   return { app, sup };

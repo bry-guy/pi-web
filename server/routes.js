@@ -43,7 +43,7 @@ import { register as registerLifecycle } from "./routes/lifecycle.js";
 import { register as registerBranches } from "./routes/branches.js";
 import { register as registerSettings } from "./routes/settings.js";
 import { register as registerMemory } from "./routes/memory.js";
-import { register as registerMem } from "./routes/mem.js";
+import { createMemSyncer, register as registerMem } from "./routes/mem.js";
 import { createTodos, register as registerInbox } from "./routes/inbox.js";
 import { register as registerDiagnostics } from "./routes/diagnostics.js";
 import { registerRemoteRoutes, remoteWorkspacesFromEnv } from "./remote-workspaces.js";
@@ -54,7 +54,7 @@ import { registerMockWorkers } from "./supervisor/mock.js";
 import { createPush, registerPushRoutes } from "./push.js";
 import { primeRunnerClientFromEnv, registerPrimeRunnerRoutes } from "./prime-runner-client.js";
 
-export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null, primeRunner: injectedPrimeRunner = undefined } = {}) {
+export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemoteSessions = null, primeRunner: injectedPrimeRunner = undefined, memSync = null } = {}) {
   const api = new Hono();
   const guardedWorkspaceSessions = async (project, workspacePath, allowStreaming = false) => {
     const sessions = await sessionsUsingWorkspaceAsync(project, workspacePath, sup);
@@ -122,7 +122,7 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerPrimeRunnerRoutes(api, { primeRunner, remote });
   registerMem(api);
   registerInbox(api, { hub, todos });
-  registerDiagnostics(api, { remote, remoteSessions, primeRunner });
+  registerDiagnostics(api, { remote, remoteSessions, primeRunner, memSync: memSync ?? createMemSyncer() });
 
   return api;
 }

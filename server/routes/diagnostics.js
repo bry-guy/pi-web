@@ -52,9 +52,14 @@ async function primeRunnerStatus(primeRunner) {
   return { state: "ok", status: plural(names.length, "prime"), detail: names.join(" · ") };
 }
 
+function defaultMemStatus(hasMem) {
+  if (hasMem()) return { state: "ok", status: "Installed", detail: "Read from the mem CLI on this server." };
+  return { ...OFF, status: "Not on this server", detail: "The mem CLI and its database are not installed where pi-web runs." };
+}
+
 export function register(api, {
   remote = null, remoteSessions = null, primeRunner = null, fetchImpl = globalThis.fetch,
-  relayUrl = () => process.env.PI_WEB_DMS_RELAY_URL || "", hasMem = memInstalled,
+  relayUrl = () => process.env.PI_WEB_DMS_RELAY_URL || "", hasMem = memInstalled, memSync = null,
 } = {}) {
   api.get("/diagnostics", async c => {
     const probes = [
@@ -62,7 +67,7 @@ export function register(api, {
       ["Switchboard", () => switchboardStatus(relayUrl(), fetchImpl)],
       ["Workers", () => workersStatus(remote)],
       ["prime-runner", () => primeRunnerStatus(primeRunner)],
-      ["mem", async () => hasMem() ? { state: "ok", status: "Installed", detail: "Read from the mem CLI on this server." } : { ...OFF, status: "Not on this server", detail: "The mem CLI and its database are not installed where pi-web runs." }],
+      ["mem", async () => (memSync ? memSync.status() : defaultMemStatus(hasMem))],
     ];
     const services = await Promise.all(probes.map(async ([name, probe]) => {
       try { return { name, ...await within(probe()) }; }
