@@ -113,3 +113,19 @@ test("bridge ignores nested agents and unknown channels", () => {
   events.emit("not-subagents", { id: "unknown", description: "Unknown" });
   assert.equal(entries.length, 0);
 });
+
+test("bridge handles update and resuming events", () => {
+  const { events, entries } = bridgeFixture();
+  events.emit("subagents:started", { id: "agent-3", description: "Swarm worker" });
+  events.emit("subagents:update", { id: "agent-3", message: "checking diffs" });
+  assert.equal(entries.at(-1).data.status, "running");
+  assert.equal(entries.at(-1).data.activity, "checking diffs");
+
+  events.emit("subagents:completed", { id: "agent-3", resultPreview: "Round 1 done" });
+  assert.equal(entries.at(-1).data.status, "completed");
+
+  events.emit("subagents:resuming", { id: "agent-3" });
+  assert.equal(entries.at(-1).data.status, "running");
+  assert.equal(entries.at(-1).data.activity, "resuming");
+  assert.equal(entries.at(-1).data.endedAt, undefined);
+});

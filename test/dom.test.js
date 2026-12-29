@@ -2003,10 +2003,11 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     title: "Solo", summary: "Working without todos", items: [], source: "test",
   }];
   store.notify("transcript");
-  assert.equal(root.querySelector(".activity-stack .agent-panel .activity-body"), null, "parallel work starts collapsed");
+  assert.ok(root.querySelector(".activity-stack .agent-panel .activity-body"), "parallel work starts open while running");
   assert.match(root.querySelector(".activity-stack .agent-panel")?.textContent || "", /1 running/);
-  root.querySelector(".activity-stack .agent-panel [data-activity-toggle]").click();
   assert.match(root.querySelector(".activity-stack .agent-panel")?.textContent || "", /Working without todos/);
+  root.querySelector(".activity-stack .agent-panel [data-activity-toggle]").click();
+  assert.equal(root.querySelector(".activity-stack .agent-panel .activity-body"), null, "parallel work can be collapsed");
   store.state.openActivity = {};
   store.state.transcripts.s1.records = [];
   store.notify("transcript");
@@ -2030,9 +2031,10 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     id: "activity:agent:a1", role: "activity", kind: "agent", key: "agent:a1", status: "running",
     title: "Explore", summary: "Checking files…", items: [], source: "test",
   } });
-  assert.equal(root.querySelector(".activity-stack .agent-panel .activity-body"), null);
-  root.querySelector(".activity-stack .agent-panel [data-activity-toggle]").click();
+  assert.ok(root.querySelector(".activity-stack .agent-panel .activity-body"));
   assert.match(root.querySelector(".activity-stack .agent-panel")?.textContent || "", /Checking files/);
+  root.querySelector(".activity-stack .agent-panel [data-activity-toggle]").click();
+  assert.equal(root.querySelector(".activity-stack .agent-panel .activity-body"), null);
   assert.equal(root.querySelector(".activity-inline .bh-name"), null);
   applyEvent({ v: 1, seq: 107, sessionId: "s1", type: "activity", record: {
     id: "activity:agent:a1", role: "activity", kind: "agent", key: "agent:a1", runId: "a1",

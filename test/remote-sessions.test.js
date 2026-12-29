@@ -454,3 +454,74 @@ test("remote sessions broadcast streaming on turn_start and do not hijack non-re
     await relay.close();
   }
 });
+
+test("remote subagent_activity events stream live and merge from transcript snapshot", async () => {
+  const relay = await startFakeRelay("ctrl-tok");
+  relay.setSessions([
+    { sessionId: "r-sub", hostId: "h-sub", device: "macbook", cwd: "/Users/brain", title: "swarm", streaming: true },
+  ]);
+  relay.setTranscript({
+    sessionId: "r-sub",
+    device: "macbook",
+    cwd: "/Users/brain",
+    title: "swarm",
+    streaming: true,
+    entries: [],
+    subagents: [
+      {
+        runId: "w1",
+        parentMessageId: "root",
+        revision: 2,
+        status: "running",
+        description: "Audit worker",
+        activity: "reading files",
+        toolCount: 3,
+        createdAt: "2026-01-01T00:00:01.000Z",
+        startedAt: "2026-01-01T00:00:01.000Z",
+        eventType: "progress",
+      },
+    ],
+  });
+  const hub = new EventHub();
+  const frames = [];
+  hub.addClient(frame => { if (frame.startsWith("id:")) frames.push(JSON.parse(frame.split("\ndata: ")[1])); });
+  const rs = createRemoteSessions({ baseUrl: relay.url, token: "ctrl-tok", hub, log: () => {} });
+  rs.start();
+
+  try {
+    for (let i = 0; i < 60 && !rs.owns("r-sub"); i++) await new Promise(r => setTimeout(r, 15));
+    const tx = await rs.transcript("r-sub");
+    assert.equal(tx.status, 200);
+    const snapAgent = tx.body.records.find(r => r.role === "activity" && r.kind === "agent" && r.runId === "w1");
+    assert.ok(snapAgent, "transcript includes active subagent from snapshot");
+    assert.equal(snapAgent.status, "running");
+    assert.equal(snapAgent.activity, "reading files");
+    assert.equal(snapAgent.toolCount, 3);
+
+    frames.length = 0;
+    relay.emitEvent("r-sub", {
+      type: "subagent_activity",
+      eventType: "progress",
+      data: {
+        runId: "w1",
+        parentMessageId: "root",
+        revision: 3,
+        status: "running",
+        description: "Audit worker",
+        activity: "running tests",
+        toolCount: 5,
+        eventType: "progress",
+      },
+    });
+    for (let i = 0; i < 40 && !frames.some(e => e.type === "activity" && e.record?.runId === "w1"); i++) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const liveEvt = frames.find(e => e.type === "activity" && e.record?.runId === "w1");
+    assert.ok(liveEvt, "subagent_activity emits live activity SSE event");
+    assert.equal(liveEvt.record.activity, "running tests");
+    assert.equal(liveEvt.record.toolCount, 5);
+  } finally {
+    rs.stop();
+    await relay.close();
+  }
+});

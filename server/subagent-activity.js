@@ -63,7 +63,7 @@ export function normalizeSubagentStatus(value, fallback = "running") {
 function eventStatus(value, eventType, details = {}) {
   const type = String(eventType || "").trim().toLowerCase();
   if (type === "created") return normalizeSubagentStatus(value, "queued");
-  if (type === "started" || type === "progress" || type === "compacted") return "running";
+  if (type === "started" || type === "resuming" || type === "progress" || type === "update" || type === "compacted" || type === "steered") return "running";
   if (type === "completed") return "completed";
   if (type === "failed") return "failed";
   if (!value && details.error !== undefined) return "failed";
@@ -152,11 +152,13 @@ export class SubagentActivityStore {
     if (!runId) return null;
     const existing = this.records.get(runId);
     const terminalEvent = type === "completed" || type === "failed";
+    const resuming = type === "resuming";
     if (existing && isTerminalSubagentStatus(existing.status)
+      && !resuming
       && (!terminalEvent || existing.status !== type)) return null;
 
     const merged = existing
-      ? { ...existing, runId, id: runId, description: existing.title, summary: existing.summary, ...value }
+      ? { ...existing, runId, id: runId, description: existing.title, summary: resuming ? "" : existing.summary, ...(resuming ? { endedAt: null, error: "" } : {}), ...value }
       : { ...value };
     merged.runId = runId;
     merged.eventType = type;
@@ -168,6 +170,15 @@ export class SubagentActivityStore {
     if (type === "started") {
       if (value.activity === undefined) merged.activity = "working";
       merged.startedAt ||= value.startedAt || nowIso();
+    }
+    if (resuming) {
+      if (value.activity === undefined) merged.activity = "resuming";
+      merged.startedAt ||= value.startedAt || nowIso();
+      merged.endedAt = null;
+      merged.completedAt = null;
+    }
+    if (type === "update" && value.activity === undefined && typeof value.message === "string") {
+      merged.activity = value.message;
     }
     if (type === "steered" && value.activity === undefined) merged.activity = "processing guidance";
     if (terminalEvent) {
@@ -181,8 +192,8 @@ export class SubagentActivityStore {
       parentMessageId: merged.parentMessageId || options.parentMessageId,
     });
     if (!record) return null;
-    if (!record.summary && existing?.summary) record.summary = redactSubagentText(existing.summary, "");
-    return this.apply(record, { revisionProvided: true });
+    if (!resuming && !record.summary && existing?.summary) record.summary = redactSubagentText(existing.summary, "");
+    return this.apply(record, { revisionProvided: true, allowResume: resuming });
   }
 
   apply(value, options = {}) {
@@ -198,7 +209,7 @@ export class SubagentActivityStore {
       // A terminal state can never be regressed by a late progress event, and
       // a started run must not be moved back to queued by the created event
       // that some Pi-subagents versions emit after start.
-      if (existingTerminal && (!incomingTerminal || existing.status !== incoming.status)) return null;
+      if (existingTerminal && !options.allowResume && (!incomingTerminal || existing.status !== incoming.status)) return null;
       if (existing.status === "running" && incoming.status === "queued") return null;
       const revision = revisionProvided ? Number(incoming.revision) || 1 : (Number(existing.revision) || 0) + 1;
       const currentRevision = Number(existing.revision) || 1;
@@ -207,11 +218,11 @@ export class SubagentActivityStore {
         || incoming.error && incoming.error !== existing.error
         || incoming.groupId && incoming.groupId !== existing.groupId
       );
-      if (revision <= currentRevision && !(incomingTerminal && (!existingTerminal || richerTerminal))) return null;
+      if (revision <= currentRevision && !options.allowResume && !(incomingTerminal && (!existingTerminal || richerTerminal))) return null;
       incoming.revision = Math.max(revision, currentRevision + (revision <= currentRevision ? 1 : 0));
       incoming.createdAt ||= existing.createdAt;
       incoming.startedAt ||= existing.startedAt;
-      if (!incoming.summary && existing.summary) incoming.summary = existing.summary;
+      if (!options.allowResume && !incoming.summary && existing.summary) incoming.summary = existing.summary;
       if (!incoming.activity && existing.activity && !incomingTerminal) incoming.activity = existing.activity;
       if (!incoming.groupId && existing.groupId) incoming.groupId = existing.groupId;
       if (!incoming.parentMessageId || incoming.parentMessageId === "root") incoming.parentMessageId = existing.parentMessageId;

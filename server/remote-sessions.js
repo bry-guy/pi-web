@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
 import { fileMimeType, sessionFileHeaders } from "./session-files.js";
+import { SubagentActivityStore } from "./subagent-activity.js";
 import { assistantRecordId, dmPeerFromResult, dmRecordFromToolCall, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
 
 const CUSTOM_OPTION = "Type something…";
@@ -293,7 +294,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   function stateFor(sessionId) {
     let st = runtime.get(sessionId);
     if (!st) {
-      st = { msgId: null, turnId: null, toolStarts: new Map() };
+      st = { msgId: null, turnId: null, toolStarts: new Map(), subagents: new SubagentActivityStore() };
       runtime.set(sessionId, st);
     }
     return st;
@@ -416,6 +417,15 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
       case "summary": {
         const record = evt.entry ? summaryRecord(evt.entry) : null;
         if (record) emitEvent(sessionId, "summary", { record });
+        break;
+      }
+      case "subagent_activity": {
+        const data = evt.data && typeof evt.data === "object" ? evt.data : evt;
+        const record = st.subagents.applyEvent(evt.eventType || data.eventType || "", data, {
+          parentMessageId: data.parentMessageId,
+          source: "pi-subagents",
+        });
+        if (record) emitEvent(sessionId, "activity", { record });
         break;
       }
       case "session_meta":
@@ -548,6 +558,25 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     if (!res.ok) return { status: res.status, body };
     if (typeof body.epoch === "string" && Number.isSafeInteger(body.seq)) seq = await snapshotSeq(sessionId, body.epoch, body.seq);
     const records = entriesToRecords(Array.isArray(body.entries) ? body.entries : []);
+    const st = stateFor(sessionId);
+    for (const record of records) {
+      if (record.role === "activity" && record.kind === "agent" && record.runId) {
+        st.subagents.apply(record, { revisionProvided: true });
+      }
+    }
+    if (Array.isArray(body.subagents)) {
+      for (const item of body.subagents) {
+        st.subagents.applyEvent(item?.eventType || "", item, {
+          parentMessageId: item?.parentMessageId,
+          source: "pi-subagents",
+        });
+      }
+    }
+    for (const record of st.subagents.snapshot()) {
+      const existing = records.find(item => item.id === record.id);
+      if (existing) Object.assign(existing, { ...record });
+      else records.push({ ...record });
+    }
     const unsaved = body.streamingMessage;
     if (unsaved?.parentId && !records.some(record => record.id === assistantRecordId(unsaved.parentId))) {
       records.push({
