@@ -1006,6 +1006,27 @@ test("OpenShell sandbox writes only fed provider markers and swaps Google AI Ult
   }
 });
 
+test("a sandbox's API keys are markers, present only with their placeholders, swapped on the way out", async () => {
+  const { copyModelAuth } = await import("../server/index.js");
+  const { placeholderFetch } = await import("../server/sandbox-models.js");
+  const dir = mkdtempSync(path.join(tmpdir(), "sandbox-auth-openrouter-"));
+  const placeholdersFile = path.join(dir, "openshell-placeholders.json");
+  const env = { PI_CODING_AGENT_DIR: dir, PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile };
+  const written = placeholders => {
+    writeFileSync(placeholdersFile, JSON.stringify(placeholders));
+    copyModelAuth(env, { watch: false });
+    return JSON.parse(readFileSync(path.join(dir, "auth.json"), "utf8"));
+  };
+  assert.deepEqual(Object.keys(written({ anthropic: "v1_ant" })), ["anthropic"]);
+  const { openrouter, google } = written({ anthropic: "v1_ant", openrouter: "v1_or", google: "v1_gem" });
+  assert.deepEqual([openrouter, google], [{ type: "api_key", key: "openshell-openrouter" }, { type: "api_key", key: "openshell-gemini" }]);
+  const seen = [];
+  const fetch = placeholderFetch(async (_url, init) => { seen.push(Object.fromEntries(new Headers(init.headers))); return new Response("{}"); }, env);
+  await fetch("https://openrouter.ai/api/v1/chat/completions", { headers: { authorization: `Bearer ${openrouter.key}` } });
+  await fetch("https://generativelanguage.googleapis.com/v1beta/models/m:streamGenerateContent", { headers: { "x-goog-api-key": google.key } });
+  assert.deepEqual(seen, [{ authorization: "Bearer v1_or" }, { "x-goog-api-key": "v1_gem" }]);
+});
+
 test("registerRemoteRoutes forwards workspace-scoped provider OAuth flows to the named worker", async () => {
   const { Hono } = await import("hono");
   const { registerRemoteRoutes } = await import("../server/remote-workspaces.js");

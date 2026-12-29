@@ -15,6 +15,7 @@ import {
   consolidatePolicy,
   consolidateSandboxName,
   createArgs,
+  FED_MODEL_PROVIDERS,
   openshellConfig,
   openshellProvider,
   withOpenShell,
@@ -458,7 +459,7 @@ test("consolidator routes google-ai-ultra, antigravity, and expired-Anthropic fa
   };
   const kube = { request: async () => ({ status: 200, body: {} }) };
   const provider = openshellProvider({ kube, config: CONFIG, exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
-  // Anthropic expired, Google AI Ultra valid: both antigravity/* and anthropic/* fall back to google-ai-ultra.
+  // Anthropic expired, Google AI Ultra valid: a tier that lists both runs on google-ai-ultra.
   await provider.setModelAuth(JSON.stringify({
     anthropic: { type: "oauth", access: "sk-ant-expired", refresh: "refreshed-by-workspaced", expires: Date.now() - 1000 },
     "google-ai-ultra": { type: "oauth", access: "ya29.valid", refresh: "refreshed-by-workspaced", expires: Date.now() + 3_600_000 },
@@ -466,14 +467,14 @@ test("consolidator routes google-ai-ultra, antigravity, and expired-Anthropic fa
   await provider.settled();
 
   calls.length = 0;
-  await provider.consolidate("labrat", { model: "antigravity/gemini-4-neon" });
+  await provider.consolidate("labrat", { model: "tier/subagent" });
   const agyCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
   assert.equal(agyCreate[agyCreate.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
   assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_PROVIDER=google-ai-ultra"));
   assert.ok(agyCreate.includes("PI_CANONICAL_MEMORY_MODEL=gemini-helium"));
 
   calls.length = 0;
-  await provider.consolidate("labrat", { model: "anthropic/claude-opus-5-5" });
+  await provider.consolidate("labrat", { model: "tier/main" });
   const fallbackCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
   assert.equal(fallbackCreate[fallbackCreate.indexOf("--provider") + 1], "pi-web-google-ai-ultra");
 });
@@ -524,15 +525,16 @@ test("runConsolidateMemory consolidates inbox via Google AI Ultra Interactions S
 });
 
 test("tier/notary attaches multi-provider policy/providers, records failedAttempts cooldowns, and never empties candidates", async () => {
-  const multiPolicy = consolidatePolicy(["google-ai-ultra", "anthropic"]);
-  assert.deepEqual(Object.keys(multiPolicy.network_policies).sort(), ["anthropic", "google-ai-ultra"]);
+  const multiPolicy = consolidatePolicy(["openrouter", "anthropic"]);
+  assert.deepEqual(Object.keys(multiPolicy.network_policies).sort(), ["anthropic", "openrouter"]);
+  assert.equal(multiPolicy.network_policies.openrouter.endpoints[0].host, "openrouter.ai");
 
   const calls = [];
   let execCount = 0;
   const exec = async (_bin, args) => {
     calls.push(args);
     if (args[0] === "provider" && args[1] === "get") {
-      if (args[2] === "pi-web-google-ai-ultra" || args[2] === "pi-web-anthropic") return { stdout: "", stderr: "" };
+      if (["pi-web-google-ai-ultra", "pi-web-anthropic", "pi-web-openrouter"].includes(args[2])) return { stdout: "", stderr: "" };
       throw Object.assign(new Error("missing"), { stderr: "not found" });
     }
     if (args[0] === "sandbox" && args[1] === "exec") {
@@ -545,7 +547,7 @@ test("tier/notary attaches multi-provider policy/providers, records failedAttemp
             provider: "anthropic",
             model: "claude-haiku-5-5",
             failedAttempts: [
-              { provider: "google-ai-ultra", model: "gemini-helium", status: 429, kind: "allowance", message: "429 quota exceeded" },
+              { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214", status: 402, kind: "allowance", message: "402 Insufficient credits" },
             ],
           })}\n`,
           stderr: "",
@@ -579,11 +581,11 @@ test("tier/notary attaches multi-provider policy/providers, records failedAttemp
   assert.equal(first.provider, "anthropic");
   const firstCreate = calls.find(a => a[0] === "sandbox" && a[1] === "create");
   const providerArgs = firstCreate.flatMap((v, idx) => (v === "--provider" ? [firstCreate[idx + 1]] : []));
-  assert.deepEqual(providerArgs, ["pi-web-google-ai-ultra", "pi-web-anthropic"]);
+  assert.deepEqual(providerArgs, ["pi-web-openrouter", "pi-web-anthropic"], "the Google login is there, but not in this tier");
   const candEnv = firstCreate.find(a => a.startsWith("PI_CANONICAL_MEMORY_CANDIDATES="));
   assert.ok(candEnv);
   const firstCands = JSON.parse(candEnv.slice("PI_CANONICAL_MEMORY_CANDIDATES=".length));
-  assert.equal(firstCands[0].provider, "google-ai-ultra");
+  assert.deepEqual(firstCands[0], { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214" });
 
   calls.length = 0;
   await provider.consolidate("labrat", { model: "tier/notary" });
@@ -688,13 +690,16 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
 
 test("every consolidation falls through to the other signed-in subscriptions, expired logins last", () => {
   const keys = opts => resolveConsolidateCandidates(opts).map(c => `${c.provider}/${c.model}`);
-  const all = ["anthropic", "google-ai-ultra", "openai-codex"];
-  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 2), ["anthropic/claude-opus-5-5", "google-ai-ultra/gemini-helium"]);
+  const all = ["anthropic", "google-ai-ultra", "openai-codex", "openrouter", "google"];
+  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 4), ["anthropic/claude-opus-5-5", "openrouter/deepseek/deepseek-v4.1-flash-1214", "google/gemini-3.5-flash-lite", "anthropic/claude-haiku-5-5"]);
+  assert.equal(keys({ modelName: "gemini-3.5-flash-lite", availableProviders: all })[0], "google/gemini-3.5-flash-lite", "the metered API, not Ultra");
+  assert.equal(keys({ modelName: "gemini-helium", availableProviders: all })[0], "google-ai-ultra/gemini-helium");
   assert.ok(keys({ modelName: "tier/main", availableProviders: all }).includes("openai-codex/gpt-6-luna"));
   assert.equal(keys({ modelName: "gpt-6-luna", availableProviders: all })[0], "openai-codex/gpt-6-luna");
   // A provider the gateway has no login for is never tried, not even when it is the one asked for.
   assert.deepEqual(keys({ modelName: "antigravity/gemini-4-neon", availableProviders: ["openai-codex"] }), ["openai-codex/gpt-6-luna"]);
-  assert.equal(keys({ availableProviders: all, isValidNow: p => p !== "google-ai-ultra" }).at(-1), "google-ai-ultra/gemini-4-hydrogen");
+  assert.equal(keys({ availableProviders: all, isValidNow: p => p !== "anthropic" }).at(-1), "anthropic/claude-sonnet-5-5");
+  assert.ok(!keys({ modelName: "tier/notary", availableProviders: [...all, "antigravity"] }).some(k => /^(google-ai-ultra|antigravity)\//.test(k)));
   assert.deepEqual(keys({ modelName: "tier/notary" }), []);
   assert.equal(parseResetAt("You have hit your ChatGPT usage limit (free plan). Try again in ~90 min.", 1_000), 1_000 + 90 * 60_000);
 });
@@ -730,9 +735,66 @@ test("the ChatGPT login reaches a sandbox as a placeholder with the real account
   assert.ok(args.includes("PI_CODEX_ACCOUNT_ID=acct-real") && args.includes("pi-web-openai-codex"));
 });
 
+test("the OpenRouter and Gemini keys reach the consolidator as placeholders, and one that is used up or revoked falls over", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "consolidate-openrouter-"));
+  try {
+    const deepseek = "deepseek/deepseek-v4.1-flash-1214";
+    const payload = JSON.stringify({ core: "# Core\n\n- OpenRouter note.\n", topics: {}, deleteTopics: [] });
+    const seen = [];
+    let credit = true, geminiKey = true;
+    const consolidateOnce = async () => {
+      await appendNote(dir, "OpenRouter note.");
+      return runConsolidateMemory({
+        dir,
+        env: {
+          OPENSHELL_OPENROUTER_PLACEHOLDER: "os-or-key",
+          OPENSHELL_GEMINI_PLACEHOLDER: "os-gemini-key",
+          OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-ant-tok",
+          PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([{ provider: "openrouter", model: deepseek }, { provider: "google", model: "gemini-3.5-flash-lite" }, { provider: "anthropic", model: "claude-haiku-5-5" }]),
+        },
+        fetchImpl: async (url, init) => {
+          const { host, pathname } = new URL(url);
+          const headers = new Headers(init.headers);
+          seen.push([host, headers.get("authorization") || headers.get("x-goog-api-key")]);
+          const body = JSON.parse(init.body);
+          if (host === "generativelanguage.googleapis.com") {
+            assert.equal(pathname, FED_MODEL_PROVIDERS.find(p => p.authKey === "google").postOnly, "the one call the gateway allows");
+            assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+            if (!geminiKey) return new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "content-type": "application/json" } });
+            const chunk = { candidates: [{ content: { role: "model", parts: [{ text: payload }] }, finishReason: "STOP" }] };
+            return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+          }
+          if (host !== "openrouter.ai") return anthropicReply(payload);
+          assert.deepEqual([body.model, body.provider, body.reasoning], [deepseek, { sort: "price" }, { effort: "none" }]);
+          if (!credit) return new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), { status: 402, headers: { "content-type": "application/json" } });
+          const chunk = { id: "gen-1", object: "chat.completion.chunk", created: 1, model: deepseek, choices: [{ index: 0, delta: { role: "assistant", content: payload }, finish_reason: "stop" }] };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+        },
+      });
+    };
+    const first = await consolidateOnce();
+    assert.deepEqual([first.provider, first.model, first.failedAttempts], ["openrouter", deepseek, undefined]);
+    assert.deepEqual(seen, [["openrouter.ai", "Bearer os-or-key"]]);
+
+    credit = false;
+    const second = await consolidateOnce();
+    assert.equal(second.model, "gemini-3.5-flash-lite");
+    assert.deepEqual(second.failedAttempts.map(f => [f.provider, f.kind]), [["openrouter", "allowance"]]);
+    assert.deepEqual(seen.at(-1), ["generativelanguage.googleapis.com", "os-gemini-key"]);
+
+    geminiKey = false;
+    const third = await consolidateOnce();
+    assert.equal(third.model, "claude-haiku-5-5");
+    assert.deepEqual(third.failedAttempts.map(f => [f.provider, f.kind]), [["openrouter", "allowance"], ["google", "auth"]]);
+    assert.deepEqual(seen.at(-1), ["api.anthropic.com", "Bearer os-ant-tok"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("consolidator attaches agy-google and falls back through antigravity when signed in or skips it when signed out", async () => {
   const keys = resolveConsolidateCandidates({
-    modelName: "tier/notary",
+    modelName: "tier/subagent",
     availableProviders: ["antigravity", "anthropic"],
   }).map(c => `${c.provider}/${c.model}`);
   assert.deepEqual(keys.slice(0, 2), ["antigravity/gemini-helium", "antigravity/gemini-4-hydrogen"]);

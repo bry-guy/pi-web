@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { createWorkspaced } from "../workspaced/index.js";
 import { createLifecycle } from "../workspaced/lifecycle.js";
 import { parseGrants } from "../workspaced/grants.js";
-import { createArgs, openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
+import { createArgs, FED_MODEL_PROVIDERS, openshellConfig, openshellProvider, sandboxName, sandboxPolicy, sandboxSpec, withOpenShell } from "../workspaced/openshell.js";
 
 const TOKEN = "secret-token";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -459,7 +459,7 @@ test("over https the proxy, SSE and health use the CLI's client certificate, re-
   const envs = [];
   const exec = async (_bin, args, opts) => { envs.push(opts.env); return { stdout: JSON.stringify({ sandboxes: args[1] === "list" ? [sandbox("agent")] : [] }), stderr: "" }; };
   const lines = [];
-  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0 });
+  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0, reconcileMs: 0 });
   const provider = withOpenShell(fakePrimary([]), openshell, { log: () => {}, refreshMs: 0 });
   await provider.refreshSandboxes();
   const lifecycle = createLifecycle({ provider, idleMs: 0, sweepMs: 0, log: () => {} });
@@ -490,7 +490,7 @@ test("an https gateway without a usable bundle logs it once and answers 502 for 
   const gw = await mtlsGateway();
   const lines = [];
   const exec = async () => ({ stdout: JSON.stringify({ sandboxes: [sandbox("agent")] }), stderr: "" });
-  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0 });
+  const openshell = openshellProvider({ kube: fakeKube(), config: gw.config, exec, log: l => lines.push(l), tlsCheckMs: 0, reconcileMs: 0 });
   const primary = fakePrimary(["plain"]);
   const provider = withOpenShell(primary, openshell, { log: () => {}, refreshMs: 0 });
   await provider.refreshSandboxes();
@@ -921,4 +921,66 @@ test("google-ai-ultra feeds independently when Anthropic is expired and flags ex
     { protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, access: "read-write" },
   ]);
   assert.equal(cli.policies[0].network_policies.anthropic, undefined);
+});
+
+test("an OpenRouter key the deployer put on the gateway is attached, never fed, and never required", async () => {
+  const file = new URL("../workspaced/pi-web-openrouter.yaml", import.meta.url);
+  const profile = YAML.parse(readFileSync(file, "utf8"));
+  assert.equal(profile.id, "pi-web-openrouter");
+  assert.deepEqual(profile.credentials[0].env_vars, ["OPENSHELL_OPENROUTER_PLACEHOLDER"]);
+  assert.throws(() => parseGrants(JSON.stringify({ default: { anyProject: true }, g: { anyProject: true, provider: "openshell", providers: ["pi-web-openrouter"] } })), /pi-web-openrouter is attached by workspaced/);
+
+  const created = cli => cli.calls.filter(a => a[0] === "sandbox" && a[1] === "create").map(a => a.flatMap((v, i) => v === "--provider" ? [a[i + 1]] : []));
+  const cli = fakeCli();
+  const provider = openshellProvider({ kube: fakeKube(), config: CONFIG, grants: () => GRANTS, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  await provider.setModelAuth(modelAuth(TOKEN_A));
+  await provider.settled();
+  // Not on the gateway: the sandbox is what it was without OpenRouter.
+  await provider.create({ name: "before", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli), [["pi-web-anthropic"]]);
+  assert.deepEqual(Object.keys(cli.policies[0].network_policies).filter(k => !k.startsWith("egress")), ["anthropic"]);
+
+  // The deployer adds it: new sandboxes get it, and the older one is outdated (recreated on its disk when idle).
+  cli.gateway.providers.set("pi-web-openrouter", "deployer-key");
+  await provider.create({ name: "after", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli)[1], ["pi-web-anthropic", "pi-web-openrouter"]);
+  assert.deepEqual(cli.policies[1].network_policies.openrouter.endpoints, [{ protocol: "rest", enforcement: "enforce", host: "openrouter.ai", port: 443, access: "read-write" }]);
+  assert.match(cli.calls.at(-1)[10], /"openrouter":"%s"/, "its placeholder goes into the worker's file");
+  assert.deepEqual(Object.fromEntries((await provider.list()).map(w => [w.name, w.outdated])), { before: true, after: false });
+  assert.ok(!cli.calls.some(a => a[0] === "provider" && a[1] !== "get" && a.includes("pi-web-openrouter")), "workspaced only looks");
+
+  // Deleted again: the next sandbox is created without it instead of failing.
+  cli.gateway.providers.delete("pi-web-openrouter");
+  await provider.create({ name: "later", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli)[2], ["pi-web-anthropic"]);
+});
+
+test("the Gemini API key opens one model's call only, beside the Ultra login on the same host", async () => {
+  const profile = YAML.parse(readFileSync(new URL("../workspaced/pi-web-gemini.yaml", import.meta.url), "utf8"));
+  const entry = FED_MODEL_PROVIDERS.find(p => p.authKey === "google");
+  assert.equal(profile.id, entry.provider);
+  assert.deepEqual([profile.credentials[0].env_vars, profile.credentials[0].header_name], [[entry.envVar], "x-goog-api-key"]);
+  const only = "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent";
+  const endpoint = { protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, path: only, rules: [{ allow: { method: "POST", path: only } }] };
+  assert.deepEqual(profile.endpoints, [endpoint]);
+
+  const cli = fakeCli([], { gateway: { profiles: new Set(), providers: new Map([["pi-web-gemini", "k"], ["pi-web-google-ai-ultra", "t"]]) } });
+  await openshellProvider({ kube: fakeKube(), config: CONFIG, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 }).create({ name: "agent", repository: null, grant: GRANTS.sandboxed });
+  const rules = cli.policies[0].network_policies;
+  assert.deepEqual(rules.gemini.endpoints, [endpoint]);
+  assert.deepEqual(rules["google-ai-ultra"].endpoints, [{ protocol: "rest", enforcement: "enforce", host: "generativelanguage.googleapis.com", port: 443, access: "read-write" }]);
+});
+
+test("workspaced finds a new OpenRouter key on its own timer, without a sandbox being created", async () => {
+  const logs = [];
+  const cli = fakeCli([sandbox("agent", "Ready", { "pi-web-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) })]);
+  const provider = openshellProvider({ kube: fakeKube(), config: CONFIG, grants: () => GRANTS, exec: cli.exec, log: m => logs.push(m), reconcileMs: 10 });
+  assert.equal((await provider.list())[0].outdated, false);
+  cli.gateway.providers.set("pi-web-openrouter", "deployer-key");
+  const deadline = Date.now() + 5_000;
+  const found = () => logs.filter(l => l === "workspaced: OpenShell gateway has the OpenRouter key").length;
+  while (!found() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(found(), 1, "logged once, not per tick");
+  assert.equal((await provider.list())[0].outdated, true);
 });

@@ -114,7 +114,7 @@ The `labrat` grant in `deploy/k8s/workspaced/grants.json` is the production exam
 | Field (OpenShell grants only; others refuse them) | Effect |
 | --- | --- |
 | `egress` | Each endpoint becomes a `rest`, `enforce` rule for `binaries` (default `/usr/local/bin/node`, which covers every process the worker starts). `allowEncodedSlash` is for npm scoped packages. `access` is the gateway's method preset: `read-only` (GET, HEAD, OPTIONS), `read-write` (adds POST, PUT, PATCH; no DELETE) or `full` (every method, the default); anything else is refused. The sandbox resolver has no search domains, so name cluster hosts in full |
-| `providers` | Gateway provider names, each attached with `--provider`. You create them on the gateway first: workspaced does not check them, and creating a sandbox whose grant names a provider the gateway lacks fails. `pi-web-anthropic` is workspaced's own and may not be listed |
+| `providers` | Gateway provider names, each attached with `--provider`. You create them on the gateway first: workspaced does not check them, and creating a sandbox whose grant names a provider the gateway lacks fails. The model logins (`pi-web-anthropic`, `pi-web-google-ai-ultra`, `pi-web-openai-codex`, `pi-web-openrouter`, `pi-web-gemini`) are attached by workspaced and may not be listed |
 | `environment` | Plain, non-secret variables (`--env`). Names starting with `OPENSHELL_` (the CLI's) and the ones workspaced sets are refused |
 | `packages` | pi package sources the worker loads on top of its config (a sandbox worker has no dotfiles profile). Any `npm:` source adds a `registry.npmjs.org` rule |
 | `middlewares` | Supervisor middleware registered on the gateway, each `{middleware, hosts, config?}`, run in list order on those hosts (`network_middlewares`). [openshell-oauth-middleware](https://github.com/bry-guy/openshell-oauth-middleware) is one |
@@ -130,7 +130,27 @@ A sandbox created while a login is stored (by this process, or by an earlier one
 
 The same applies to each login in `server/sandbox-models.js`: `anthropic`, `google-ai-ultra` and `openai-codex`. Each has its own gateway provider (`workspaced/pi-web-*.yaml`), marker and placeholder, and one that is missing, expired or used up does not affect the others. ChatGPT requests also carry the account ID (`PI_CODEX_ACCOUNT_ID`, an identifier) and use SSE, since the placeholder is only swapped into `fetch` requests. `antigravity` runs through the `agy` command with its own gateway sign-in (`agy-google` + `oauth` middleware).
 
-Workers also load a built-in `server/extensions/model-tiers.js` extension (unless a user's profile already loads its own `model-tiers`), registering `tier/main`, `tier/advisor`, `tier/subagent` and `tier/notary` so prime turns fail over across signed-in subscriptions and persist cooldowns under `PI_CODING_AGENT_DIR`.
+**API keys** are the logins workspaced does not feed: you store them on the gateway yourself, and workspaced never holds them. Each is optional.
+
+| Provider | Variable | A sandbox may call |
+| --- | --- | --- |
+| `pi-web-openrouter` | `OPENSHELL_OPENROUTER_PLACEHOLDER` | `openrouter.ai`, any model: give the key a credit limit |
+| `pi-web-gemini` | `OPENSHELL_GEMINI_PLACEHOLDER` | `gemini-3.5-flash-lite` on the metered Gemini API, nothing else. Not the Google AI Ultra login, which has its own provider on the same host |
+
+Create a provider with its profile from the image, passing the key in the CLI's environment (never as an argument):
+
+```sh
+# in the workspaced container, with OPENSHELL_OPENROUTER_PLACEHOLDER set to the key for these commands only
+# (same pattern for pi-web-gemini with OPENSHELL_GEMINI_PLACEHOLDER)
+openshell profile import -f /app/workspaced/pi-web-openrouter.yaml
+openshell provider create --name pi-web-openrouter --type pi-web-openrouter --credential OPENSHELL_OPENROUTER_PLACEHOLDER
+# rotate (omit --wait: it fails on stopped sandboxes after storing the key):
+# openshell provider update pi-web-openrouter --credential OPENSHELL_OPENROUTER_PLACEHOLDER
+```
+
+workspaced looks for both at start, every 5 minutes, and before it creates a sandbox. Once one is there, every new sandbox gets it (with its network rule and placeholder, like the other logins), and existing ones count as outdated, so they are recreated on the same disk when idle or next woken. Without it nothing is attached and the tiers skip that model.
+
+Workers also load a built-in `server/extensions/model-tiers.js` extension (unless a user's profile already loads its own `model-tiers`), registering `tier/main`, `tier/advisor`, `tier/subagent` and `tier/notary` so prime turns fail over across signed-in subscriptions and persist cooldowns under `PI_CODING_AGENT_DIR`. `tier/notary` (small background calls) runs DeepSeek on OpenRouter, sent to the cheapest host first, then `gemini-3.5-flash-lite` on the Gemini API, Claude Haiku, `gpt-6-luna` and Claude Sonnet, all without thinking (`gemini-3.5-flash-lite` cannot turn it off and uses its lowest level, minimal).
 
 Memory consolidation runs in its own one-shot sandbox, because workers mount canonical memory read-only. It calls models through pi's `ModelRuntime` with the same logins (and `agy-google` when the workspace's grant attaches it). It tries the asked-for model or `tier/*` first and then the notary tier, moving on when a model fails, and skips failed ones for a while afterwards.
 

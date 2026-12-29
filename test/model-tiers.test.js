@@ -20,11 +20,13 @@ function makeRegistry(models, configuredProviders = new Set(models.map(m => m.pr
 function loadExtension() {
   const virtualModels = new Map();
   const handlers = new Map();
+  const providers = new Map();
   modelTiersExtension({
     registerVirtualModel(def) { virtualModels.set(`${def.provider}/${def.id}`, def); },
+    registerProvider(name, config) { providers.set(name, config); },
     on(event, fn) { handlers.set(event, fn); },
   });
-  return { virtualModels, handlers };
+  return { virtualModels, handlers, providers };
 }
 
 test("model-tiers extension routes in priority order, respects agy sign-in, and fails over with cooldowns", () => {
@@ -85,6 +87,59 @@ test("model-tiers extension routes in priority order, respects agy sign-in, and 
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
     if (prevAgy === undefined) delete globalThis.__piWebAgySignIn;
     else globalThis.__piWebAgySignIn = prevAgy;
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("tier/notary runs DeepSeek on OpenRouter's cheapest host, then the Gemini API, then Haiku, and never on the Google subscription", async () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-model-tiers-notary-"));
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  try {
+    const { virtualModels, handlers, providers } = loadExtension();
+    const notary = virtualModels.get("tier/notary");
+    const deepseek = { provider: "openrouter", id: "deepseek/deepseek-v4.1-flash-1214" };
+    const catalog = [
+      { provider: "google-ai-ultra", id: "gemini-helium" },
+      { provider: "antigravity", id: "gemini-helium" },
+      { provider: "anthropic", id: "claude-haiku-5-5" },
+      { provider: "google", id: "gemini-3.5-flash-lite" },
+      deepseek,
+    ];
+    const subscriptions = ["google-ai-ultra", "antigravity", "anthropic"];
+    const route = registry => {
+      const { model, thinkingLevel } = notary.route({ reason: "initial", thinkingLevel: "high" }, { modelRegistry: registry });
+      return [`${model.provider}/${model.id}`, thinkingLevel];
+    };
+    assert.deepEqual(route(makeRegistry(catalog)), ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"]);
+    // A key that is not on the gateway is no login in the worker, so the next model runs.
+    assert.deepEqual(route(makeRegistry(catalog, new Set([...subscriptions, "google"]))), ["google/gemini-3.5-flash-lite", "off"]);
+    assert.deepEqual(route(makeRegistry(catalog, new Set([...subscriptions, "openrouter"]))), ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"]);
+    assert.deepEqual(route(makeRegistry(catalog, new Set(subscriptions))), ["anthropic/claude-haiku-5-5", "off"]);
+    // Out of credit on one, then a revoked key on the other.
+    handlers.get("message_end")({
+      message: { role: "assistant", provider: deepseek.provider, model: deepseek.id, stopReason: "error", errorMessage: "402 Insufficient credits" },
+    }, { model: { provider: "tier", id: "notary" }, modelRegistry: makeRegistry(catalog) });
+    assert.deepEqual(route(makeRegistry(catalog)), ["google/gemini-3.5-flash-lite", "off"]);
+    handlers.get("message_end")({
+      message: { role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", stopReason: "error", errorMessage: "400 API key not valid. Please pass a valid API key." },
+    }, { model: { provider: "tier", id: "notary" }, modelRegistry: makeRegistry(catalog) });
+    assert.deepEqual(route(makeRegistry(catalog)), ["anthropic/claude-haiku-5-5", "off"]);
+
+    // The provider hook adds the host preference to that model only.
+    const bodies = [];
+    const fetch = async (_url, init) => { bodies.push(JSON.parse(init.body)); return new Response("{}", { status: 400 }); };
+    for (const id of [deepseek.id, "deepseek/deepseek-v3.2"]) {
+      const model = { ...deepseek, id, api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100, compat: { thinkingFormat: "openrouter" } };
+      await providers.get("openrouter").streamSimple(model, { messages: [{ role: "user", content: "hi", timestamp: 0 }] }, { apiKey: "test", fetch, maxRetries: 0 }).result();
+    }
+    assert.deepEqual(bodies.map(b => [b.model, b.provider, b.reasoning]), [
+      [deepseek.id, { sort: "price" }, { effort: "none" }],
+      ["deepseek/deepseek-v3.2", undefined, { effort: "none" }],
+    ]);
+  } finally {
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
     fs.rmSync(agentDir, { recursive: true, force: true });
   }
 });

@@ -12,7 +12,7 @@ import { consolidate } from "@bry-guy/pi-canonical-memory/consolidate";
 import { DefaultResourceLoader, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { checkAuthStatus } from "../server/extensions/agy-sign-in.js";
 import { placeholderFetch, sandboxModelAuthFor, sandboxPlaceholders } from "../server/sandbox-models.js";
-import { classifyProviderError } from "./consolidate-tiers.js";
+import { classifyProviderError, withHostPreference } from "./consolidate-tiers.js";
 
 const exec = promisify(execFile);
 
@@ -91,7 +91,7 @@ function piCompleter(runtime, { provider, model: id }, fetch, agyStatus) {
     if (!model) throw new Error(`unknown model ${provider}/${id}`);
     const messages = [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }];
     // maxRetries 0: the next model is a better retry than waiting on this one. sse: a WebSocket would bypass fetch.
-    const reply = await runtime.streamSimple(model, { messages }, { signal, fetch, maxRetries: 0, transport: "sse" }).result();
+    const reply = await runtime.streamSimple(withHostPreference(model), { messages }, { signal, fetch, maxRetries: 0, transport: "sse" }).result();
     if (reply.stopReason === "aborted") throw Object.assign(new Error("memory consolidation was aborted"), { name: "AbortError" });
     if (reply.stopReason === "error") throw new Error(reply.errorMessage || "unknown model error");
     const text = reply.content.filter(block => block.type === "text").map(block => block.text).join("\n").trim();

@@ -1,0 +1,21 @@
+# Gateway profile for an OpenRouter API key (docs/workspaced.md). Unlike the pi-web-* logins, workspaced does not
+# feed this one: the deployer creates the provider on the gateway, and workspaced attaches it to sandboxes when it is there.
+id: pi-web-openrouter
+display_name: pi-web OpenRouter API key
+description: created by the deployer; sandboxes hold only a placeholder
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: OpenRouter API key
+    env_vars: [OPENSHELL_OPENROUTER_PLACEHOLDER]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: openrouter.ai
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/node]
