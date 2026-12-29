@@ -95,6 +95,7 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
       updatedAt: r.updatedAt,
       streaming: r.streaming,
       waiting: !!(r.waiting || r.waitingDialog),
+      waitingDialog: r.waitingDialog || "",
     });
     if (r.project) itemsOfProject(r.project).push(entry);
     else standalone.push(entry);
@@ -175,10 +176,32 @@ export function workModel(s, { legacyProjects = [], includeLegacy = true, stream
   const workers = roles.filter(r => AWAKE.has(r.state));
 
   const allItems = [...primes.flatMap(p => p.items), ...projects.flatMap(p => p.items), ...standalone];
-  const needsYou = item => item.waiting || item.unread;
-  const active = allItems.filter(item => needsYou(item) || item.streaming).sort((a, b) => needsYou(b) - needsYou(a));
+  const chatItems = (s.chats || []).map(c => ({
+    id: c.id,
+    kind: "chat",
+    title: c.title || "Chat",
+    updatedAt: c.activityAt || c.updatedAt || "",
+    streaming: !!streaming(c.id),
+    unread: !!s.unread?.[c.id],
+    waiting: false,
+  }));
+  const isNeedsYou = item => !!(item.waiting || item.unread);
+  const active = allItems.filter(item => isNeedsYou(item) || item.streaming).sort((a, b) => isNeedsYou(b) - isNeedsYou(a));
+  const needsSeen = new Set();
+  const needsYou = [];
+  for (const item of [...allItems, ...chatItems]) {
+    if (!isNeedsYou(item) || needsSeen.has(item.id)) continue;
+    needsSeen.add(item.id);
+    needsYou.push(item);
+  }
+  for (const p of primes) {
+    if (p.waiting && !p.items.some(item => item.waiting)) {
+      needsYou.push({ id: `prime:${p.name}`, kind: "prime-run", prime: p.name, title: p.name, waiting: true, updatedAt: p.updatedAt || "" });
+    }
+  }
+  needsYou.sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
 
-  return { projects, idleProjects, standalone, primes, machines, roles, workers, active };
+  return { projects, idleProjects, standalone, primes, machines, roles, workers, active, needsYou };
 }
 
 /**

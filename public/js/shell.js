@@ -66,6 +66,12 @@ export const icon = name => {
     history: '<path d="M10 6v4.2l2.8 1.8"/><path d="M4.2 10a5.8 5.8 0 1 0 1.3-3.7"/><path d="M3.5 3.8v2.8h2.8"/>',
     download: '<path d="M10 3.5v9"/><path d="m6.5 9.5 3.5 3.5 3.5-3.5"/><path d="M4 15.5h12"/>',
     externalLink: '<path d="M11.5 4H16v4.5"/><path d="M16 4 9.5 10.5"/><path d="M14 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V7.5A1.5 1.5 0 0 1 5 6h3.5"/>',
+    inbox: '<path d="M3 11.5 5 4h10l2 7.5V16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4.5Z"/><path d="M3 11.5h4l1.5 2h3l1.5-2h4"/>',
+    machines: '<rect x="3" y="4" width="14" height="9.5" rx="1.5"/><path d="M1.5 16h17"/>',
+    projects: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H8l1.6 2h5.9A1.5 1.5 0 0 1 17 7.5v7A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5v-9Z"/>',
+    primes: '<path d="M10 2.5 16.5 10 10 17.5 3.5 10 10 2.5Z"/>',
+    workers: '<rect x="4" y="6" width="12" height="9" rx="2"/><path d="M10 3v3M7.5 10.5h.01M12.5 10.5h.01M8 13h4"/>',
+    chats: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6A1.5 1.5 0 0 1 14.5 13H8l-3.5 3v-3H4.5A1.5 1.5 0 0 1 3 11.5v-6Z"/>',
   };
   return `<svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">${paths[name] || ""}</svg>`;
 };
@@ -667,8 +673,9 @@ class PiSidebar extends HTMLElement {
       if (id) void restoreConversation(id).then(res => { if (res) selectChat(id); });
     }
     else if (act === "side") {
-      if (t.dataset.side === "chats") store.set({ sideTab: "chats" });
-      else store.setWorkLens(t.dataset.side);
+      const room = t.dataset.side;
+      if (!mobile() && !store.state.railOpen) store.state.railOpen = true;
+      store.setSideRoom(room);
     }
     else if (act === "role-row") {
       const role = (store.state.roles || []).find(r => r.id === t.dataset.id);
@@ -758,79 +765,78 @@ class PiSidebar extends HTMLElement {
   render() {
     const s = store.state;
     const isMobile = mobile();
-    const layout = !s.railOpen && !isMobile ? "mini" : "rail";
-    if (this.dataset.layout !== layout) {
-      this.dataset.layout = layout;
-      if (layout === "mini") {
-        setHTML(this, `<aside class="mini">
-          <button class="mini-logo" data-act="collapse" title="Expand sidebar">π</button>
-          <div class="mini-gap"></div>
-          <button class="mini-btn cta-plus" data-act="new-chat" title="New" aria-label="New">${icon("plus")}</button>
-          <button class="mini-btn quiet" data-act="open-browse" title="History" aria-label="History">${icon("history")}</button>
-          <button class="mini-btn quiet" data-act="search" title="Search sessions" aria-label="Search sessions">${icon("search")}</button>
-          <div class="mini-flex"></div>
-          <button class="mini-btn quiet" data-act="settings" title="Settings">${icon("settings")}</button>
-        </aside>`);
-        return;
-      }
+    const collapsed = !s.railOpen && !isMobile;
+    if (this.dataset.layout !== "rail") {
+      this.dataset.layout = "rail";
+      const rooms = [
+        ["inbox", "Needs you", "inbox"],
+        ["machines", "Machines", "machines"],
+        ["projects", "Projects", "projects"],
+        ["primes", "Primes", "primes"],
+        ["workers", "Workers", "workers"],
+        ["chats", "Chats", "chats"],
+      ];
+      const roomBtn = ([id, title, ic]) => `<button type="button" class="room-btn" data-act="side" data-side="${id}" title="${title}" aria-label="${title}" aria-pressed="false">${icon(ic)}${id === "inbox" ? `<span class="room-badge" hidden></span>` : ""}</button>`;
       setHTML(this, `<aside class="rail">
-        <div class="rail-head">
-          <button class="rail-logo" data-act="collapse" title="Collapse sidebar">π</button><div class="rail-word">pi</div>
-          <button class="ghost-btn rail-mobile-close" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">${icon("close")}</button>
-        </div>
-        <div class="rail-actions">
-          <div class="rail-cta-row">
-            <button class="rail-cta rail-cta-primary" data-act="new-chat">${icon("plus")}<span>New</span></button>
-            <button class="rail-cta rail-cta-icon" data-act="open-browse" title="History: closed sessions, projects, machines &amp; primes" aria-label="History">${icon("history")}</button>
+        <nav class="room-rail" aria-label="Views">
+          <button type="button" class="rail-logo room-rail-logo" data-act="collapse" title="Toggle sidebar" aria-label="Toggle sidebar">π</button>
+          <div class="room-group">${rooms.slice(0, 3).map(roomBtn).join("")}</div>
+          <div class="room-sep" aria-hidden="true"></div>
+          <div class="room-group">${rooms.slice(3).map(roomBtn).join("")}</div>
+          <div class="room-spacer" aria-hidden="true"></div>
+          <div class="room-util">
+            <button type="button" class="room-btn" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}</button>
           </div>
-          <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
-        </div>
-        <div class="side-switch segmented" role="group" aria-label="Show">
-          <button type="button" data-act="side" data-side="projects">Projects</button><button type="button" data-act="side" data-side="machines">Machines</button><button type="button" data-act="side" data-side="chats">Chats</button>
-        </div>
-        <div class="rail-scroll">
-          <div class="side-work">
-            <div class="work-list"></div>
-            <div class="projects-section">
-              <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
-              <div class="projects-list"></div>
+        </nav>
+        <div class="rail-pane">
+          <div class="rail-head">
+            <div class="rail-room-title">Projects</div>
+            <div class="rail-head-acts">
+              <button type="button" class="ghost-btn rail-desktop-collapse" data-act="collapse" title="Collapse list" aria-label="Collapse list">${icon("sidebar")}</button>
+              <button type="button" class="ghost-btn rail-mobile-close" data-act="collapse" title="Close sidebar" aria-label="Close sidebar">${icon("close")}</button>
             </div>
           </div>
-          <div class="side-chats">
-            <div class="chats-list"></div>
-            <div class="row-wrap chats-head"><div class="row quiet" role="button" tabindex="0" data-act="chats-menu"><span class="lbl">Closed chats</span></div></div>
+          <div class="rail-actions">
+            <div class="rail-search-wrap">${icon("search")}<input class="rail-search" type="search" placeholder="Search" aria-label="Filter chats and sessions"><button class="rail-search-clear" data-act="clear-search" title="Clear filter" aria-label="Clear filter" hidden>${icon("close")}</button></div>
+            <button type="button" class="rail-act-btn rail-history-btn" data-act="open-browse" title="History: closed sessions, projects, machines &amp; primes" aria-label="History">${icon("history")}</button>
+            <button type="button" class="rail-act-btn rail-new-btn" data-act="new-chat" title="New" aria-label="New">${icon("plus")}<span>New</span></button>
           </div>
+          <div class="rail-scroll">
+            <div class="side-work">
+              <div class="work-list"></div>
+              <div class="projects-section">
+                <div class="sec-head"><div class="sec-label">Projects</div><button class="sec-act" data-act="repo-picker" title="New project" aria-label="New project">${icon("plus")}</button></div>
+                <div class="projects-list"></div>
+              </div>
+            </div>
+            <div class="side-chats">
+              <div class="chats-list"></div>
+              <div class="row-wrap chats-head"><div class="row quiet" role="button" tabindex="0" data-act="chats-menu"><span class="lbl">Closed chats</span></div></div>
+            </div>
+          </div>
+          <button class="side-collapse" data-act="side-collapse" hidden></button>
         </div>
-        <div class="key-foot" hidden></div>
-        <button class="side-collapse" data-act="side-collapse" hidden></button>
-        <button class="rail-foot" data-act="settings" title="Settings" aria-label="Settings">
-          <span class="rail-foot-icon" aria-hidden="true">${icon("settings")}</span><span class="rail-foot-label">Settings</span>
-        </button>
       </aside>`);
     }
-    if (layout === "mini") {
-      const miniNew = this.querySelector("[data-act='new-chat']");
-      if (miniNew) { miniNew.disabled = creatingChat; miniNew.setAttribute("aria-busy", String(creatingChat)); }
+    const rail = this.querySelector("aside.rail");
+    if (rail) {
+      const hiddenDrawer = isMobile && !s.drawerOpen;
+      rail.classList.toggle("drawer-open", isMobile && s.drawerOpen);
+      rail.classList.toggle("rail-collapsed", collapsed);
+      rail.inert = hiddenDrawer;
+      rail.setAttribute("aria-hidden", String(hiddenDrawer));
     }
-    if (layout === "rail") {
-      const rail = this.querySelector("aside.rail");
-      if (rail) {
-        const hiddenDrawer = isMobile && !s.drawerOpen;
-        rail.classList.toggle("drawer-open", isMobile && s.drawerOpen);
-        rail.inert = hiddenDrawer;
-        rail.setAttribute("aria-hidden", String(hiddenDrawer));
-      }
-      const inp = this.querySelector(".rail-search");
-      if (inp && inp.value !== s.query && document.activeElement !== inp) inp.value = s.query;
-      const newChatBtn = this.querySelector(".rail [data-act='new-chat']");
-      if (newChatBtn) {
-        newChatBtn.disabled = creatingChat;
-        newChatBtn.setAttribute("aria-busy", String(creatingChat));
-        const lbl = newChatBtn.querySelector("span");
-        if (lbl) lbl.textContent = creatingChat ? "Creating chat…" : "New";
-      }
-      this.renderResults();
+    const inp = this.querySelector(".rail-search");
+    if (inp && inp.value !== s.query && document.activeElement !== inp) inp.value = s.query;
+    const newChatBtn = this.querySelector(".rail [data-act='new-chat']");
+    if (newChatBtn) {
+      newChatBtn.disabled = creatingChat;
+      newChatBtn.setAttribute("aria-busy", String(creatingChat));
+      const label = creatingChat ? "Creating chat…" : "New";
+      newChatBtn.title = label;
+      newChatBtn.setAttribute("aria-label", label);
     }
+    this.renderResults();
   }
 
   renderProjectRow(p, { q, indent = 0, sessionDepth = 0, allowNew = true, out }) {
@@ -879,8 +885,8 @@ class PiSidebar extends HTMLElement {
     this.renderSides(q);
   }
 
-  /** One conversation: its name, and a quiet tag (already escaped HTML) for whatever the current grouping leaves out. Everything it can do is in its own menu; a mouse also gets a close button, a finger a swipe. */
-  conversationRow(item, { nested = false, bar = "" } = {}) {
+  /** One conversation: calm, chip-free row. Context chips belong in the chat header bar, not the sidebar. */
+  conversationRow(item, { nested = false, meta = "", sub = "" } = {}) {
     const s = store.state;
     const act = { remote: "remote-row", session: "session-row", chat: "chat-row", "prime-run": "prime-panel" }[item.kind];
     const selected = s.view === "chat" && !s.archivedSession && item.id === store.activeKey();
@@ -889,14 +895,14 @@ class PiSidebar extends HTMLElement {
     const dot = { waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state];
     const dotStyle = streamingPhaseStyle(item.id, state === "streaming", item.updatedAt || item.activityAt);
     const dotAttrs = dot ? ` role="img" aria-label="${dot}"` : ` aria-hidden="true"`;
-    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${item.prime ? `data-agent="${esc(item.prime)}"` : ""} title="${esc([item.title, item.project, item.tag].filter(Boolean).join(" · "))}">
-      ${bar}<span class="live-dot"${dotAttrs}${dotStyle}></span><span class="lbl">${esc(item.title)}</span>
+    return `<div class="row-wrap"><div class="row conversation ${nested ? "nested" : ""} ${sub ? "has-sub" : ""} ${selected ? "active" : ""} ${state} ${closing ? "closing" : ""}" role="button" tabindex="0" ${closing ? `aria-busy="true"` : ""} ${selected ? `aria-current="true"` : ""} data-act="${act}" data-id="${esc(item.id)}" ${item.pid ? `data-pid="${esc(item.pid)}"` : ""} ${item.prime ? `data-agent="${esc(item.prime)}"` : ""} title="${esc([item.title, item.project, item.tag].filter(Boolean).join(" · "))}">
+      <span class="live-dot"${dotAttrs}${dotStyle}></span><span class="row-body"><span class="lbl">${esc(item.title)}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ""}</span>${meta ? `<span class="row-meta">${esc(meta)}</span>` : ""}
       ${item.kind === "prime-run" ? "" : `<button class="row-close" data-act="close-row" data-kind="${item.kind}" data-id="${esc(item.id)}" data-label="${esc(item.title)}" data-device="${esc(item.device || "")}" title="Close" aria-label="Close ${esc(item.title)}" ${closing ? "disabled" : ""}>${icon("close")}</button>`}
     </div></div>`;
   }
 
   /** A category's heading, which opens the category. Returns whether its rows show: all do, unless the sidebar is collapsed to one. */
-  categoryHeading(out, { key, label, kind, target, items = [], count = items.length, tag = "", q = "", state }) {
+  categoryHeading(out, { key, label, kind, target, items = [], count = items.length, q = "", state }) {
     const { sideCollapsed, sideCategory } = store.state;
     const current = items.some(item => item.id === store.activeKey());
     const open = !!q || !sideCollapsed || (sideCategory ? sideCategory === key : current);
@@ -904,12 +910,12 @@ class PiSidebar extends HTMLElement {
     const shown = open ? "" : state;
     const data = Object.entries(target).map(([name, value]) => `data-${name}="${esc(value)}"`).join(" ");
     out.push(`<div class="row-wrap"><div class="row category ${kind} ${shown}" role="button" tabindex="0" ${sideCollapsed && !q ? `aria-expanded="${open}"` : ""} data-act="category" data-key="${esc(key)}" ${data} title="${open ? `Open ${esc(label)}` : `Show ${esc(label)}`}">
-      <span class="lbl">${esc(label)}</span>${this.stateDot(shown)}${tag}<span class="count">${count}</span></div></div>`);
+      <span class="lbl">${esc(label)}</span>${this.stateDot(shown)}<span class="count">${count}</span></div></div>`);
     return open;
   }
 
-  groupRows(out, { items, q, barOf, state = rollupState(items), ...heading }) {
-    if (this.categoryHeading(out, { items, q, state, ...heading })) out.push(...items.map(item => this.conversationRow(item, { nested: true, bar: barOf(item) })));
+  groupRows(out, { items, q, metaOf = () => "", state = rollupState(items), ...heading }) {
+    if (this.categoryHeading(out, { items, q, state, ...heading })) out.push(...items.map(item => this.conversationRow(item, { nested: true, meta: metaOf(item) })));
   }
 
   renderWork(q, legacyProjects, machinesMode = false) {
@@ -920,88 +926,122 @@ class PiSidebar extends HTMLElement {
       hidden: unlisted,
       streaming: id => store.transcript(id).streaming,
     });
-    const { machines, roles, workers, primes, active } = model;
-    const cluster = roles.length > 0 || primes.length > 0;
-    // Moving to another session moves the open category with it.
+    const { machines, roles, workers, primes, needsYou } = model;
     if (this.lastActive !== store.activeKey()) {
       this.lastActive = store.activeKey();
       s.sideCategory = null;
     }
     this.categories = 0;
-    this.workNeedsYou = active.some(item => item.waiting || item.unread);
-    // Runs themselves are listed by project only.
-    this.roleNeedsYou = roles.some(r => r.items.some(item => item.waiting || item.unread));
-    this.hasMachinesLens = machines.length > 0 || cluster;
-    this.lens = this.hasMachinesLens && s.workLens === "machines" ? "machines" : "projects";
-    // Those with something open first, so the key starts with the colours in use.
-    const projectNames = [...primes, ...model.projects].map(p => p.name).concat(model.idleProjects);
-    this.projectColors = colorsFor(projectNames, PROJECT_COLORS);
-    // What has no device runs on the cluster, or in pi-web itself where there is none.
-    this.hasCluster = cluster;
+    this.needsYouCount = needsYou.length;
+    this.hasMachinesLens = machines.length > 0;
+    this.hasPrimes = primes.length > 0;
+    this.hasWorkers = roles.length > 0;
+    const rawRoom = s.sideTab === "chats" ? "chats" : (s.sideRoom || s.workLens || "projects");
+    const roomAvailable = {
+      inbox: true,
+      machines: this.hasMachinesLens,
+      projects: true,
+      primes: this.hasPrimes,
+      workers: this.hasWorkers,
+      chats: true,
+    };
+    this.room = roomAvailable[rawRoom] ? rawRoom : "projects";
     const out = [];
-    // A search goes by project, which lists every session, then adds the machines and roles whose names match.
-    if (q || this.lens === "projects") this.renderByProject(out, q, model);
     if (q) {
+      this.renderByProject(out, q, model);
       out.push(...machines.filter(m => fuzzyMatch(m.device, q)).map(m => this.idleMachineRow(m)));
       out.push(...roles.filter(r => fuzzyMatch(r.name, q)).map(r => this.idleRoleRow(r)));
       out.push(`<div class="row-wrap"><div class="row quiet" role="button" tabindex="0" data-act="browse-search"><span class="lbl">Search closed sessions…</span></div></div>`);
-    } else if (this.lens === "machines") this.renderByMachine(out, model);
-    if (!q) this.renderWorkers(out, workers);
-    if (!q && !out.length && machinesMode) out.push(`<div class="side-empty">No open sessions.</div>`);
+    } else if (this.room === "inbox") {
+      this.renderInbox(out, needsYou);
+    } else if (this.room === "machines") {
+      this.renderByMachine(out, model);
+    } else if (this.room === "primes") {
+      this.renderPrimes(out, primes);
+    } else if (this.room === "workers") {
+      this.renderWorkersRoom(out, workers, roles);
+    } else if (this.room === "projects") {
+      this.renderByProject(out, "", model);
+    }
+    if (!q && !out.length && this.room !== "chats" && machinesMode) out.push(`<div class="side-empty">No open sessions.</div>`);
     setHTML(this.querySelector(".work-list"), out.join(""));
 
-    // The key to the rows' colours: what the other view groups by, each a way into it.
-    const chips = q || this.lens === "projects"
-      ? [...machines.map(m => `<button class="key-chip" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}${m.online ? "" : " (offline)"}">${machineBar(m.device, "")}${esc(m.device)}</button>`),
-        ...(cluster ? [`<button class="key-chip" data-act="cluster" title="Workers on the homelab cluster">${machineBar(CLUSTER, "")}${CLUSTER}</button>`] : [])]
-      : projectNames.map(name => `<button class="key-chip" data-act="project-sessions" data-project="${esc(name)}" title="Start or reopen a session in ${esc(name)}">${this.projectBar(name, "")}${esc(name)}</button>`);
-    const foot = this.querySelector(".key-foot");
-    foot.hidden = !chips.length;
-    setHTML(foot, chips.join(""));
     const collapse = this.querySelector(".side-collapse");
-    collapse.hidden = !!q || s.sideTab === "chats" || (this.categories < 2 && !s.sideCollapsed);
+    collapse.hidden = !!q || this.room === "chats" || this.room === "inbox" || (this.categories < 2 && !s.sideCollapsed);
     setHTML(collapse, `${icon(s.sideCollapsed ? "chevronRight" : "chevronDown")}<span>${s.sideCollapsed ? "Show all" : "Collapse"}</span>`);
     collapse.title = s.sideCollapsed ? "Show every category's sessions" : "Show only the current category's sessions";
   }
 
-  projectBar(project, name = project) {
-    return project && this.projectColors.has(project) ? colorBar(colorClass(this.projectColors.get(project), PROJECT_COLORS), name) : "";
+  renderInbox(out, needsYou) {
+    if (!needsYou.length) {
+      out.push(`<div class="side-empty">All caught up.</div>`);
+      return;
+    }
+    for (const item of needsYou) {
+      const sub = item.waitingDialog || (item.waiting ? "Waiting for your answer" : "Unread reply");
+      const meta = item.device || item.project || "";
+      out.push(this.conversationRow(item, { sub, meta }));
+    }
   }
 
   renderByProject(out, q, { primes, projects, idleProjects, standalone }) {
-    const s = store.state;
-    const barOf = item => item.device ? machineBar(item.device) : this.hasCluster ? machineBar(CLUSTER) : "";
+    const metaOf = item => item.device || "";
     const matching = (name, items) => !q || fuzzyMatch(name, q) ? items : items.filter(item => fuzzyMatch(item.title, q) || fuzzyMatch(item.tag, q));
     for (const p of primes) {
       const items = matching(p.name, p.items);
       if (q && !items.length && !fuzzyMatch(p.name, q)) continue;
-      // Folded or not, an approval that no listed run accounts for still shows.
-      const lead = p.waiting && !p.items.some(item => item.waiting) ? this.stateDot("waiting") : "";
-      this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: `project prime ${lead ? "waiting" : ""}`, items, state: lead ? "" : rollupState([p, ...p.items]), count: items.length || "", tag: `${lead}<span class="row-tag">prime</span>`, q, barOf });
+      if (!q && !items.length) continue;
+      this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: "project prime", items, state: rollupState([p, ...p.items]), count: items.length || "", q, metaOf });
     }
     for (const p of projects) {
       const items = matching(p.name, p.items);
       if (!items.length) continue;
-      this.groupRows(out, { key: `work:${p.name}`, target: { project: p.name }, label: p.name, kind: "project", items, q, barOf });
+      this.groupRows(out, { key: `work:${p.name}`, target: { project: p.name }, label: p.name, kind: "project", items, q, metaOf });
     }
     const loose = matching("Standalone", standalone);
-    if (loose.length) this.groupRows(out, { key: "work-standalone", target: { project: "" }, label: "Standalone", kind: "project standalone", items: loose, q, barOf });
+    if (loose.length) this.groupRows(out, { key: "work-standalone", target: { project: "" }, label: "Standalone", kind: "project standalone", items: loose, q, metaOf });
     for (const name of q ? idleProjects.filter(name => fuzzyMatch(name, q)) : []) {
       out.push(`<div class="row-wrap"><div class="row project quiet" role="button" tabindex="0" data-act="open-idle-project" data-project="${esc(name)}"><span class="lbl">${esc(name)}</span><span class="count">New</span></div></div>`);
     }
   }
 
-  renderByMachine(out, { machines, primes }) {
-    const barOf = item => this.projectBar(item.project);
+  renderByMachine(out, { machines }) {
+    const metaOf = item => item.project || "";
     for (const m of machines) {
       if (!m.items.length) { out.push(this.idleMachineRow(m)); continue; }
-      this.groupRows(out, { key: `machine:${m.device}`, target: { device: m.device }, label: m.device, kind: "machine", items: m.items, count: m.online ? m.items.length : "offline", barOf });
+      this.groupRows(out, { key: `machine:${m.device}`, target: { device: m.device }, label: m.device, kind: "machine", items: m.items, count: m.online ? m.items.length : "offline", metaOf });
     }
-    if (!primes.length) return;
-    const open = this.categoryHeading(out, { key: `machine:${CLUSTER}`, target: { device: CLUSTER }, label: CLUSTER, kind: "machine", count: primes.length, state: rollupState(primes) });
-    if (open) for (const p of primes) {
-      const status = itemState(p);
-      out.push(`<div class="row-wrap"><div class="row conversation nested prime ${status} ${store.state.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="lbl">${esc(p.name)}</span><span class="row-tag">prime</span>${this.projectBar(p.name)}</div></div>`);
+  }
+
+  renderPrimes(out, primes) {
+    if (!primes.length) { out.push(`<div class="side-empty">No primes configured.</div>`); return; }
+    for (const p of primes) {
+      if (p.items.length) {
+        const lead = p.waiting && !p.items.some(item => item.waiting) ? "waiting" : rollupState([p, ...p.items]);
+        this.groupRows(out, { key: `prime:${p.name}`, target: { project: p.name }, label: p.name, kind: "project prime", items: p.items, state: lead, count: p.items.length });
+      } else {
+        const status = itemState(p);
+        out.push(`<div class="row-wrap"><div class="row conversation prime ${status} ${store.state.primePanelAgent === p.name ? "active" : ""}" role="button" tabindex="0" data-act="prime-panel" data-agent="${esc(p.name)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="row-body"><span class="lbl">${esc(p.name)}</span></span></div></div>`);
+      }
+    }
+  }
+
+  renderWorkersRoom(out, workers, roles) {
+    if (!roles.length) { out.push(`<div class="side-empty">No role workers configured.</div>`); return; }
+    const awakeIds = new Set(workers.map(w => w.id));
+    if (workers.length) {
+      out.push(`<div class="sec-head"><div class="sec-label">Active</div></div>`);
+      for (const w of workers) {
+        const status = rollupState(w.items);
+        const latest = w.items.find(item => itemState(item) === status && status) || [...w.items].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
+        const target = latest ? `data-act="session-row" data-id="${esc(latest.id)}" data-pid="${esc(latest.pid)}"` : `data-act="role-details" data-id="${esc(w.id)}"`;
+        out.push(`<div class="row-wrap"><div class="row conversation worker ${status}" role="button" tabindex="0" ${target} title="${esc(latest ? `Latest run: ${latest.title}` : `${w.name}: access, run or stop`)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="row-body"><span class="lbl">${esc(latest?.title || w.name)}</span></span><span class="row-meta">${esc(w.project || "")}</span></div></div>`);
+      }
+    }
+    const sleeping = roles.filter(r => !awakeIds.has(r.id));
+    if (sleeping.length) {
+      if (workers.length) out.push(`<div class="sec-head"><div class="sec-label">Available</div></div>`);
+      for (const r of sleeping) out.push(this.idleRoleRow(r));
     }
   }
 
@@ -1009,24 +1049,12 @@ class PiSidebar extends HTMLElement {
     return state ? `<span class="live-dot" role="img" aria-label="${{ waiting: "Waiting for your answer", streaming: "Running", unread: "Unread reply" }[state]}"></span>` : "";
   }
 
-  /** Awake workers, the same in both views: what each works for and where it runs. One opens its latest run, or its details when it has none. */
-  renderWorkers(out, workers) {
-    if (!workers.length) return;
-    if (!this.categoryHeading(out, { key: "sec:workers", target: { device: CLUSTER }, label: "Workers", kind: "project workers", count: workers.length, state: rollupState(workers.flatMap(w => w.items)) })) return;
-    for (const w of workers) {
-      const status = rollupState(w.items);
-      const latest = w.items.find(item => itemState(item) === status && status) || [...w.items].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
-      const target = latest ? `data-act="session-row" data-id="${esc(latest.id)}" data-pid="${esc(latest.pid)}"` : `data-act="role-details" data-id="${esc(w.id)}"`;
-      out.push(`<div class="row-wrap"><div class="row conversation nested worker ${status}" role="button" tabindex="0" ${target} title="${esc(latest ? `Latest run: ${latest.title}` : `${w.name}: access, run or stop`)}">${this.stateDot(status) || `<span class="live-dot" aria-hidden="true"></span>`}<span class="lbl">${esc(w.name)}</span>${this.lens === "machines" ? this.projectBar(w.project) : `<span class="row-tag">${esc(w.project)}</span>${machineBar(w.host)}`}</div></div>`);
-    }
-  }
-
   idleMachineRow(m) {
     return `<div class="row-wrap"><div class="row machine quiet" role="button" tabindex="0" data-act="machine-history" data-device="${esc(m.device)}" title="Past sessions and sign-ins on ${esc(m.device)}"><span class="lbl">${esc(m.device)}</span><span class="count">${m.online ? m.items.length || "idle" : "offline"}</span></div></div>`;
   }
 
   idleRoleRow(r) {
-    return `<div class="row-wrap"><div class="row role quiet" role="button" tabindex="0" data-act="role-row" data-id="${esc(r.id)}" title="${esc(r.state === "conflict" ? `What is wrong with ${r.name}` : `Run ${r.name} in ${r.project}`)}"><span class="lbl">${esc(r.name)}</span><span class="row-tag">${esc(r.project)}</span></div></div>`;
+    return `<div class="row-wrap"><div class="row role quiet" role="button" tabindex="0" data-act="role-row" data-id="${esc(r.id)}" title="${esc(r.state === "conflict" ? `What is wrong with ${r.name}` : `Run ${r.name} in ${r.project}`)}"><span class="lbl">${esc(r.name)}</span><span class="row-meta">${esc(r.project)}</span></div></div>`;
   }
 
   renderChats(q) {
@@ -1051,24 +1079,31 @@ class PiSidebar extends HTMLElement {
     setHTML(this.querySelector(".chats-list"), out.join(""));
   }
 
-  // Both sides stay rendered; the switch only shows one. A search looks through both.
   renderSides(q) {
-    const side = store.state.sideTab === "chats" ? "chats" : "work";
-    const shown = side === "chats" ? "chats" : this.lens;
-    // Projects and Machines list the same sessions, so a dot only marks what the shown one leaves out.
-    const primeWaiting = (store.state.primes || []).some(p => (p.pendingApprovals || 0) > 0);
-    const needsYou = {
-      projects: (side === "chats" && this.lens === "projects" && (this.workNeedsYou || primeWaiting)) || (side !== "chats" && this.lens === "machines" && this.roleNeedsYou),
-      machines: side === "chats" && this.lens === "machines" && (this.workNeedsYou || primeWaiting),
-      chats: this.chatsNeedYou,
+    const room = this.room || "projects";
+    const titles = { inbox: "Needs you", machines: "Machines", projects: "Projects", primes: "Primes", workers: "Workers", chats: "Chats" };
+    const titleEl = this.querySelector(".rail-room-title");
+    if (titleEl) titleEl.textContent = q ? "Search" : (titles[room] || "Projects");
+    const showChats = room === "chats";
+    this.querySelector(".side-work").hidden = !q && showChats;
+    this.querySelector(".side-chats").hidden = !q && !showChats;
+    const visible = {
+      inbox: true,
+      machines: this.hasMachinesLens,
+      projects: true,
+      primes: this.hasPrimes,
+      workers: this.hasWorkers,
+      chats: true,
     };
-    for (const name of ["work", "chats"]) this.querySelector(`.side-${name}`).hidden = !q && side !== name;
-    this.querySelector(".side-switch").hidden = !!q;
-    for (const button of this.querySelectorAll("[data-side]")) {
-      const on = button.dataset.side === shown;
-      if (button.dataset.side === "machines") button.hidden = !this.hasMachinesLens;
-      button.setAttribute("aria-pressed", String(on));
-      button.classList.toggle("needs-you", !on && !!needsYou[button.dataset.side]);
+    for (const button of this.querySelectorAll(".room-rail [data-side]")) {
+      const id = button.dataset.side;
+      button.hidden = !visible[id];
+      button.setAttribute("aria-pressed", String(!q && id === room));
+    }
+    const badge = this.querySelector(".room-badge");
+    if (badge) {
+      badge.hidden = !this.needsYouCount;
+      badge.textContent = this.needsYouCount > 99 ? "99+" : String(this.needsYouCount || "");
     }
   }
 }
@@ -1198,19 +1233,20 @@ class PiHeader extends HTMLElement {
       : chat ? chat.title
       : primeInfo?.kind === "conversation" ? (node?.title || primeInfo.prime.agent)
       : node ? runTitle(node.title, role) : (s.chatId ? "New chat" : (p ? p.name : "Chat"));
+    const chip = (text, cls = "") => `<span class="hdr-chip${cls ? ` ${cls}` : ""}">${esc(text)}</span>`;
     const archivedLine = archived ? (() => {
-      const sub = archived.project || "";
-      return `<span class="workspace-trigger"><span class="workspace-branch">${esc(archived.device)}</span>${sub ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(sub)}</span>` : ""}<span class="workspace-divider">·</span><span class="archived-badge">History · read-only</span></span>`;
+      const sub = archived.project ? chip(archived.project) : "";
+      return `<span class="workspace-trigger">${chip(archived.device)}${sub}<span class="archived-badge">History · read-only</span></span>`;
     })() : "";
     const remoteLine = !archived && s.remoteSessionId ? (() => {
       const dev = remoteMeta?.device || "Device";
-      const proj = remoteMeta?.project ? `<span class="workspace-divider">·</span><span class="workspace-commit">${esc(remoteMeta.project)}</span>` : "";
+      const proj = remoteMeta?.project ? chip(remoteMeta.project) : "";
       const state = !liveRemote
-        ? `<span class="workspace-divider">·</span><span class="sync-label error">Offline</span>`
+        ? `<span class="sync-label error">Offline</span>`
         : liveRemote.waitingDialog
-          ? `<span class="workspace-divider">·</span><span class="sync-label busy" title="${esc(liveRemote.waitingDialog)}">Waiting on ${esc(dev)}</span>`
-          : `<span class="workspace-divider">·</span><span class="workspace-state">Live</span>`;
-      return `<span class="workspace-trigger"><span class="workspace-branch">${esc(dev)}</span>${proj}${state}</span>`;
+          ? `<span class="sync-label busy" title="${esc(liveRemote.waitingDialog)}">Waiting on ${esc(dev)}</span>`
+          : `<span class="workspace-state">Live</span>`;
+      return `<span class="workspace-trigger">${chip(dev)}${proj}${state}</span>`;
     })() : "";
     const workspace = inProject ? this.sessionContext() : null;
     const branch = workspace ? this.contextLabel(workspace, p) : null;
@@ -1218,14 +1254,14 @@ class PiHeader extends HTMLElement {
     const gitState = gitStateRaw === "clean" || gitStateRaw === "unknown" ? "" : gitStateRaw.replace(/^(?:clean|unknown) · /, "");
     const primeSub = primeInfo
       ? primeInfo.kind === "run"
-        ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(primeInfo.prime.agent)}</span><span class="workspace-divider">·</span><span class="workspace-state">Run</span></span>`
-        : `<span class="workspace-trigger"><span class="workspace-state">Prime</span></span>`
+        ? `<span class="workspace-trigger">${chip("prime", "prime")}${chip(primeInfo.prime.agent)}<span class="workspace-state">Run</span></span>`
+        : `<span class="workspace-trigger">${chip("prime", "prime")}${chip(primeInfo.prime.agent)}</span>`
       : "";
     const workspaceTrigger = archivedLine
       || remoteLine
       || primeSub
-      || (role ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(roleName(role))}</span><span class="workspace-divider">·</span><span class="workspace-state">${esc(role.project)}</span></span>` : "")
-      || (inProject && workspace?.kind === "folder" ? `<span class="workspace-trigger"><span class="workspace-branch">${esc(p.group || p.name)}</span></span>`
+      || (role ? `<span class="workspace-trigger">${chip(roleName(role), "worker")}${role.project ? chip(role.project) : ""}</span>` : "")
+      || (inProject && workspace?.kind === "folder" ? `<span class="workspace-trigger">${chip(p.group || p.name)}</span>`
       : inProject && workspace ? `
         <span class="workspace-trigger">
           <span class="workspace-branch">${esc(branch)}</span>${gitState ? `<span class="workspace-divider">·</span><span class="workspace-state">${esc(gitState)}</span>` : ""}
@@ -1277,8 +1313,14 @@ class PiHeader extends HTMLElement {
       : role && node ? [item("role-details", `About ${esc(roleName(role))}`, `data-id="${esc(role.id)}"`), close("session", node.id)]
       : [];
     const menu = !menuItems.length ? "" : `<div class="bar-menu"><button class="ghost-btn" data-act="conversation-menu" title="More" aria-label="More for ${esc(title)}" aria-haspopup="menu" aria-expanded="${!!this.menuOpen}">${icon("more")}</button>${this.menuOpen ? `<div class="bar-menu-list" role="menu">${menuItems.join("")}</div>` : ""}</div>`;
+    const needsAttn = mobile() && (
+      (s.remoteSessions || []).some(r => r.waiting || r.waitingDialog || s.unread?.[r.id]) ||
+      (s.primes || []).some(p => (p.pendingApprovals || 0) > 0) ||
+      (s.chats || []).some(c => s.unread?.[c.id]) ||
+      Object.keys(s.unread || {}).length > 0
+    );
     setHTML(this, `<header class="bar${panelAct ? " bar-session" : ""}">
-      <button class="hamburger" data-act="sidebar-toggle" title="${sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${sidebarOpen}">${sidebarControl}</button>
+      <button class="hamburger${needsAttn ? " has-attention" : ""}" data-act="sidebar-toggle" title="${sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}" aria-expanded="${sidebarOpen}">${sidebarControl}</button>
       <div class="bar-main"${panelAct}><div class="bar-title"><span>${esc(title)}</span>${titleCaret}</div>${subArea}${operationArea}</div>
       ${resumeBtn}${filesBtn}${menu}
     </header>`);

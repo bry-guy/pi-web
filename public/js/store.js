@@ -46,12 +46,21 @@ function persistOpenTree(openTree) {
 }
 
 const WORK_LENS_STORAGE_KEY = "pi-web:work-lens";
+const SIDE_ROOM_STORAGE_KEY = "pi-web:side-room";
 const SIDE_COLLAPSED_STORAGE_KEY = "pi-web:side-collapsed";
+const VALID_SIDE_ROOMS = new Set(["inbox", "machines", "projects", "primes", "workers", "chats"]);
 function sideCollapsedFromStorage() {
   try { return globalThis.localStorage?.getItem(SIDE_COLLAPSED_STORAGE_KEY) === "true"; } catch { return false; }
 }
 function workLensFromStorage() {
   try { return globalThis.localStorage?.getItem(WORK_LENS_STORAGE_KEY) === "machines" ? "machines" : "projects"; } catch { return "projects"; }
+}
+function sideRoomFromStorage() {
+  try {
+    const saved = globalThis.localStorage?.getItem(SIDE_ROOM_STORAGE_KEY);
+    if (saved && VALID_SIDE_ROOMS.has(saved)) return saved;
+  } catch { /* storage is optional */ }
+  return workLensFromStorage();
 }
 
 export const UNREAD_STORAGE_KEY = "pi-web:unread";
@@ -164,6 +173,7 @@ export const store = {
     newPanel: null,          // { project, target } while New is open
     browsePanel: null,
     sideTab: "work",         // the sidebar side shown: "work" | "chats"
+    sideRoom: sideRoomFromStorage(), // inbox | machines | projects | primes | workers | chats
     workLens: workLensFromStorage(), // how "work" is grouped: "projects" | "machines"
     rolePanel: null,         // id of the role whose panel is open
     machinePanel: null,      // { device, tab?: "history"|"spawn" }
@@ -198,9 +208,18 @@ export const store = {
     Object.assign(this.state, typeof patch === "function" ? patch(this.state) : patch);
     this.notify("state");
   },
+  setSideRoom(room) {
+    const next = VALID_SIDE_ROOMS.has(room) ? room : "projects";
+    try { globalThis.localStorage?.setItem(SIDE_ROOM_STORAGE_KEY, next); } catch { /* storage is optional */ }
+    const patch = { sideRoom: next, sideTab: next === "chats" ? "chats" : "work", sideCategory: null };
+    if (next === "machines" || next === "projects") {
+      try { globalThis.localStorage?.setItem(WORK_LENS_STORAGE_KEY, next); } catch { /* storage is optional */ }
+      patch.workLens = next;
+    }
+    this.set(patch);
+  },
   setWorkLens(lens) {
-    try { globalThis.localStorage?.setItem(WORK_LENS_STORAGE_KEY, lens); } catch { /* storage is optional */ }
-    this.set({ sideTab: "work", workLens: lens, sideCategory: null });
+    this.setSideRoom(lens === "machines" ? "machines" : "projects");
   },
   setSideCollapsed(collapsed) {
     try { globalThis.localStorage?.setItem(SIDE_COLLAPSED_STORAGE_KEY, String(collapsed)); } catch { /* storage is optional */ }
