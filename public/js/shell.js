@@ -817,7 +817,7 @@ class PiSidebar extends HTMLElement {
           <div class="room-group">${rooms.slice(3).map(roomBtn).join("")}</div>
           <div class="room-spacer" aria-hidden="true"></div>
           <div class="room-util">
-            <button type="button" class="room-btn" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}</button>
+            <button type="button" class="room-btn" data-act="settings" title="Settings" aria-label="Settings">${icon("settings")}<span class="room-util-label">Settings</span></button>
           </div>
         </nav>
         <div class="rail-pane">
