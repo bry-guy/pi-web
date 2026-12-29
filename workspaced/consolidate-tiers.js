@@ -1,9 +1,7 @@
 export const CONSOLIDATE_TIERS = {
+  // Many small background calls: a cheap metered model first, and nothing on the Google subscription.
   notary: [
-    { provider: "google-ai-ultra", model: "gemini-helium" },
-    { provider: "google-ai-ultra", model: "gemini-4-hydrogen" },
-    { provider: "antigravity", model: "gemini-helium" },
-    { provider: "antigravity", model: "gemini-4-hydrogen" },
+    { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
     { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
@@ -33,6 +31,16 @@ export const CONSOLIDATE_TIERS = {
 
 export const TIER_THINKING = { main: "medium", advisor: "xhigh", subagent: "xhigh", notary: "off" };
 export const TIER_ADJUSTABLE = { main: ["off", "low", "medium", "high", "xhigh"] };
+
+// OpenRouter models sent to the cheapest host first (it still falls back to others). By default OpenRouter also weighs
+// speed and reliability, and the hosts' prices for one model differ many times over.
+const CHEAPEST_HOST = new Set(["openrouter/deepseek/deepseek-v4.1-flash-1214"]);
+
+/** The pi model with its OpenRouter host preference, if it has one here. A preference already set on the model wins. */
+export function withHostPreference(model) {
+  if (!CHEAPEST_HOST.has(`${model.provider}/${model.id}`)) return model;
+  return { ...model, compat: { ...model.compat, openRouterRouting: { sort: "price", ...model.compat?.openRouterRouting } } };
+}
 
 const ALLOWANCE_RE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|credit balance|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
 const RATE_LIMIT_RE = /\b429\b|rate.?limit/i;

@@ -1,5 +1,5 @@
 // The one list of model logins an OpenShell sandbox can use. Workers and the memory consolidator give pi a marker as
-// the access token; placeholderFetch swaps it for the gateway's placeholder, which the gateway's proxy swaps for the
+// the access token or API key; placeholderFetch swaps it for the gateway's placeholder, which the gateway's proxy swaps for the
 // real token. The gateway rewrites only a header that is exactly `Bearer <placeholder>`.
 import { readFileSync } from "node:fs";
 
@@ -12,6 +12,7 @@ export const SANDBOX_MODELS = [
   { id: "google-ai-ultra", mark: "ya29.openshell-google-ai-ultra", envVar: "OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" },
   // PI_CODEX_ACCOUNT_ID is the real account; it is an identifier, not a credential.
   { id: "openai-codex", mark: codexMark, envVar: "OPENSHELL_OPENAI_CODEX_PLACEHOLDER", headers: env => ({ [CODEX_ACCOUNT_HEADER]: env.PI_CODEX_ACCOUNT_ID }) },
+  { id: "openrouter", mark: "openshell-openrouter", envVar: "OPENSHELL_OPENROUTER_PLACEHOLDER", apiKey: true },
 ];
 
 /** Provider id → current placeholder. Read per use: a running process keeps the placeholder version it started with, so workspaced rewrites the files after each new login. */
@@ -34,7 +35,7 @@ export function sandboxPlaceholders(env = process.env) {
 /** auth.json for those providers: markers only, so nothing real is stored in the sandbox. */
 export function sandboxModelAuthFor(providers = ["anthropic"]) {
   return Object.fromEntries(SANDBOX_MODELS.filter(m => providers.includes(m.id))
-    .map(m => [m.id, { type: "oauth", access: m.mark, refresh: "refreshed-by-pi-web", expires: 4102444800000 }]));
+    .map(m => [m.id, m.apiKey ? { type: "api_key", key: m.mark } : { type: "oauth", access: m.mark, refresh: "refreshed-by-pi-web", expires: 4102444800000 }]));
 }
 
 export function placeholderFetch(fetch, env = process.env) {

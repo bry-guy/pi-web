@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { createCooldownTracker, resolveConsolidateCandidates } from "./consolidate-tiers.js";
-import { DEFAULT_GRANT, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER } from "./grants.js";
+import { DEFAULT_GRANT, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER } from "./grants.js";
 import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
 // Workers as NVIDIA OpenShell sandboxes (CLI 0.1.10), driven through the `openshell` CLI. A sandbox
@@ -24,7 +24,8 @@ const AGY = "/usr/local/bin/agy";
 const AGY_MODEL_PROVIDER = "agy-google";
 
 // Gateway model providers workspaced feeds from model auth. Each provider is tracked independently so
-// an expired Anthropic login never blocks Google AI Ultra (and vice versa).
+// an expired Anthropic login never blocks Google AI Ultra (and vice versa). An external one is not fed: the deployer
+// stores its key on the gateway (profile workspaced/pi-web-openrouter.yaml), and workspaced only looks whether it is there.
 export const FED_MODEL_PROVIDERS = [
   {
     authKey: "anthropic",
@@ -54,6 +55,16 @@ export const FED_MODEL_PROVIDERS = [
     profileFile: fileURLToPath(new URL("./pi-web-openai-codex.yaml", import.meta.url)),
     policyKey: "openai-codex",
     host: "chatgpt.com",
+    port: 443,
+  },
+  {
+    authKey: "openrouter",
+    label: "OpenRouter",
+    provider: OPENROUTER_MODEL_PROVIDER,
+    envVar: "OPENSHELL_OPENROUTER_PLACEHOLDER",
+    external: true,
+    policyKey: "openrouter",
+    host: "openrouter.ai",
     port: 443,
   },
 ];
@@ -517,7 +528,7 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
   // Stores all valid access tokens on the gateway independently; true when any changed.
   async function feed() {
     const parsed = parseModelAuth();
-    const checks = FED_MODEL_PROVIDERS.map(entry => ({ entry, ...accessTokenFor(entry, parsed) }));
+    const checks = FED_MODEL_PROVIDERS.filter(p => !p.external).map(entry => ({ entry, ...accessTokenFor(entry, parsed) }));
     const anyPresent = checks.some(c => c.present);
     if (!anyPresent) {
       if (!noLoginLogged) {
@@ -585,7 +596,19 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
     return attempt;
   }
   const tick = () => feedAttempt().then(changed => changed || serial(() => reconcile().catch(refreshFailed)));
-  if (reconcileMs) setInterval(tick, reconcileMs).unref?.();
+  // Picks up an external provider the deployer added since: its sandboxes then count as outdated and are recreated.
+  async function findExternal() {
+    for (const p of FED_MODEL_PROVIDERS) {
+      const st = providerState[p.authKey];
+      if (!p.external || st.providerExists || !await succeeds(["provider", "get", p.provider])) continue;
+      st.providerExists = true;
+      log(`workspaced: OpenShell gateway has the ${p.label} key`);
+    }
+  }
+  if (reconcileMs) {
+    findExternal();
+    setInterval(() => { findExternal(); tick(); }, reconcileMs).unref?.();
+  }
   // Before a worker is created or woken: if the gateway may lack the current login, feed now, waiting at most feedWaitMs.
   async function feedFirst(name) {
     const anyFed = FED_MODEL_PROVIDERS.some(p => providerState[p.authKey].fed !== null);
@@ -595,7 +618,8 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
   async function probeGatewayProviders() {
     for (const p of FED_MODEL_PROVIDERS) {
       const st = providerState[p.authKey];
-      if (st.fed === null && !st.providerExists) {
+      // An external provider is asked for every time: naming one that was deleted since would fail the sandbox's create.
+      if (p.external || (st.fed === null && !st.providerExists)) {
         st.providerExists = await succeeds(["provider", "get", p.provider]);
       }
     }

@@ -922,3 +922,47 @@ test("google-ai-ultra feeds independently when Anthropic is expired and flags ex
   ]);
   assert.equal(cli.policies[0].network_policies.anthropic, undefined);
 });
+
+test("an OpenRouter key the deployer put on the gateway is attached, never fed, and never required", async () => {
+  const file = new URL("../workspaced/pi-web-openrouter.yaml", import.meta.url);
+  const profile = YAML.parse(readFileSync(file, "utf8"));
+  assert.equal(profile.id, "pi-web-openrouter");
+  assert.deepEqual(profile.credentials[0].env_vars, ["OPENSHELL_OPENROUTER_PLACEHOLDER"]);
+  assert.throws(() => parseGrants(JSON.stringify({ default: { anyProject: true }, g: { anyProject: true, provider: "openshell", providers: ["pi-web-openrouter"] } })), /pi-web-openrouter is attached by workspaced/);
+
+  const created = cli => cli.calls.filter(a => a[0] === "sandbox" && a[1] === "create").map(a => a.flatMap((v, i) => v === "--provider" ? [a[i + 1]] : []));
+  const cli = fakeCli();
+  const provider = openshellProvider({ kube: fakeKube(), config: CONFIG, grants: () => GRANTS, exec: cli.exec, log: () => {}, reconcileMs: 0, pollMs: 1 });
+  await provider.setModelAuth(modelAuth(TOKEN_A));
+  await provider.settled();
+  // Not on the gateway: the sandbox is what it was without OpenRouter.
+  await provider.create({ name: "before", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli), [["pi-web-anthropic"]]);
+  assert.deepEqual(Object.keys(cli.policies[0].network_policies).filter(k => !k.startsWith("egress")), ["anthropic"]);
+
+  // The deployer adds it: new sandboxes get it, and the older one is outdated (recreated on its disk when idle).
+  cli.gateway.providers.set("pi-web-openrouter", "deployer-key");
+  await provider.create({ name: "after", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli)[1], ["pi-web-anthropic", "pi-web-openrouter"]);
+  assert.deepEqual(cli.policies[1].network_policies.openrouter.endpoints, [{ protocol: "rest", enforcement: "enforce", host: "openrouter.ai", port: 443, access: "read-write" }]);
+  assert.match(cli.calls.at(-1)[10], /"openrouter":"%s"/, "its placeholder goes into the worker's file");
+  assert.deepEqual(Object.fromEntries((await provider.list()).map(w => [w.name, w.outdated])), { before: true, after: false });
+  assert.ok(!cli.calls.some(a => a[0] === "provider" && a[1] !== "get" && a.includes("pi-web-openrouter")), "workspaced only looks");
+
+  // Deleted again: the next sandbox is created without it instead of failing.
+  cli.gateway.providers.delete("pi-web-openrouter");
+  await provider.create({ name: "later", repository: null, grant: GRANTS.sandboxed });
+  assert.deepEqual(created(cli)[2], ["pi-web-anthropic"]);
+});
+
+test("workspaced finds a new OpenRouter key on its own timer, without a sandbox being created", async () => {
+  const logs = [];
+  const cli = fakeCli([sandbox("agent", "Ready", { "pi-web-spec": sandboxSpec("img@sha256:abc", GRANTS.sandboxed) })]);
+  const provider = openshellProvider({ kube: fakeKube(), config: CONFIG, grants: () => GRANTS, exec: cli.exec, log: m => logs.push(m), reconcileMs: 10 });
+  assert.equal((await provider.list())[0].outdated, false);
+  cli.gateway.providers.set("pi-web-openrouter", "deployer-key");
+  const deadline = Date.now() + 5_000;
+  while (!logs.length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(logs, ["workspaced: OpenShell gateway has the OpenRouter key"]);
+  assert.equal((await provider.list())[0].outdated, true);
+});

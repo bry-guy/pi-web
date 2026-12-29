@@ -4,11 +4,13 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import {
   CONSOLIDATE_TIERS,
   TIER_ADJUSTABLE,
   TIER_THINKING,
   classifyProviderError,
+  withHostPreference,
 } from "../../workspaced/consolidate-tiers.js";
 
 const LADDER_HOURS = [1, 5, 24, 72, 168];
@@ -100,6 +102,13 @@ export default function modelTiersExtension(pi) {
     },
     reportSuccess: (provider, model) => recordSuccess(file(), `${provider}/${model}`),
     isCooling: (provider, model) => coolingUntil(readCooldowns(file()), `${provider}/${model}`) > Date.now(),
+  });
+
+  // Pi looks a routed model up again, so a host preference set in route() would be lost; it is added on the way out.
+  const completions = openAICompletionsApi();
+  pi.registerProvider("openrouter", {
+    api: "openai-completions",
+    streamSimple: (model, context, options) => completions.streamSimple(withHostPreference(model), context, options),
   });
 
   for (const [id, order] of Object.entries(CONSOLIDATE_TIERS)) {
