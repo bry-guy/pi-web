@@ -756,6 +756,7 @@ export function openshellProvider({ kube, config, grants = null, exec = promisif
             consolidateCooldowns.recordFailure(attempt.provider, attempt.model, attempt.message || "", attempt.status || 0);
           }
         }
+        if (result.error) throw httpError(result.error, 502, "consolidate_failed");
         if (result.provider && result.model) {
           consolidateCooldowns.recordSuccess(result.provider, result.model);
         }

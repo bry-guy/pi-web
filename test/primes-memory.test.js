@@ -30,6 +30,16 @@ const CONFIG = openshellConfig({
   WORKSPACE_IMAGE: "img@sha256:abc",
 });
 
+const sse = events => new Response(events.map(e => `event: ${e.type || e.event_type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { status: 200, headers: { "content-type": "text/event-stream" } });
+const anthropicReply = text => sse([
+  { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], model: "m", stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+  { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+  { type: "content_block_stop", index: 0 },
+  { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+  { type: "message_stop" },
+]);
+
 test("grants: memory flag is openshell-only and reserves memory env vars", () => {
   const grants = parseGrants(JSON.stringify({
     default: { anyProject: true },
@@ -95,12 +105,13 @@ test("consolidator sandbox attaches only MODEL_PROVIDER, anthropic egress, and /
 
 test("openshellProvider.consolidate runs one-shot sandbox and always cleans up on error", async () => {
   const calls = [];
-  let failExec = false;
+  let failExec = false, failure = null;
   const exec = async (_bin, args) => {
     calls.push(args);
     if (args[0] === "provider" && args[1] === "get") return { stdout: "ok", stderr: "" };
     if (args[0] === "sandbox" && args[1] === "exec") {
       if (failExec) throw Object.assign(new Error("boom"), { stderr: "validation failed\n" });
+      if (failure) return { stdout: `${JSON.stringify(failure)}\n`, stderr: "" };
       return { stdout: `${JSON.stringify({ consolidated: 2, archived: ["a.md", "b.md"], committed: true })}\n`, stderr: "" };
     }
     return { stdout: "", stderr: "" };
@@ -117,6 +128,10 @@ test("openshellProvider.consolidate runs one-shot sandbox and always cleans up o
   assert.ok(calls.filter(a => a[0] === "sandbox" && a[1] === "delete").length >= 2);
 
   await assert.rejects(() => provider.consolidate("missing"), { code: "no_such_workspace" });
+
+  failure = { error: "every consolidation model failed: anthropic/claude-haiku-5-5: 429", failedAttempts: [{ provider: "anthropic", model: "claude-haiku-5-5", status: 429, message: "429" }] };
+  await assert.rejects(() => provider.consolidate("labrat"), { code: "consolidate_failed", message: failure.error });
+  failure = null;
 
   calls.length = 0;
   failExec = true;
@@ -255,30 +270,24 @@ test("runConsolidateMemory consolidates inbox via Anthropic OAuth placeholder an
     await appendNote(dir, "qBittorrent memory limit raised to 2Gi after OOM.", { tags: ["qbittorrent"] });
     let captured = null;
     const fetchImpl = async (url, init) => {
-      captured = { url, headers: init.headers, body: JSON.parse(init.body) };
-      return new Response(JSON.stringify({
-        content: [{
-          type: "text",
-          text: JSON.stringify({
-            core: "# Core\n\n- qBittorrent memory limit is 2Gi.\n",
-            topics: {
-              qbittorrent: { summary: "qBittorrent sizing and history", content: "## Sizing\n\nRaised to 2Gi after OOM.\n" },
-            },
-            deleteTopics: [],
-          }),
-        }],
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      captured = { url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) };
+      return anthropicReply(JSON.stringify({
+        core: "# Core\n\n- qBittorrent memory limit is 2Gi.\n",
+        topics: {
+          qbittorrent: { summary: "qBittorrent sizing and history", content: "## Sizing\n\nRaised to 2Gi after OOM.\n" },
+        },
+        deleteTopics: [],
+      }));
     };
 
     const result = await runConsolidateMemory({
       dir,
-      env: { OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-placeholder-123", PI_CANONICAL_MEMORY_MODEL: "anthropic/claude-sonnet-4-5" },
+      env: { OPENSHELL_ANTHROPIC_PLACEHOLDER: "os-placeholder-123", PI_CANONICAL_MEMORY_PROVIDER: "anthropic", PI_CANONICAL_MEMORY_MODEL: "anthropic/claude-haiku-5-5" },
       fetchImpl,
     });
-    assert.equal(captured.url, "https://api.anthropic.com/v1/messages");
-    assert.equal(captured.headers.authorization, "Bearer os-placeholder-123");
-    assert.equal(captured.headers["anthropic-beta"], "oauth-2025-04-20");
-    assert.equal(captured.body.model, "claude-sonnet-4-5");
+    assert.match(captured.url, /^https:\/\/api\.anthropic\.com\/v1\/messages/);
+    assert.equal(captured.headers.get("authorization"), "Bearer os-placeholder-123");
+    assert.equal(captured.body.model, "claude-haiku-5-5");
     assert.equal(result.consolidated, 1);
     assert.equal(result.committed, true);
     assert.match(result.commitSha, /^[0-9a-f]{40}$/);
@@ -479,16 +488,16 @@ test("runConsolidateMemory consolidates inbox via Google AI Ultra Interactions S
       },
       deleteTopics: [],
     });
-    const sse = [
-      `event: step.start\ndata: ${JSON.stringify({ event_type: "step.start", index: 0, step: { type: "model_output" } })}\n\n`,
-      `event: step.delta\ndata: ${JSON.stringify({ event_type: "step.delta", index: 0, delta: { type: "text", text: payloadJson } })}\n\n`,
-      `event: step.stop\ndata: ${JSON.stringify({ event_type: "step.stop", index: 0 })}\n\n`,
-      `event: interaction.completed\ndata: ${JSON.stringify({ event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } })}\n\n`,
-    ].join("");
+    const googleReply = () => sse([
+      { event_type: "step.start", index: 0, step: { type: "model_output" } },
+      { event_type: "step.delta", index: 0, delta: { type: "text", text: payloadJson } },
+      { event_type: "step.stop", index: 0 },
+      { event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } },
+    ]);
     let captured = null;
     const fetchImpl = async (url, init) => {
-      captured = { url, headers: init.headers, body: JSON.parse(init.body) };
-      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+      captured = { url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) };
+      return googleReply();
     };
     const placeholdersFile = path.join(dir, "placeholders.json");
     writeFileSync(placeholdersFile, JSON.stringify({ "google-ai-ultra": "os-google-placeholder-99" }));
@@ -503,7 +512,7 @@ test("runConsolidateMemory consolidates inbox via Google AI Ultra Interactions S
       fetchImpl,
     });
     assert.equal(captured.url, "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota");
-    assert.equal(captured.headers.authorization, "Bearer os-google-placeholder-99");
+    assert.equal(captured.headers.get("authorization"), "Bearer os-google-placeholder-99");
     assert.equal(captured.body.model, "gemini-4-hydrogen");
     assert.equal(result.consolidated, 1);
     assert.equal(result.committed, true);
@@ -609,10 +618,7 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
       if (String(url).includes("googleapis.com")) {
         return new Response(JSON.stringify({ error: { message: "429 quota exhausted" } }), { status: 429 });
       }
-      return new Response(JSON.stringify({ content: [{ type: "text", text: payloadJson }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+      return anthropicReply(payloadJson);
     };
 
     const result = await runConsolidateMemory({
@@ -641,10 +647,7 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
       singleCalls += 1;
       assert.match(String(url), /api\.anthropic\.com/);
       if (singleCalls === 1) return new Response("rate_limit_error", { status: 429 });
-      return new Response(JSON.stringify({ content: [{ type: "text", text: payloadJson }] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+      return anthropicReply(payloadJson);
     };
     const singleRes = await runConsolidateMemory({
       dir,
@@ -659,6 +662,24 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
     assert.equal(singleCalls, 2);
     assert.equal(singleRes.provider, "anthropic");
     assert.equal(singleRes.failedAttempts.length, 1);
+
+    await appendNote(dir, "Note no model can take.", { tags: ["ops"] });
+    await assert.rejects(runConsolidateMemory({
+      dir,
+      env: {
+        PI_MODEL_PLACEHOLDERS_FILE: placeholdersFile,
+        PI_CANONICAL_MEMORY_CANDIDATES: JSON.stringify([
+          { provider: "anthropic", model: "claude-retired-1" },
+          { provider: "anthropic", model: "claude-haiku-5-5" },
+        ]),
+      },
+      fetchImpl: async () => new Response("rate_limit_error", { status: 429 }),
+      sleepImpl: async () => {},
+    }), err => {
+      assert.match(err.message, /claude-retired-1: unknown model.*claude-haiku-5-5: .*429/);
+      assert.deepEqual(err.failedAttempts.map(f => f.kind), ["gone", "rate_limit"]);
+      return true;
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

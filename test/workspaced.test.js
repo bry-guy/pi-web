@@ -926,7 +926,9 @@ test("OpenShell project sandboxes serve PI_PROJECTS_DIR while interactive non-Op
 });
 
 test("an OpenShell sandbox worker gets a marker login file in place of the link, and the shim swaps the marker for the placeholder", async () => {
-  const { copyModelAuth, SANDBOX_MODEL_AUTH } = await import("../server/index.js");
+  const { copyModelAuth } = await import("../server/index.js");
+  const { sandboxModelAuthFor } = await import("../server/sandbox-models.js");
+  const SANDBOX_MODEL_AUTH = sandboxModelAuthFor(["anthropic"]);
   const dir = mkdtempSync(path.join(tmpdir(), "sandbox-auth-"));
   const shared = path.join(dir, "shared.json");
   writeFileSync(shared, '{"real":1}');
@@ -960,7 +962,9 @@ test("an OpenShell sandbox worker gets a marker login file in place of the link,
 });
 
 test("OpenShell sandbox writes only fed provider markers and swaps Google AI Ultra placeholder from JSON file", async () => {
-  const { copyModelAuth, SANDBOX_MODEL_MARKERS, sandboxModelAuthFor } = await import("../server/index.js");
+  const { copyModelAuth } = await import("../server/index.js");
+  const { SANDBOX_MODELS, sandboxModelAuthFor } = await import("../server/sandbox-models.js");
+  const SANDBOX_MODEL_MARKERS = Object.fromEntries(SANDBOX_MODELS.map(m => [m.id, m.mark]));
   const dir = mkdtempSync(path.join(tmpdir(), "sandbox-auth-multi-"));
   const placeholdersFile = path.join(dir, "openshell-placeholders.json");
   writeFileSync(placeholdersFile, JSON.stringify({ "google-ai-ultra": "openshell:resolve:env:v1_OPENSHELL_GOOGLE_AI_ULTRA_PLACEHOLDER" }));
