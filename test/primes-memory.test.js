@@ -691,7 +691,7 @@ test("runConsolidateMemory fails over across providers in tier mode and retries 
 test("every consolidation falls through to the other signed-in subscriptions, expired logins last", () => {
   const keys = opts => resolveConsolidateCandidates(opts).map(c => `${c.provider}/${c.model}`);
   const all = ["anthropic", "google-ai-ultra", "openai-codex", "openrouter", "google"];
-  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 4), ["anthropic/claude-opus-5-5", "openrouter/deepseek/deepseek-v4.1-flash-1214", "google/gemini-3.5-flash-lite", "anthropic/claude-haiku-5-5"]);
+  assert.deepEqual(keys({ modelName: "anthropic/claude-opus-5-5", availableProviders: all }).slice(0, 4), ["anthropic/claude-opus-5-5", "google/gemini-3.5-flash-lite", "openrouter/deepseek/deepseek-v4.1-flash-1214", "anthropic/claude-haiku-5-5"]);
   assert.equal(keys({ modelName: "gemini-3.5-flash-lite", availableProviders: all })[0], "google/gemini-3.5-flash-lite", "the metered API, not Ultra");
   assert.equal(keys({ modelName: "gemini-helium", availableProviders: all })[0], "google-ai-ultra/gemini-helium");
   assert.ok(keys({ modelName: "tier/main", availableProviders: all }).includes("openai-codex/gpt-6-luna"));

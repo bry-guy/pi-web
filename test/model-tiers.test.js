@@ -91,7 +91,7 @@ test("model-tiers extension routes in priority order, respects agy sign-in, and 
   }
 });
 
-test("tier/notary runs DeepSeek on OpenRouter's cheapest host, then the Gemini API, then Haiku, and never on the Google subscription", async () => {
+test("tier/notary runs Gemini Flash-Lite on the Gemini API, then DeepSeek on OpenRouter's cheapest host, then Haiku, and never on the Google subscription", async () => {
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-model-tiers-notary-"));
   const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -111,18 +111,18 @@ test("tier/notary runs DeepSeek on OpenRouter's cheapest host, then the Gemini A
       const { model, thinkingLevel } = notary.route({ reason: "initial", thinkingLevel: "high" }, { modelRegistry: registry });
       return [`${model.provider}/${model.id}`, thinkingLevel];
     };
-    assert.deepEqual(route(makeRegistry(catalog)), ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"]);
+    assert.deepEqual(route(makeRegistry(catalog)), ["google/gemini-3.5-flash-lite", "off"]);
     // A key that is not on the gateway is no login in the worker, so the next model runs.
     assert.deepEqual(route(makeRegistry(catalog, new Set([...subscriptions, "google"]))), ["google/gemini-3.5-flash-lite", "off"]);
     assert.deepEqual(route(makeRegistry(catalog, new Set([...subscriptions, "openrouter"]))), ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"]);
     assert.deepEqual(route(makeRegistry(catalog, new Set(subscriptions))), ["anthropic/claude-haiku-5-5", "off"]);
-    // Out of credit on one, then a revoked key on the other.
-    handlers.get("message_end")({
-      message: { role: "assistant", provider: deepseek.provider, model: deepseek.id, stopReason: "error", errorMessage: "402 Insufficient credits" },
-    }, { model: { provider: "tier", id: "notary" }, modelRegistry: makeRegistry(catalog) });
-    assert.deepEqual(route(makeRegistry(catalog)), ["google/gemini-3.5-flash-lite", "off"]);
+    // A revoked key on the first, then out of credit on the second.
     handlers.get("message_end")({
       message: { role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", stopReason: "error", errorMessage: "400 API key not valid. Please pass a valid API key." },
+    }, { model: { provider: "tier", id: "notary" }, modelRegistry: makeRegistry(catalog) });
+    assert.deepEqual(route(makeRegistry(catalog)), ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"]);
+    handlers.get("message_end")({
+      message: { role: "assistant", provider: deepseek.provider, model: deepseek.id, stopReason: "error", errorMessage: "402 Insufficient credits" },
     }, { model: { provider: "tier", id: "notary" }, modelRegistry: makeRegistry(catalog) });
     assert.deepEqual(route(makeRegistry(catalog)), ["anthropic/claude-haiku-5-5", "off"]);
 
