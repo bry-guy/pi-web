@@ -318,7 +318,7 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
   };
   // Off unless it has its own token or Prime Switchboard DMs are enabled.
   const dms = (env.WORKSPACED_DM_TOKEN || primeDmHub?.enabled)
-    ? createWorkerDms({ provider, lifecycle, token: env.WORKSPACED_DM_TOKEN || "", primeDmHub })
+    ? createWorkerDms({ provider, lifecycle, token: env.WORKSPACED_DM_TOKEN || "", primeDmHub, primeBrief: name => primes?.brief(name) || "" })
     : null;
   return { app, dms, primeDmHub, provider: raw, modelAuth, refreshGrants };
 }

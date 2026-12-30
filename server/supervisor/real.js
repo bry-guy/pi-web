@@ -9,7 +9,7 @@ import { exportSyncEnvironment, loadBindings, loadConfig, prepareSessionVisibili
 import { commandInfo, parseSlashCommand } from "../commands.js";
 import { activityFromEntry, activityFromToolResult, normalizeActivity } from "../activity.js";
 import { SubagentActivityStore } from "../subagent-activity.js";
-import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, MODEL_TIERS_EXTENSION, PRIME_DM_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
+import { AGY_SIGN_IN_EXTENSION, FOLLOW_UP_EXTENSION, MODEL_TIERS_EXTENSION, PRIME_DM_EXTENSION, PRIME_BRIEF_EXTENSION, PiConfiguration, WEB_SUBAGENT_EXTENSION, isAntigravityBridgeSource, publicError, sourceOf, updatePackages } from "../pi-configuration.js";
 import { PRIME_SESSION } from "../follow-ups.js";
 import { GitHubClient } from "../github.js";
 import { findProjectByWorkspace } from "../lifecycle.js";
@@ -361,7 +361,7 @@ export class RealSupervisor {
       const prime = (sessionManager.getEntries?.() || []).some(entry => entry.type === "custom" && entry.customType === PRIME_SESSION);
       const primeDm = Boolean(process.env.PI_PRIME_DM_URL && process.env.PI_PRIME_DM_TOKEN);
       const bridge = !!this.antigravityBridge;
-      const extensionPaths = [WEB_SUBAGENT_EXTENSION, MODEL_TIERS_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(primeDm ? [PRIME_DM_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
+      const extensionPaths = [WEB_SUBAGENT_EXTENSION, MODEL_TIERS_EXTENSION, ...(prime ? [FOLLOW_UP_EXTENSION] : []), ...(primeDm ? [PRIME_DM_EXTENSION, PRIME_BRIEF_EXTENSION] : []), ...(bridge ? [AGY_SIGN_IN_EXTENSION] : []), ...(syncExtensionPath ? [syncExtensionPath] : [])];
       const resolved = await this.piConfiguration.resolve();
       const configuredPackages = Array.isArray(resolved.settings?.packages) ? resolved.settings.packages : [];
       await this.updatePackages();

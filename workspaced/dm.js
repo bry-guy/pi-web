@@ -100,7 +100,7 @@ export function createPrimeDeliverer({ provider, lifecycle, fetchImpl = upstream
 }
 
 export function createWorkerDms({
-  provider, lifecycle, token = "", primeDmHub = null, fetchImpl = upstreamFetch, log = console.log,
+  provider, lifecycle, token = "", primeDmHub = null, primeBrief = () => "", fetchImpl = upstreamFetch, log = console.log,
   timeoutMs = 15_000, perMinute = 30, now = Date.now,
 }) {
   const hasWorkerToken = Boolean(token);
@@ -170,6 +170,7 @@ export function createWorkerDms({
       c.set("primeName", primeName);
       await next();
     });
+    app.get("/v1/prime-dm/brief", c => c.json({ brief: primeBrief(c.get("primeName")) }));
     app.get("/v1/prime-dm/peers", c => c.json(primeDmHub.listPeers(c.get("primeName"))));
     app.post("/v1/prime-dm/send", bodyLimit({ maxSize: MAX_BODY_BYTES, onError: c => c.json({ error: "too_large" }, 413) }), async c => {
       const body = await c.req.json().catch(() => null);
