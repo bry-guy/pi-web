@@ -1,8 +1,8 @@
 export const CONSOLIDATE_TIERS = {
   // Many small background calls: cheap metered models first, and nothing on the Google subscription.
   notary: [
-    { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214" },
     { provider: "google", model: "gemini-3.5-flash-lite" },
+    { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash-1214" },
     { provider: "anthropic", model: "claude-haiku-5-5" },
     { provider: "openai-codex", model: "gpt-6-luna" },
     { provider: "anthropic", model: "claude-sonnet-5-5" },
