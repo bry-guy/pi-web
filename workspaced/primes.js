@@ -140,13 +140,13 @@ export function loadPrimeDir(primeDir, folderName, opts = {}) {
 /** Loads all primes from `dir` with stat-based reload at most every `checkMs`. */
 export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, now = Date.now, getPermissionCatalog = null, serviceUrls = null } = {}) {
   let checked = -Infinity;
-  let state = { sig: null, primes: {}, grants: {}, error: null };
+  let state = { sig: null, primes: {}, grants: {}, briefs: {}, error: null };
 
   function load() {
     if (!dir) return;
     try {
       if (!existsSync(dir)) {
-        if (state.sig !== "missing") state = { sig: "missing", primes: {}, grants: {}, error: null };
+        if (state.sig !== "missing") state = { sig: "missing", primes: {}, grants: {}, briefs: {}, error: null };
         return;
       }
       const catalogState = typeof getPermissionCatalog === "function" ? getPermissionCatalog() : null;
@@ -159,6 +159,7 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
       const parseOpts = { permissionCatalog: catalog, serviceUrls };
       const primes = {};
       const grants = {};
+      const briefs = {};
       const dirs = readdirSync(dir, { withFileTypes: true })
         .filter(d => !d.name.startsWith("."))
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -172,13 +173,14 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
           const loaded = loadPrimeDir(full, entry.name, parseOpts);
           primes[loaded.prime.name] = loaded.prime;
           grants[loaded.prime.name] = loaded.grant;
+          if (loaded.prime.hasBrief) briefs[loaded.prime.name] = readFileSync(path.join(full, "brief.md"), "utf8");
         } else if (st.isFile() && entry.name.includes("__")) {
           const parts = entry.name.split("__");
           const primeKey = parts[0];
           if (!flat.has(primeKey)) flat.set(primeKey, { primeYamlText: null, hasBrief: false, workflows: [] });
           const bucket = flat.get(primeKey);
           if (parts.length === 2 && parts[1] === "prime.yaml") bucket.primeYamlText = readFileSync(full, "utf8");
-          else if (parts.length === 2 && parts[1] === "brief.md") bucket.hasBrief = true;
+          else if (parts.length === 2 && parts[1] === "brief.md") { bucket.hasBrief = true; bucket.brief = readFileSync(full, "utf8"); }
           else if (parts.length === 3 && parts[1] === "workflows" && /\.(?:ya?ml)$/i.test(parts[2])) {
             const rawWf = YAML.parse(readFileSync(full, "utf8")) || {};
             const id = typeof rawWf.name === "string" && rawWf.name.trim() ? rawWf.name.trim() : parts[2].replace(/\.(?:ya?ml)$/i, "");
@@ -196,9 +198,10 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
         const loaded = parsePrimeSpec(primeKey, bucket, parseOpts);
         primes[loaded.prime.name] = loaded.prime;
         grants[loaded.prime.name] = loaded.grant;
+        if (bucket.hasBrief) briefs[loaded.prime.name] = bucket.brief;
       }
       if (state.error) log(`workspaced: primes directory ${dir} loaded cleanly (${Object.keys(primes).length} prime(s))`);
-      state = { sig, primes, grants, error: null };
+      state = { sig, primes, grants, briefs, error: null };
     } catch (error) {
       const message = error?.message || String(error);
       if (message !== state.error) log(`workspaced: could not load primes from ${dir}: ${message}`);
@@ -207,6 +210,11 @@ export function createPrimesLoader(dir, { log = console.log, checkMs = 15_000, n
   }
 
   return {
+    /** The prime's current brief.md, or "" if it has none. Kept out of get(), which feeds listings. */
+    brief(name) {
+      this.get();
+      return Object.hasOwn(state.briefs, name) ? state.briefs[name] : "";
+    },
     get() {
       const t = now();
       if (t - checked >= checkMs) { checked = t; load(); }

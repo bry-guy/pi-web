@@ -172,6 +172,8 @@ Scheduled prime checks, durable YAML workflows, follow-ups (`__follow_up__`), me
 
 Worker-side follow-up queue routes (`GET /api/follow-ups`, `POST /api/follow-ups/ack`) and `POST /api/sessions/:id/delete` are served on worker pods for `prime-runner` through `workspaced` and refused (`403`) on web's public API.
 
+Every session in a prime's sandbox gets the prime's current `brief.md` in its system prompt: conversations, workflow steps and runs alike. The worker reads it from workspaced (`GET /v1/prime-dm/brief`, with the prime's own token) at most once a minute, so an edited brief applies without recreating the sandbox. This needs Prime DMs (`SWITCHBOARD_RELAY_URL`) to be configured.
+
 ## Security
 
 web has no authentication. Anyone who can reach it can run commands as its user, and through workspaced, in every worker. Put it behind an authenticating, streaming-capable reverse proxy on a private network. See [Deployment](deployment.md).
