@@ -19,3 +19,22 @@ spec:
       port: 3142
       targetPort: run
       protocol: TCP
+---
+# The name replacing pi-ez-web. Same pods; Caddy moves here before the old Service goes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pi-web
+  labels:
+    app.kubernetes.io/name: pi-web
+    app.kubernetes.io/part-of: selfhost
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: pi-ez-web
+    selfhost.bry-guy.net/preview: "false"
+  ports:
+    - name: http
+      port: 3141
+      targetPort: http
+      protocol: TCP

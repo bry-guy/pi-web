@@ -14,7 +14,7 @@ const jsonResponse = (body, init = {}) => new Response(JSON.stringify(body), {
 async function withSyntheticEnvironment(overrides, callback) {
   const saved = { ...process.env };
   for (const key of Object.keys(process.env)) delete process.env[key];
-  Object.assign(process.env, { PATH: saved.PATH || "/usr/bin:/bin", HOME: "/tmp/pi-ez-web-test-home", ...overrides });
+  Object.assign(process.env, { PATH: saved.PATH || "/usr/bin:/bin", HOME: "/tmp/pi-web-test-home", ...overrides });
   try {
     return await callback();
   } finally {
@@ -94,23 +94,23 @@ test("public GitHub repository listing works without an auth token", async () =>
     seenUrl = url;
     assert.equal(init.headers.authorization, undefined);
     return jsonResponse([
-      { id: 1, name: "pi-ez-web", full_name: "bry-guy/pi-ez-web", private: false, updated_at: "now", owner: { login: "bry-guy" } },
+      { id: 1, name: "pi-web", full_name: "bry-guy/pi-web", private: false, updated_at: "now", owner: { login: "bry-guy" } },
       { id: 2, name: "other", full_name: "bry-guy/other", private: false, updated_at: "now", owner: { login: "bry-guy" } },
     ]);
   }, configOverride: { clientId: null, owner: "bry-guy" }, authFile: "/tmp/piweb-test-github-does-not-exist" });
-  const result = await client.listPublicRepositories({ query: "pi-ez" });
+  const result = await client.listPublicRepositories({ query: "pi-web" });
   assert.match(seenUrl, /users\/bry-guy\/repos/);
-  assert.deepEqual(result.repos.map(repo => repo.fullName), ["bry-guy/pi-ez-web"]);
+  assert.deepEqual(result.repos.map(repo => repo.fullName), ["bry-guy/pi-web"]);
 });
 
 test("GitHub repository metadata can resolve a public repo without auth", async () => {
   const client = new GitHubClient({ fetchImpl: async (url, init) => {
     assert.equal(init.headers.authorization, undefined);
-    assert.match(url, /repos\/bry-guy\/pi-ez-web/);
-    return jsonResponse({ id: 1, name: "pi-ez-web", full_name: "bry-guy/pi-ez-web", private: false, clone_url: "https://github.com/bry-guy/pi-ez-web.git", owner: { login: "bry-guy" } });
+    assert.match(url, /repos\/bry-guy\/pi-web/);
+    return jsonResponse({ id: 1, name: "pi-web", full_name: "bry-guy/pi-web", private: false, clone_url: "https://github.com/bry-guy/pi-web.git", owner: { login: "bry-guy" } });
   }, configOverride: { clientId: null, owner: "bry-guy" }, authFile: "/tmp/piweb-test-github-does-not-exist" });
-  const result = await client.repository("bry-guy/pi-ez-web");
-  assert.equal(result.cloneUrl, "https://github.com/bry-guy/pi-ez-web.git");
+  const result = await client.repository("bry-guy/pi-web");
+  assert.equal(result.cloneUrl, "https://github.com/bry-guy/pi-web.git");
 });
 
 test("GitHub public browsing rejects malformed owners before an upstream request", async () => {

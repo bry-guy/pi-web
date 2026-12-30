@@ -19,7 +19,7 @@ function fakeGithub({ token = "gho_secret-token", privateRepo = false } = {}) {
 async function withSyntheticEnvironment(overrides, callback) {
   const saved = { ...process.env };
   for (const key of Object.keys(process.env)) delete process.env[key];
-  Object.assign(process.env, { PATH: saved.PATH || "/usr/bin:/bin", HOME: "/tmp/pi-ez-web-test-home", ...overrides });
+  Object.assign(process.env, { PATH: saved.PATH || "/usr/bin:/bin", HOME: "/tmp/pi-web-test-home", ...overrides });
   try {
     return await callback();
   } finally {

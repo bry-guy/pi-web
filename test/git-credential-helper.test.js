@@ -31,7 +31,7 @@ function runHelper(args, input, env) {
 function isolatedEnvironment(overrides = {}) {
   return {
     PATH: process.env.PATH || "/usr/bin:/bin",
-    HOME: overrides.PI_WEB_HOME || "/tmp/pi-ez-web-test-home",
+    HOME: overrides.PI_WEB_HOME || "/tmp/pi-web-test-home",
     ...overrides,
   };
 }
