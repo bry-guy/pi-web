@@ -147,11 +147,31 @@ function addStaticRoutes(app, { uiOnly }) {
   // do not make node_modules generally web-accessible.
   app.get("/vendor/marked.umd.js", serveStatic({ root, path: "node_modules/marked/lib/marked.umd.js" }));
   app.get("/vendor/dompurify.min.js", serveStatic({ root, path: "node_modules/dompurify/dist/purify.min.js" }));
-  // The page carries the build it came from, so it can tell when it has outlived a deploy.
+  // The page carries the build it came from and loads CSS/JS under a build-scoped
+  // prefix so browsers (especially Safari's ES module and service-worker caches)
+  // can never mix CSS and JS modules from different deploys.
+  const safeBuild = BUILD_ID.replace(/[^\w.-]/g, "") || "dev";
+  const assetPrefix = `./v/${safeBuild}/`;
   const page = readFileSync(path.join(root, "public/index.html"), "utf8")
-    .replace('<meta name="pi-build" content="">', () => `<meta name="pi-build" content="${BUILD_ID.replace(/[^\w.-]/g, "")}">`);
+    .replace('<meta name="pi-build" content="">', () => `<meta name="pi-build" content="${safeBuild}">`)
+    .replace('href="./app.css"', () => `href="${assetPrefix}app.css"`)
+    .replaceAll('href="./js/', () => `href="${assetPrefix}js/`)
+    .replace('src="./js/main.js"', () => `src="${assetPrefix}js/main.js"`);
+  const sw = readFileSync(path.join(root, "public/sw.js"), "utf8")
+    .replace(/const CACHE_NAME = "[^"]+";/, () => `const CACHE_NAME = "pi-web-shell-${safeBuild}";`)
+    .replace('"./app.css"', () => `"${assetPrefix}app.css"`)
+    .replaceAll('"./js/', () => `"${assetPrefix}js/`);
   app.get("/", c => c.html(page));
   app.get("/index.html", c => c.html(page));
+  app.get("/sw.js", c => {
+    c.header("content-type", "text/javascript; charset=utf-8");
+    return c.body(sw);
+  });
+  const versionPrefix = `/v/${safeBuild}`;
+  app.use(`${versionPrefix}/*`, serveStatic({
+    root: path.join(root, "public"),
+    rewriteRequestPath: p => p.slice(versionPrefix.length) || "/",
+  }));
   app.use("/*", serveStatic({ root: path.join(root, "public") }));
 }
 

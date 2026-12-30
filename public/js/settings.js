@@ -595,6 +595,10 @@ class PiSettings extends HTMLElement {
     ];
     const piOperation = operationFeedback("pi-profile", "Applying Pi resources…");
     const s = store.state;
+    const clientBuild = globalThis.document?.querySelector('meta[name="pi-build"]')?.content || "";
+    const buildLabel = clientBuild && s.buildId && clientBuild !== s.buildId
+      ? `${clientBuild} (server ${s.buildId})`
+      : (s.buildId || clientBuild || "unknown");
     const link = (id, title, value) => `<button class="settings-row settings-link" data-settings-category="${id}"><div class="sr-main"><div class="sr-title">${title}</div></div><span class="settings-mono">${value}</span><span class="settings-link-chevron" aria-hidden="true">${icon("chevronRight")}</span></button>`;
     return `<section class="settings-section">
         <div class="settings-section-title">Loaded</div>
@@ -625,7 +629,7 @@ class PiSettings extends HTMLElement {
       <section class="settings-section">
         <div class="settings-section-title">Server</div>
         <div class="settings-card settings-card-spaced">
-          <div class="settings-row"><div class="sr-main"><div class="sr-title">Build</div><div class="sr-sub">Share it with any problem report.</div></div><span class="settings-mono">${esc(s.buildId || "unknown")}</span></div>
+          <div class="settings-row"><div class="sr-main"><div class="sr-title">Build</div><div class="sr-sub">Share it with any problem report.</div></div><span class="settings-mono">${esc(buildLabel)}</span></div>
           <div class="settings-row"><div class="sr-main"><div class="sr-title">Server logs</div><div class="sr-sub">Why a hook, push or merge failed.</div></div><button class="settings-action" data-act="open-logs">Open logs</button></div>
         </div>
       </section>`;

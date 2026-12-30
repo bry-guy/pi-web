@@ -45,6 +45,22 @@ test("ui-only mode serves the shell without constructing the application API", a
   const html = await shell.text();
   assert.match(html, /<pi-app>/);
   assert.ok(html.includes(`<meta name="pi-build" content="${BUILD_ID}">`), "the page names its build, so it can tell when a deploy replaced it");
+  const safeBuild = BUILD_ID.replace(/[^\w.-]/g, "") || "dev";
+  assert.ok(html.includes(`href="./v/${safeBuild}/app.css"`), "stylesheet URL is scoped to the build");
+  assert.ok(html.includes(`src="./v/${safeBuild}/js/main.js"`), "module entrypoint URL is scoped to the build");
+  assert.ok(html.includes(`href="./v/${safeBuild}/js/shell.js"`), "modulepreload URLs are scoped to the build");
+
+  const swRes = await fetch(`${base}/sw.js`);
+  assert.equal(swRes.status, 200);
+  const swText = await swRes.text();
+  assert.ok(swText.includes(`const CACHE_NAME = "pi-web-shell-${safeBuild}";`), "service worker cache name is scoped to the build");
+  assert.ok(swText.includes(`"./v/${safeBuild}/js/main.js"`), "service worker precaches build-scoped assets");
+
+  for (const asset of [`/v/${safeBuild}/app.css`, `/v/${safeBuild}/js/main.js`, `/v/${safeBuild}/js/shell.js`]) {
+    const res = await fetch(`${base}${asset}`);
+    assert.equal(res.status, 200, asset);
+    await res.text();
+  }
 
   const api = await fetch(`${base}/api/health`);
   assert.equal(api.status, 404);
