@@ -9,7 +9,7 @@ import * as ws from "../server/workspaces.js";
 function isolatedEnvironment(overrides = {}) {
   return {
     PATH: process.env.PATH || "/usr/bin:/bin",
-    HOME: "/tmp/pi-ez-web-test-home",
+    HOME: "/tmp/pi-web-test-home",
     ...overrides,
   };
 }

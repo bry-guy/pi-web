@@ -19,6 +19,8 @@ spec:
     spec:
       # UI only: Caddy sends /api to production, so preview shows production data
       # and has no state, credentials, or Kubernetes API access of its own.
+      # A Service named pi-web would otherwise inject PI_WEB_PORT and similar over the app's own settings.
+      enableServiceLinks: false
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr-pull

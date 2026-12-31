@@ -153,7 +153,7 @@ export function createMemSyncer({
       return {
         state: "warn",
         status: "Needs S3 secret",
-        detail: "Create secret pi-web-mem-s3 (MEM_S3_ACCESS_KEY_ID, MEM_S3_SECRET_ACCESS_KEY) in pi-ez-web to sync mem.",
+        detail: "Create secret pi-web-mem-s3 (MEM_S3_ACCESS_KEY_ID, MEM_S3_SECRET_ACCESS_KEY) in the pi-web namespace to sync mem.",
       };
     }
     const target = `${cfg.buckets.join(", ")} from ${cfg.endpoint}`;
