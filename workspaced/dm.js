@@ -58,7 +58,7 @@ export function createPrimeDeliverer({ provider, lifecycle, fetchImpl = upstream
   return async function deliverToPrime(primeName, { from, text, messageId }) {
     const info = await lifecycle.info(primeName).catch(() => null);
     if (!info || info.provider !== "openshell") throw new Error(`prime ${primeName} is not available`);
-    if (info.state !== "running") await lifecycle.wake(primeName);
+    if (!await lifecycle.ensureAwake(primeName)) throw new Error(`prime ${primeName} did not wake`);
     lifecycle.begin(primeName);
     try {
       const up = upstreamOf(provider, primeName);

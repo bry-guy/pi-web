@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import primeDmExtension from "../server/extensions/prime-dm.js";
-import { createWorkerDms } from "../workspaced/dm.js";
+import { createPrimeDeliverer, createWorkerDms } from "../workspaced/dm.js";
+import { createLifecycle } from "../workspaced/lifecycle.js";
 import { createArgs, sandboxPolicy, sandboxSpec } from "../workspaced/openshell.js";
 import { createPrimeDmHub, pickPrimeConversationSession, primeDmPrompt, primeFromToken, tokenForPrime } from "../workspaced/prime-dm.js";
 
@@ -208,4 +209,48 @@ test("prime-dm Pi extension registers dm_peers and dm_send only when PI_PRIME_DM
     if (prevUrl === undefined) delete process.env.PI_PRIME_DM_URL; else process.env.PI_PRIME_DM_URL = prevUrl;
     if (prevTok === undefined) delete process.env.PI_PRIME_DM_TOKEN; else process.env.PI_PRIME_DM_TOKEN = prevTok;
   }
+});
+
+// Uses the real lifecycle: a stub once hid a call to a method it doesn't have.
+function sleepingPrime({ sessions = [], wakes = true } = {}) {
+  const calls = [];
+  let state = "sleeping";
+  const provider = {
+    list: async () => [{ name: "secretary", provider: "openshell", state }],
+    scale: async (name, replicas) => { calls.push(`scale ${name} ${replicas}`); if (wakes) state = replicas ? "running" : "sleeping"; },
+    upstream: () => ({ url: "http://worker.test", headers: { "x-gateway": "1" } }),
+  };
+  const fetchImpl = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/health") return state === "running" ? Response.json({ ok: true }) : new Response("", { status: 503 });
+    calls.push({ path, body: init.body ? JSON.parse(init.body) : null });
+    if (path === "/api/state") return Response.json({ projects: [{ id: "pp-secretary", sessions }] });
+    if (path === "/api/projects/pp-secretary/sessions") return Response.json({ id: "conv_new" });
+    return Response.json({ ok: true });
+  };
+  const lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0, pollMs: 1, wakeTimeoutMs: 30, log: () => {} });
+  return { calls, lifecycle, deliver: createPrimeDeliverer({ provider, lifecycle, fetchImpl, log: () => {} }) };
+}
+const DM = { from: "mac/pi:swarm", text: "Hello", messageId: "msg-0001" };
+
+test("a DM wakes a sleeping Prime and lands in its conversation", async () => {
+  // As a worker reports them: agentKind is added by web, so only the name tells them apart.
+  const { calls, lifecycle, deliver } = sleepingPrime({ sessions: [{ id: "run_1", name: "secretary: triage" }, { id: "conv_1", name: "secretary" }] });
+  await deliver("secretary", DM);
+  lifecycle.stop();
+  assert.equal(calls[0], "scale secretary 1");
+  assert.equal(calls.at(-1).path, "/api/sessions/conv_1/message");
+  assert.equal(calls.at(-1).body.mode, "followUp");
+  assert.match(calls.at(-1).body.text, /from="mac\/pi:swarm"/);
+});
+
+test("a DM creates the Prime's conversation when it has none, and fails when it won't wake", async () => {
+  const fresh = sleepingPrime();
+  await fresh.deliver("secretary", DM);
+  fresh.lifecycle.stop();
+  assert.equal(fresh.calls.at(-1).path, "/api/sessions/conv_new/message");
+
+  const stuck = sleepingPrime({ wakes: false });
+  await assert.rejects(stuck.deliver("secretary", DM), /did not wake/);
+  stuck.lifecycle.stop();
 });
