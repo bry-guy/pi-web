@@ -1660,6 +1660,10 @@ class PiComposer extends HTMLElement {
     this.ta.value = `/${command.name} `;
     store.setDraft(this.ta.value);
     this.closeCommands();
+    if (command.name === "login" && store.state.remoteSessionId === store.activeKey()) {
+      void this.send();
+      return;
+    }
     this.ta.focus();
   }
   renderCommands() {
@@ -1672,6 +1676,12 @@ class PiComposer extends HTMLElement {
   async handleCommandResult(id, result) {
     if (store.activeKey() !== id) return;
     const action = result?.action;
+    if (action === "machine-login") {
+      if (store.state.remoteSessionId === id && store.remoteSession(id)?.device === result.device) {
+        store.set({ machineProviderLogin: { sessionId: id, device: result.device, hostId: result.hostId } });
+      }
+      return;
+    }
     if (action === "settings") { store.set({ view: "settings", commandNotice: null }); return; }
     if (action === "model-picker") {
       const picker = this.querySelector("pi-model-picker");

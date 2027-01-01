@@ -170,7 +170,7 @@ test("remote sessions adapter streams SSE events, serves transcripts, answers qu
     // Slash commands ride the message route with an op, so the relay needs no new action.
     const cList = await app.request("/sessions/r-1/commands");
     assert.equal(cList.status, 200);
-    assert.deepEqual((await cList.json()).commands, []);
+    assert.deepEqual((await cList.json()).commands.map(command => command.name), ["login"]);
     const cRun = await app.request("/sessions/r-1/command", { method: "POST", body: JSON.stringify({ text: "/reload", mode: "prompt" }) });
     assert.equal(cRun.status, 200);
     assert.equal(relay.posted.some(p => p.path === "/v1/remote/sessions/r-1/message" && p.body.op === "commands"), true);

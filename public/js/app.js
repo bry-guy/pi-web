@@ -59,6 +59,7 @@ class PiApp extends HTMLElement {
         <pi-session-picker></pi-session-picker>
         <pi-project-menu></pi-project-menu>
         <pi-machine-panel></pi-machine-panel>
+        <pi-machine-provider-login></pi-machine-provider-login>
         <pi-new-panel></pi-new-panel>
         <pi-browse-panel></pi-browse-panel>
         <pi-role-panel></pi-role-panel>

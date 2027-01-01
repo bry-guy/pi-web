@@ -122,6 +122,7 @@ export const store = {
     projectId: null,
     sessionId: null,
     chatId: null,            // non-null => plain chat (no project workspace controls)
+    machineProviderLogin: null,
     remoteSessionId: null,   // non-null => live remote-controlled session on another device
     remoteSessionMeta: null, // last-seen { device, cwdShort, title } so offline banner stays readable
     railOpen: true,
