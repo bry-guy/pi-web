@@ -404,6 +404,7 @@ export function mtlsAgent(dir, { log = console.log, checkMs = 30_000, now = Date
 // current: { image, specOf(grantName) } to tell an outdated sandbox; specOf returns null for a grant it cannot resolve.
 function toWorkspace(s, current = null, naming = DEFAULT_NAMING) {
   const state = PHASE_STATE[s.phase] || "starting";
+  const readySince = Date.parse(s.conditions?.find(c => c.type === "Ready" && c.status === "True")?.last_transition_time);
   const grantName = s.annotations?.[naming.openshellGrantAnnotation] || DEFAULT_GRANT;
   const want = current?.specOf?.(grantName) ?? null;
   const outdated = Boolean(current && s.phase && s.phase !== "Provisioning" && (
@@ -419,6 +420,7 @@ function toWorkspace(s, current = null, naming = DEFAULT_NAMING) {
     image: s.annotations?.[naming.openshellImageAnnotation] || null,
     phase: s.phase,
     ready: s.phase === "Ready",
+    ...(Number.isFinite(readySince) ? { readySince } : {}),
     state,
     problem: state === "failed" ? { reason: "SandboxError", message: failure || "The sandbox reported an error.", fatal: true, restarts: 0, last: null } : null,
     pinned: false,

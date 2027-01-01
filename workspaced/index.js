@@ -433,7 +433,10 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
   const provider = withGrantCheck(withOpenShell(raw, openshell), getGrants);
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
-  const lifecycle = createLifecycle({ provider, idleMs: idleMinutes * 60_000, maxAwake });
+  const lifecycle = createLifecycle({
+    provider, idleMs: idleMinutes * 60_000, maxAwake,
+    isRole: w => w.provider === "openshell" && Boolean(getGrants()[w.grant]?.role),
+  });
   primeDeliverer = createPrimeDeliverer({ provider, lifecycle });
   const ownOAuth = ["1", "true", "yes", "on"].includes(String(env.WORKSPACED_OWN_OAUTH || "").trim().toLowerCase());
   const modelAuth = createModelAuthManager({

@@ -49,10 +49,12 @@ export function upstreamFetch(url, init = {}) {
 }
 
 export function createLifecycle({
-  provider, fetchImpl = upstreamFetch, log = console.log,
+  provider, fetchImpl = upstreamFetch, log = console.log, isRole = null,
   idleMs = 0, maxAwake = 3, sweepMs = 60_000, wakeTimeoutMs = 45_000, pollMs = 500, cacheMs = 3_000, now = Date.now,
 }) {
   const lastUsed = new Map();
+  const roleStarts = new Map();
+  const roleLimitMs = 2 * 60 * 60_000;
   const inflight = new Map();
   const waking = new Map();
   // Wakes run one at a time: each start (and its preload)
@@ -67,6 +69,17 @@ export function createLifecycle({
       const list = await provider.list();
       cache = { at: now(), byName: new Map(list.map(w => [w.name, w])) };
       for (const w of list) if (!lastUsed.has(w.name)) lastUsed.set(w.name, now());
+      if (isRole) {
+        for (const name of roleStarts.keys()) {
+          const w = cache.byName.get(name);
+          if (!w || w.state === "sleeping" || !isRole(w)) roleStarts.delete(name);
+        }
+        for (const w of list) {
+          if (w.state !== "running" || !isRole(w)) continue;
+          const start = Math.min(roleStarts.get(w.name) ?? now(), w.readySince ?? now());
+          roleStarts.set(w.name, start);
+        }
+      }
       return list;
     })().finally(() => { refreshing = null; });
     return refreshing;
@@ -90,9 +103,10 @@ export function createLifecycle({
   }
 
   // Can this worker be put to sleep right now without interrupting anything?
-  async function evictable(w) {
+  async function evictable(w, requireHealth = false) {
     if (w.state !== "running" || w.pinned || inflight.get(w.name)) return false;
     const h = await health(w.name);
+    if (requireHealth && !h) return false;
     if (h?.busy) { touch(w.name); return false; }
     return true;
   }
@@ -109,7 +123,7 @@ export function createLifecycle({
     const candidates = awake.sort((a, b) => (lastUsed.get(a.name) ?? 0) - (lastUsed.get(b.name) ?? 0));
     for (const w of candidates) {
       if (excess <= 0) break;
-      if (!await evictable(w)) continue;
+      if (!await evictable(w, true)) continue;
       await sleep(w.name, "least recently used").then(() => excess--, e => log(`workspaced: could not sleep ${w.name}: ${e.message}`));
     }
     if (excess > 0) log(`workspaced: ${excess} over the ${maxAwake}-worker limit; every awake worker is busy or pinned`);
@@ -152,6 +166,7 @@ export function createLifecycle({
 
   async function sleep(name, reason) {
     await provider.scale(name, 0);
+    roleStarts.delete(name);
     cache.at = -Infinity;
     log(`workspaced: slept ${name} (${reason})`);
   }
@@ -159,8 +174,13 @@ export function createLifecycle({
   // Busy = a request in flight (hooks, setup, bang commands) or the worker
   // reporting an agent turn; background processes the agent left don't count.
   async function sweep() {
-    if (idleMs) {
+    if (idleMs || isRole) {
       for (const w of await refresh()) {
+        if (roleStarts.has(w.name) && now() - roleStarts.get(w.name) >= roleLimitMs) {
+          await sleep(w.name, "two-hour role limit").catch(e => log(`workspaced: could not stop ${w.name}: ${e.message}`));
+          continue;
+        }
+        if (!idleMs) continue;
         if (now() - (lastUsed.get(w.name) ?? now()) < idleMs || !await evictable(w)) continue;
         await sleep(w.name, "idle").catch(e => log(`workspaced: could not sleep ${w.name}: ${e.message}`));
       }
@@ -178,7 +198,7 @@ export function createLifecycle({
       await provider.upgrade(w.name).then(() => log(`workspaced: upgraded ${w.name}`), e => log(`workspaced: could not upgrade ${w.name}: ${e.message}`));
     }
   }
-  const timer = (idleMs || maxAwake) && sweepMs ? setInterval(() => sweep().catch(() => {}), sweepMs) : null;
+  const timer = (idleMs || maxAwake || isRole) && sweepMs ? setInterval(() => sweep().catch(() => {}), sweepMs) : null;
   timer?.unref?.();
   if (timer) setTimeout(() => sweep().catch(() => {}), 0).unref?.();
 
