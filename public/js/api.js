@@ -102,6 +102,7 @@ export const api = {
   machineSignIns: device => fetch(`/api/machines/${encodeURIComponent(device)}/sign-ins`, { cache: "no-store" }).then(j),
   usage: (refresh = false) => fetch(`/api/usage${refresh ? "?refresh=1" : ""}`, { cache: "no-store" }).then(j),
   machineProviderLogin: (id, target) => fetchWithTimeout(`/api/sessions/${encodeURIComponent(id)}/provider-login`, { method: "POST", headers: JH, body: JSON.stringify(target) }).then(j),
+  machineLoginProviders: id => fetch(`/api/sessions/${encodeURIComponent(id)}/provider-login/providers`, { cache: "no-store" }).then(j),
   machineSignIn: device => fetch(`/api/machines/${encodeURIComponent(device)}/sign-ins/antigravity`, { method: "POST", headers: JH, body: "{}" }).then(j),
   resumeOnMachine: (device, sessionId) => fetch(`/api/machines/${encodeURIComponent(device)}/resume`, { method: "POST", headers: JH, body: JSON.stringify({ sessionId }) }).then(j),
   continueChatInProject: (chatId, body) => fetch(`/api/chats/${encodeURIComponent(chatId)}/continue-in-project`, { method: "POST", headers: JH, body: JSON.stringify(body || {}) }).then(j),

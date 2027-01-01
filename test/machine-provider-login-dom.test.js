@@ -11,7 +11,7 @@ const waitFor = async check => {
   assert.fail("timed out waiting for login UI");
 };
 
-test("remote slash picker and typed login open the device modal without sending a transcript message", async t => {
+test("remote slash picker and typed login support multi-provider picker, codex device code, and google-ai-ultra code submission", async t => {
   const dom = new JSDOM("<!doctype html><body></body>", { url: "http://pi-web.test/", pretendToBeVisual: true });
   const { window } = dom;
   t.after(() => window.close());
@@ -22,17 +22,49 @@ test("remote slash picker and typed login open the device modal without sending 
   globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
   let releaseStart;
   let starts = 0;
+  let ultraSubmitted = false;
   const calls = [];
-  const flow = { id: "flow-1", state: "pending", notification: { type: "device_code", userCode: "DEMO-1234", verificationUri: "https://auth.openai.com/codex/device" } };
+  const codexFlow = { id: "flow-1", providerId: "openai-codex", state: "pending", notification: { type: "device_code", userCode: "DEMO-1234", verificationUri: "https://auth.openai.com/codex/device" } };
+  const ultraWaitingFlow = {
+    id: "flow-ultra",
+    providerId: "google-ai-ultra",
+    state: "waiting_input",
+    notification: { type: "auth_url", url: "https://accounts.google.com/o/oauth2/v2/auth?x=1", instructions: "Sign in with Google." },
+    notices: [{ type: "info", message: "Unpaid Services terms apply." }],
+    prompt: { id: "p_1", type: "manual_code", message: "Paste callback URL", placeholder: "http://localhost:8085/oauth2callback?code=..." },
+  };
   globalThis.fetch = async (path, init = {}) => {
-    calls.push({ path, method: init.method, body: init.body && JSON.parse(init.body) });
-    if (path === "/api/sessions/r-tau/commands") return Response.json({ commands: [{ name: "login" }] });
-    if (path === "/api/sessions/r-tau/command") return Response.json({ action: "machine-login", device: "tau", hostId: "host-tau" });
-    if (path === "/api/sessions/r-tau/provider-login") {
-      if (++starts > 1) await new Promise(resolve => { releaseStart = resolve; });
-      return Response.json({ flow });
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ path, method: init.method, body });
+    if (path === "/api/sessions/r-tau/commands") return Response.json({ commands: [{ name: "login", argumentHint: "[provider]" }] });
+    if (path === "/api/sessions/r-tau/command") {
+      const providerId = body?.text === "/login google-ai-ultra" ? "google-ai-ultra" : undefined;
+      return Response.json({ action: "machine-login", device: "tau", hostId: "host-tau", ...(providerId ? { providerId } : {}) });
     }
-    if (path === "/api/auth-flows/flow-1") return Response.json(init.method === "DELETE" ? { ok: true } : { flow });
+    if (path === "/api/sessions/r-tau/provider-login/providers") {
+      return Response.json({
+        source: "machine",
+        providers: [
+          { id: "google-ai-ultra", name: "Google AI Ultra", configured: false, sourceLabel: null, authMethods: [{ id: "oauth", label: "Google AI Ultra", subscription: true }] },
+          { id: "antigravity", name: "Antigravity", configured: false, sourceLabel: null, authMethods: [{ id: "oauth", label: "Antigravity (Google)", subscription: true }], installed: true },
+          { id: "anthropic", name: "Anthropic", configured: false, sourceLabel: null, authMethods: [{ id: "oauth", label: "Anthropic (Claude Pro/Max)", subscription: true }] },
+          { id: "openai-codex", name: "ChatGPT Codex", configured: false, sourceLabel: null, authMethods: [{ id: "oauth", label: "ChatGPT Codex", subscription: true }] },
+        ],
+      });
+    }
+    if (path === "/api/sessions/r-tau/provider-login") {
+      if (body?.providerId === "google-ai-ultra") return Response.json({ flow: ultraWaitingFlow });
+      if (++starts > 1) await new Promise(resolve => { releaseStart = resolve; });
+      return Response.json({ flow: codexFlow });
+    }
+    if (path === "/api/auth-flows/flow-1") return Response.json(init.method === "DELETE" ? { ok: true } : { flow: codexFlow });
+    if (path === "/api/auth-flows/flow-ultra/input") {
+      ultraSubmitted = true;
+      return Response.json({ flow: { id: "flow-ultra", providerId: "google-ai-ultra", state: "complete" } });
+    }
+    if (path === "/api/auth-flows/flow-ultra") {
+      return Response.json(init.method === "DELETE" ? { ok: true } : { flow: ultraSubmitted ? { id: "flow-ultra", providerId: "google-ai-ultra", state: "complete" } : ultraWaitingFlow });
+    }
     return Response.json({});
   };
 
@@ -50,22 +82,38 @@ test("remote slash picker and typed login open the device modal without sending 
   composer.querySelector(".command-option").click();
   await waitFor(() => dialog.hasAttribute("open"));
   assert.match(dialog.textContent, /Sign in on tau/);
-  assert.match(dialog.textContent, /does not change pi-web or its workers/);
+  assert.match(dialog.textContent, /Google AI Ultra/);
+  assert.match(dialog.textContent, /Antigravity/);
+  assert.match(dialog.textContent, /Anthropic/);
+  assert.match(dialog.textContent, /ChatGPT Codex/);
   assert.equal(starts, 0);
-  dialog.querySelector("[data-login-start]").click();
+  dialog.querySelector('[data-login-start][data-provider-id="openai-codex"]').click();
   await waitFor(() => dialog.textContent.includes("DEMO-1234"));
   assert.deepEqual(calls.find(item => item.path.endsWith("/provider-login")).body, { device: "tau", hostId: "host-tau", providerId: "openai-codex" });
-  assert.equal(dialog.querySelector("a").href, flow.notification.verificationUri);
+  assert.equal(dialog.querySelector("a").href, codexFlow.notification.verificationUri);
   assert.equal(dialog.querySelector("[data-auth-input]"), null);
   dialog.dispatchEvent(new window.Event("cancel", { cancelable: true }));
   assert.equal(dialog.hasAttribute("open"), false);
   assert.doesNotMatch(dialog.textContent, /DEMO-1234/);
   assert.equal(calls.filter(item => item.method === "DELETE").length, 1);
 
+  type("/login google-ai-ultra");
+  composer.querySelector(".send-btn").click();
+  await waitFor(() => dialog.hasAttribute("open") && dialog.querySelector("[data-auth-input]"));
+  assert.match(dialog.textContent, /Unpaid Services terms apply/);
+  assert.equal(dialog.querySelector("a").href, ultraWaitingFlow.notification.url);
+  dialog.querySelector("[data-auth-input]").value = "http://localhost:8085/oauth2callback?code=good";
+  dialog.querySelector("[data-auth-submit]").click();
+  await waitFor(() => dialog.textContent.includes("Signed in on tau"));
+  const inputCall = calls.find(item => item.path === "/api/auth-flows/flow-ultra/input");
+  assert.deepEqual(inputCall.body, { promptId: "p_1", value: "http://localhost:8085/oauth2callback?code=good" });
+  dialog.querySelector("[data-login-close]").click();
+  await waitFor(() => !dialog.hasAttribute("open"));
+
   type("/login");
   composer.querySelector(".send-btn").click();
   await waitFor(() => dialog.hasAttribute("open"));
-  dialog.querySelector("[data-login-start]").click();
+  dialog.querySelector('[data-login-start][data-provider-id="openai-codex"]').click();
   await waitFor(() => releaseStart);
   store.set({ remoteSessionId: "r-other" });
   assert.equal(dialog.hasAttribute("open"), false);
