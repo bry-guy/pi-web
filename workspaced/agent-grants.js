@@ -10,6 +10,51 @@ const ROLE_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HTTP_METHOD = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE)$/;
+const AUTHORITY_TARGET = /^[a-z0-9][a-z0-9-]{0,31}\/pi:(?:\*|[a-z0-9][a-z0-9._-]{0,127})$/;
+const AUTHORITY_NOTE_MAX = 400;
+const COLLISION_HEX_RE = /^-[0-9a-f]{8}$/;
+const AUTHORITY_RANK = { instruct: 1, delegate: 2 };
+
+function hasControlChar(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeAuthority(rawAuthority, permName) {
+  if (!rawAuthority || typeof rawAuthority !== "object" || Array.isArray(rawAuthority)) {
+    throw new Error(`Permission "${permName}": authority must be a mapping`);
+  }
+  const level = String(rawAuthority.level ?? "").trim();
+  if (level !== "instruct" && level !== "delegate") {
+    throw new Error(`Permission "${permName}": unsupported authority level "${rawAuthority.level}"`);
+  }
+  const targets = [
+    ...new Set(asArray(rawAuthority.targets).map((t) => String(t).trim().toLowerCase()).filter(Boolean)),
+  ].sort();
+  if (!targets.length) {
+    throw new Error(`Permission "${permName}": authority requires at least one target`);
+  }
+  for (const target of targets) {
+    if (!AUTHORITY_TARGET.test(target)) {
+      throw new Error(
+        `Permission "${permName}": invalid authority target "${target}" (expected <host>/pi:* or <host>/pi:<slug>)`,
+      );
+    }
+  }
+  if (typeof rawAuthority.note !== "string") {
+    throw new Error(`Permission "${permName}": authority requires a string note`);
+  }
+  const note = rawAuthority.note.trim();
+  if (!note || note.length > AUTHORITY_NOTE_MAX || hasControlChar(note)) {
+    throw new Error(
+      `Permission "${permName}": authority.note must be a single line of 1-${AUTHORITY_NOTE_MAX} printable characters`,
+    );
+  }
+  return { level, targets, note };
+}
 
 export const DEFAULT_CLUSTER_SERVICE_URLS = {
   "castaway-api": {
@@ -170,12 +215,15 @@ export function normalizePermission(raw, fallbackName) {
     };
   });
 
+  const authority = raw.authority != null ? normalizeAuthority(raw.authority, name) : undefined;
+
   const hasAny =
     providers.length ||
     egress.length ||
     environment ||
     packages.length ||
-    middlewares.length;
+    middlewares.length ||
+    authority;
   if (!hasAny) {
     throw new Error(`Permission "${name}" must define at least one capability`);
   }
@@ -186,7 +234,42 @@ export function normalizePermission(raw, fallbackName) {
     ...(environment ? { environment } : {}),
     ...(packages.length ? { packages } : {}),
     ...(middlewares.length ? { middlewares } : {}),
+    ...(authority ? { authority } : {}),
   };
+}
+
+export function matchesAuthorityTarget(pattern, to) {
+  const p = String(pattern || "").trim().toLowerCase();
+  const target = String(to || "").trim().toLowerCase();
+  if (!AUTHORITY_TARGET.test(p)) return false;
+  const pSlash = p.indexOf("/");
+  const tSlash = target.indexOf("/");
+  if (pSlash <= 0 || tSlash <= 0) return false;
+  if (p.slice(0, pSlash) !== target.slice(0, tSlash)) return false;
+  const pPeer = p.slice(pSlash + 1);
+  const tPeer = target.slice(tSlash + 1);
+  if (!tPeer.startsWith("pi:")) return false;
+  const tSlug = tPeer.slice(3);
+  if (!tSlug || /\s/.test(tSlug)) return false;
+  if (pPeer === "pi:*") return true;
+  const pSlug = pPeer.slice(3);
+  if (tSlug === pSlug) return true;
+  const prefix = pSlug.slice(0, 31);
+  return tSlug.startsWith(prefix) && COLLISION_HEX_RE.test(tSlug.slice(prefix.length));
+}
+
+export function matchPrimeAuthority(authorities, to) {
+  if (!Array.isArray(authorities) || !authorities.length) return null;
+  const matches = authorities.filter(
+    (a) => a && Array.isArray(a.targets) && a.targets.some((pattern) => matchesAuthorityTarget(pattern, to)),
+  );
+  if (!matches.length) return null;
+  matches.sort((a, b) => {
+    const rankDiff = (AUTHORITY_RANK[b.level] || 0) - (AUTHORITY_RANK[a.level] || 0);
+    if (rankDiff !== 0) return rankDiff;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+  return matches[0];
 }
 
 export function permissionDigest(def) {
@@ -235,12 +318,13 @@ export function readPermissionFiles(dir) {
 export function compilePinnedPermissions(
   pins,
   catalog,
-  { label = "grant", serviceUrls, extraEnvironment = {}, extraPackages = [], extraMiddlewares = [] } = {},
+  { label = "grant", serviceUrls, extraEnvironment = {}, extraPackages = [], extraMiddlewares = [], allowAuthority = false } = {},
 ) {
   if (!Array.isArray(pins)) throw new Error(`${label}: permissions must be a list of <name>@<sha256> pins`);
   if (!(catalog instanceof Map)) throw new Error(`${label}: permission catalog is not loaded`);
   const urlMap = serviceUrls ?? loadClusterServiceUrls();
   const resolvedPerms = [];
+  const authorities = [];
   for (const pin of pins) {
     if (typeof pin !== "string") throw new Error(`${label}: invalid permission pin`);
     const { name, digest } = parsePin(pin);
@@ -249,6 +333,19 @@ export function compilePinnedPermissions(
     const actual = permissionDigest(def);
     if (actual !== digest) {
       throw new Error(`${label} pin mismatch for "${name}" (pinned ${digest.slice(0, 12)}, actual ${actual.slice(0, 12)})`);
+    }
+    if (def.authority) {
+      if (!allowAuthority) {
+        throw new Error(`${label}: roles may not pin authority permission "${name}" (primes only)`);
+      }
+      authorities.push({
+        grant: `${def.name}@${actual.slice(0, 12)}`,
+        name: def.name,
+        digest: actual,
+        level: def.authority.level,
+        targets: [...def.authority.targets],
+        note: def.authority.note,
+      });
     }
     resolvedPerms.push(def);
   }
@@ -290,6 +387,7 @@ export function compilePinnedPermissions(
     environment,
     packages,
     ...(middlewares.length ? { middlewares } : {}),
+    ...(allowAuthority && authorities.length ? { authorities } : {}),
   };
 }
 

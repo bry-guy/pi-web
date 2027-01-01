@@ -63,6 +63,7 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
 
   let grantSpec;
   let permissionNames = null;
+  let authorities = [];
   if (raw.permissions != null) {
     if (!Array.isArray(raw.permissions) || !raw.permissions.every(p => typeof p === "string")) {
       throw new Error(`${name}.permissions must be a list of <name>@<sha256> pins`);
@@ -83,13 +84,16 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
     if (raw.middlewares != null && !Array.isArray(raw.middlewares)) {
       throw new Error(`${name}.middlewares must be a list`);
     }
-    grantSpec = compilePinnedPermissions(raw.permissions, permissionCatalog, {
+    const { authorities: compiledAuthorities = [], ...openShellGrant } = compilePinnedPermissions(raw.permissions, permissionCatalog, {
       label: `prime ${name}`,
       serviceUrls: serviceUrls ?? undefined,
       extraEnvironment,
       extraPackages: raw.packages || [],
       extraMiddlewares: raw.middlewares || [],
+      allowAuthority: true,
     });
+    grantSpec = openShellGrant;
+    authorities = compiledAuthorities;
     permissionNames = raw.permissions.map(p => parsePin(p).name);
   } else {
     grantSpec = raw.grant || {};
@@ -119,6 +123,7 @@ export function parsePrimeSpec(folderName, { primeYamlText, hasBrief = false, wo
       timeZone: typeof raw.timeZone === "string" && raw.timeZone.trim() ? raw.timeZone.trim() : null,
       roles: raw.roles || [],
       ...(permissionNames ? { permissions: permissionNames } : {}),
+      ...(authorities.length ? { authorities } : {}),
       memory,
       grant: name,
       hasBrief,

@@ -413,6 +413,7 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
         relayToken: String(env.SWITCHBOARD_RELAY_TOKEN).trim(),
         hostName: String(env.SWITCHBOARD_PRIME_HOST || "prime").trim() || "prime",
         getPrimeNames: () => Object.keys(primes?.get().primes || {}),
+        getPrimeAuthorities: name => primes?.get().primes?.[name]?.authorities || [],
         deliverToPrime: (name, msg) => primeDeliverer(name, msg),
       })
     : null;

@@ -4,6 +4,7 @@
 // persistent conversation session, and exposes per-Prime authenticated HTTP endpoints on the DM port
 // so Prime sandboxes can call `dm_peers` and `dm_send` without holding relay credentials.
 import { createHmac, randomUUID } from "node:crypto";
+import { matchPrimeAuthority } from "./agent-grants.js";
 import { validName } from "./manifests.js";
 import { tokenMatches } from "./token.js";
 
@@ -62,6 +63,7 @@ export function createPrimeDmHub({
   relayToken = "",
   hostName = "prime",
   getPrimeNames = () => [],
+  getPrimeAuthorities = () => [],
   deliverToPrime = null,
   WebSocketImpl = globalThis.WebSocket,
   perMinute = 20,
@@ -267,6 +269,12 @@ export function createPrimeDmHub({
 
     if (!ws || ws.readyState !== 1) return { ok: false, status: 503, error: "relay_disconnected" };
     const reqId = `req_${randomUUID().replace(/-/g, "")}`;
+    const isWorkerTarget = target.startsWith("worker:");
+    const authority = isWorkerTarget ? null : matchPrimeAuthority(getPrimeAuthorities?.(fromPrime) || [], target);
+    const requestedPolicy = authority ? "tools" : "reply-only";
+    const meta = authority
+      ? { grant: authority.grant, authority: authority.level, scope: authority.note }
+      : undefined;
     const frame = {
       op: "send",
       reqId,
@@ -277,7 +285,20 @@ export function createPrimeDmHub({
       toSessionKey: "",
       text: body,
       queueMode: mode,
+      ...(isWorkerTarget ? {} : { requestedPolicy }),
+      ...(meta ? { meta } : {}),
     };
+    if (!isWorkerTarget) {
+      log(JSON.stringify({
+        event: "prime_dm_authority",
+        prime: fromPrime,
+        to: target,
+        messageId,
+        requestedPolicy,
+        grant: authority ? authority.grant : null,
+        authority: authority ? authority.level : "none",
+      }));
+    }
     return await new Promise(resolve => {
       const timer = setTimeout(() => {
         pending.delete(reqId);

@@ -254,3 +254,82 @@ test("a DM creates the Prime's conversation when it has none, and fails when it 
   await assert.rejects(stuck.deliver("secretary", DM), /did not wake/);
   stuck.lifecycle.stop();
 });
+
+test("createPrimeDmHub derives requestedPolicy and host-verified meta from prime authorities and logs audit events", async () => {
+  const logs = [];
+  const authoritiesByPrime = {
+    secretary: [{
+      grant: "authority-delegate@0123456789ab",
+      name: "authority-delegate",
+      level: "delegate",
+      targets: ["mac/pi:*", "tau/pi:*"],
+      note: "Routine approvals within Bryan's intent.",
+    }],
+    "bunker-director": [{
+      grant: "bunker-director-instruct@fedcba987654",
+      name: "bunker-director-instruct",
+      level: "instruct",
+      targets: ["mac/pi:swarm"],
+      note: "Direct Bunker work instructions.",
+    }],
+    labrat: [],
+  };
+  const hub = createPrimeDmHub({
+    relayUrl: "ws://relay.test/v1/connect",
+    relayToken: "t".repeat(32),
+    hostName: "prime",
+    getPrimeNames: () => Object.keys(authoritiesByPrime),
+    getPrimeAuthorities: name => authoritiesByPrime[name] || [],
+    deliverToPrime: async () => {},
+    WebSocketImpl: MockWebSocket,
+    log: line => logs.push(line),
+  });
+  hub.start();
+  const ws = MockWebSocket.last;
+  ws.open();
+
+  const sendAndAck = async (fromPrime, to, text) => {
+    const promise = hub.sendFromPrime(fromPrime, { to, text });
+    const frame = ws.sent.at(-1);
+    ws.receive({ op: "send_ack", reqId: frame.reqId, messageId: frame.messageId, ok: true, sentTo: to, status: "submitted" });
+    await promise;
+    return frame;
+  };
+
+  const secFrame = await sendAndAck("secretary", "mac/pi:pi-web-polish", "Approved to merge.");
+  assert.equal(secFrame.toSessionKey, "");
+  assert.equal(secFrame.requestedPolicy, "tools");
+  assert.deepEqual(secFrame.meta, {
+    grant: "authority-delegate@0123456789ab",
+    authority: "delegate",
+    scope: "Routine approvals within Bryan's intent.",
+  });
+
+  const dirMatch = await sendAndAck("bunker-director", "mac/pi:swarm-a1b2c3d4", "Build scene 2.");
+  assert.equal(dirMatch.requestedPolicy, "tools");
+  assert.equal(dirMatch.meta.authority, "instruct");
+  assert.equal(dirMatch.meta.grant, "bunker-director-instruct@fedcba987654");
+
+  const dirOutside = await sendAndAck("bunker-director", "mac/pi:swarm-frontend", "Out of scope.");
+  assert.equal(dirOutside.requestedPolicy, "reply-only");
+  assert.equal(dirOutside.meta, undefined);
+
+  const dirClaude = await sendAndAck("secretary", "mac/cc:claude", "Should not elevate cc.");
+  assert.equal(dirClaude.requestedPolicy, "reply-only");
+  assert.equal(dirClaude.meta, undefined);
+
+  const labFrame = await sendAndAck("labrat", "mac/pi:swarm", "Health report.");
+  assert.equal(labFrame.requestedPolicy, "reply-only");
+  assert.equal(labFrame.meta, undefined);
+
+  const auditEvents = logs
+    .map(l => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(e => e?.event === "prime_dm_authority");
+  assert.equal(auditEvents.length, 5);
+  assert.equal(auditEvents[0].grant, "authority-delegate@0123456789ab");
+  assert.equal(auditEvents[0].requestedPolicy, "tools");
+  assert.equal(auditEvents[4].grant, null);
+  assert.equal(auditEvents[4].requestedPolicy, "reply-only");
+
+  hub.stop();
+});

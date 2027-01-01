@@ -5,15 +5,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import {
+  compilePinnedPermissions,
   createAgentGrantsLoader,
   loadAgentGrantsDir,
   loadClusterServiceUrls,
+  matchesAuthorityTarget,
+  matchPrimeAuthority,
   mergeAgentGrants,
   normalizePermission,
   pinPermission,
 } from "../workspaced/agent-grants.js";
 import { parseGrants } from "../workspaced/grants.js";
 import { sandboxPolicy } from "../workspaced/openshell.js";
+import { parsePrimeSpec } from "../workspaced/primes.js";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-web-agent-grants-"));
@@ -188,4 +192,75 @@ test("createAgentGrantsLoader reloads on file change and mergeAgentGrants supers
   assert.ok(merged.default);
   assert.ok(merged["castaway-op-v2"]);
   assert.deepEqual(merged["legacy-op"].repos, ["project:other-legacy-op"]);
+});
+
+test("authority permissions normalize, match targets strictly, block roles, and attach to primes with zero OpenShell surface", (t) => {
+  const dir = makeTempDir(t);
+  const delegateYaml = `
+name: authority-delegate
+description: Scoped delegate
+authority:
+  level: delegate
+  targets:
+    - "tau/pi:*"
+    - "mac/pi:*"
+  note: "Routine approvals within Bryan's known intent."
+`;
+  const instructYaml = `
+name: bunker-director-instruct
+authority:
+  level: instruct
+  targets:
+    - "mac/pi:swarm"
+  note: "Direct Bunker work instructions."
+`;
+  const delDef = normalizePermission(YAML.parse(delegateYaml), "authority-delegate");
+  const insDef = normalizePermission(YAML.parse(instructYaml), "bunker-director-instruct");
+  const delPin = pinPermission(delDef);
+  const insPin = pinPermission(insDef);
+  const catalog = new Map([
+    [delDef.name, delDef],
+    [insDef.name, insDef],
+  ]);
+
+  assert.throws(
+    () => compilePinnedPermissions([delPin], catalog, { label: "role test" }),
+    /roles may not pin authority permission "authority-delegate"/,
+  );
+
+  writeFileSync(path.join(dir, "permissions__authority-delegate.yaml"), delegateYaml);
+  writeFileSync(
+    path.join(dir, "grants.json"),
+    JSON.stringify({
+      version: 2,
+      projects: { homelab: { roles: { "infra/infra-proposer": { permissions: [delPin] } } } },
+    }),
+  );
+  assert.throws(() => loadAgentGrantsDir(dir), /roles may not pin authority permission/);
+
+  const parsedPrime = parsePrimeSpec(
+    "bunker-director",
+    { primeYamlText: YAML.stringify({ name: "bunker-director", permissions: [insPin] }) },
+    { permissionCatalog: catalog },
+  );
+  assert.equal(parsedPrime.prime.authorities.length, 1);
+  assert.equal(parsedPrime.prime.authorities[0].level, "instruct");
+  assert.equal(parsedPrime.prime.authorities[0].grant, `bunker-director-instruct@${insPin.split("@")[1].slice(0, 12)}`);
+  assert.deepEqual(parsedPrime.grant.providers, []);
+  assert.deepEqual(parsedPrime.grant.egress, []);
+  assert.equal(parsedPrime.grant.authorities, undefined);
+
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "MAC/pi:Swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-a1b2c3d4"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-frontend"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-other"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/cc:swarm"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/pi:pi-web-polish"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/cc:claude"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "tau/pi:homelab"), false);
+
+  const compiledBoth = compilePinnedPermissions([insPin, delPin], catalog, { label: "prime both", allowAuthority: true });
+  assert.equal(matchPrimeAuthority(compiledBoth.authorities, "mac/pi:swarm").level, "delegate");
+  assert.equal(matchPrimeAuthority(compiledBoth.authorities, "worker:labrat"), null);
 });
