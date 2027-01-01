@@ -995,7 +995,7 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     const { status, body: out } = await remoteSessions.commands(id);
     if (status !== 200 && out?.error !== "commands_unsupported") return c.json(out, status);
     const commands = Array.isArray(out?.commands) ? out.commands.filter(command => command?.name !== "login") : [];
-    commands.push({ name: "login", description: "Sign in to a provider on this device", source: "pi" });
+    commands.push({ name: "login", description: "Sign in to a provider on this device", argumentHint: "[provider]", source: "pi" });
     return c.json({ commands });
   });
 
@@ -1020,8 +1020,25 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
       const session = remoteSessions.get(id);
       const device = session?.device || "Device";
       if (!remoteSessions.owns(id)) return c.json({ error: "host_offline", message: `${device} is offline.` }, 503);
-      if (text !== "/login") return c.json({ error: "command_usage", message: "Usage: /login" }, 400);
-      return c.json({ action: "machine-login", device, hostId: session?.hostId });
+      const argText = text.slice("/login".length).trim();
+      if (!argText) return c.json({ action: "machine-login", device, hostId: session?.hostId });
+      const parts = argText.split(/\s+/);
+      if (parts.length > 1) return c.json({ error: "command_usage", message: "Usage: /login [provider]" }, 400);
+      const aliases = {
+        ultra: "google-ai-ultra",
+        "ai-ultra": "google-ai-ultra",
+        google: "google-ai-ultra",
+        agy: "antigravity",
+        claude: "anthropic",
+        codex: "openai-codex",
+        chatgpt: "openai-codex",
+      };
+      const rawProvider = parts[0].toLowerCase();
+      const providerId = aliases[rawProvider] || rawProvider;
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(providerId)) {
+        return c.json({ error: "command_usage", message: "Usage: /login [provider]" }, 400);
+      }
+      return c.json({ action: "machine-login", device, hostId: session?.hostId, providerId });
     }
     const { status, body: out } = await remoteSessions.command(id, text, body.mode);
     return c.json(out, status);

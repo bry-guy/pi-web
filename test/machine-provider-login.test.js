@@ -75,7 +75,16 @@ test("remote /login advertises a modal without starting OAuth, then binds to the
   assert.deepEqual(await login.json(), { action: "machine-login", device: "tau", hostId: "host-exact" });
   assert.equal(serverLogins, 0);
   assert.deepEqual(f.calls.map(call => call.body.op), ["commands"]);
-  assert.equal((await f.post("/sessions/tau-exact/command", { text: "/login other" })).status, 400);
+  assert.equal((await f.post("/sessions/tau-exact/command", { text: "/login two args" })).status, 400);
+  assert.equal((await f.post("/sessions/tau-exact/command", { text: "/login BAD!" })).status, 400);
+  assert.deepEqual(
+    await (await f.post("/sessions/tau-exact/command", { text: "/login ai-ultra" })).json(),
+    { action: "machine-login", device: "tau", hostId: "host-exact", providerId: "google-ai-ultra" },
+  );
+  assert.deepEqual(
+    await (await f.post("/sessions/tau-exact/command", { text: "/login agy" })).json(),
+    { action: "machine-login", device: "tau", hostId: "host-exact", providerId: "antigravity" },
+  );
   assert.equal((await f.post("/sessions/tau-exact/message", { op: "provider_login_start" })).status, 400);
   assert.equal((await f.start("tau-exact", "mac")).status, 409);
   assert.equal((await f.start("tau-exact", "tau", "previous-host")).status, 409);
@@ -149,4 +158,96 @@ test("old pi-sync, hostile reply details, and replacement of a session fail with
   assert.match((await waitState(sibling, "error")).error.message, /session on tau disconnected or closed/i);
   assert.equal(f.calls.some(({ body }) => body.loginHostId === "replaced"), false);
   assert.doesNotMatch(JSON.stringify([logs, await f.view(old), await f.view(sibling)]), new RegExp(fakeToken));
+});
+
+test("google-ai-ultra relays auth_url, secondary info notice, and manual_code via provider_login_input", async () => {
+  let submittedValue = null;
+  const f = await fixture((id, body) => {
+    assert.equal(id, "tau-exact");
+    if (body.op === "provider_login_providers") {
+      return Response.json({
+        providers: [
+          { id: "google-ai-ultra", name: "Google AI Ultra", configured: false, sourceLabel: null, authMethods: [{ id: "oauth", label: "Google AI Ultra", subscription: true }] },
+          { id: "antigravity", name: "Antigravity", configured: true, sourceLabel: "bryan@example.com", authMethods: [{ id: "oauth", label: "Antigravity (Google)", subscription: true }], installed: true },
+        ],
+      });
+    }
+    if (body.op === "provider_login_input") {
+      assert.equal(body.promptId, "p_1");
+      submittedValue = body.value;
+      return Response.json({ state: "pending" });
+    }
+    if (submittedValue) return Response.json({ state: "complete" });
+    return Response.json({
+      state: "pending",
+      notification: { type: "auth_url", url: "https://accounts.google.com/o/oauth2/v2/auth?x=1", instructions: "Sign in with Google." },
+      notices: [{ type: "info", message: "Unpaid Services terms apply." }],
+      prompt: { id: "p_1", type: "manual_code", message: "Paste callback URL", placeholder: "http://localhost:8085/oauth2callback?code=..." },
+    });
+  });
+
+  const list = await f.get("/sessions/tau-exact/provider-login/providers");
+  assert.equal(list.source, "machine");
+  assert.deepEqual(list.providers.map(p => p.id), ["google-ai-ultra", "antigravity"]);
+
+  const res = await f.post("/sessions/tau-exact/provider-login", {
+    providerId: "google-ai-ultra",
+    device: "tau",
+    hostId: "host-exact",
+  });
+  assert.equal(res.status, 202);
+  const flowId = (await res.json()).flow.id;
+  const waiting = await waitFor(async () => {
+    const flow = await f.view(flowId);
+    return flow.state === "waiting_input" && flow.prompt && flow;
+  });
+  assert.equal(waiting.notification.type, "auth_url");
+  assert.equal(waiting.notices.length, 1);
+  assert.equal(waiting.notices[0].message, "Unpaid Services terms apply.");
+
+  const submitRes = await f.post(flowPath(flowId) + "/input", {
+    promptId: waiting.prompt.id,
+    value: "http://localhost:8085/oauth2callback?code=good",
+  });
+  assert.equal(submitRes.status, 202);
+  const done = await waitFor(async () => {
+    const flow = await f.view(flowId);
+    return flow.state === "complete" && flow;
+  });
+  assert.equal(done.providerId, "google-ai-ultra");
+  assert.equal(submittedValue, "http://localhost:8085/oauth2callback?code=good");
+  assert.ok(f.calls.some(c => c.body.op === "provider_login_input" && c.body.promptId === "p_1"));
+});
+
+test("session-scoped antigravity /login routes through agy_* ops on the exact session", async () => {
+  let agyState = "checking";
+  const f = await fixture((id, body) => {
+    assert.equal(id, "tau-exact");
+    if (body.op === "agy_login") return Response.json({ loginId: "agy-1", url: "https://accounts.google.com/o/oauth2/auth?agy=1" });
+    if (body.op === "agy_code") {
+      agyState = body.code === "agy-ok" ? "complete" : "error";
+      return Response.json({ state: "checking" });
+    }
+    if (body.op === "agy_login_state") return Response.json({ state: agyState });
+    return Response.json({ ok: true });
+  });
+  const res = await f.post("/sessions/tau-exact/provider-login", {
+    providerId: "antigravity",
+    device: "tau",
+    hostId: "host-exact",
+  });
+  assert.equal(res.status, 202);
+  const flowId = (await res.json()).flow.id;
+  const waiting = await waitFor(async () => {
+    const flow = await f.view(flowId);
+    return flow.state === "waiting_input" && flow.prompt && flow;
+  });
+  assert.equal(waiting.notification.type, "auth_url");
+  await f.post(flowPath(flowId) + "/input", { promptId: waiting.prompt.id, value: "agy-ok" });
+  const done = await waitFor(async () => {
+    const flow = await f.view(flowId);
+    return flow.state === "complete" && flow;
+  });
+  assert.equal(done.providerId, "antigravity");
+  assert.deepEqual(f.calls.map(c => c.body.op), ["agy_login", "agy_code", "agy_login_state"]);
 });

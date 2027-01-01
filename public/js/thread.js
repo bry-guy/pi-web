@@ -1678,7 +1678,14 @@ class PiComposer extends HTMLElement {
     const action = result?.action;
     if (action === "machine-login") {
       if (store.state.remoteSessionId === id && store.remoteSession(id)?.device === result.device) {
-        store.set({ machineProviderLogin: { sessionId: id, device: result.device, hostId: result.hostId } });
+        store.set({
+          machineProviderLogin: {
+            sessionId: id,
+            device: result.device,
+            hostId: result.hostId,
+            ...(result.providerId ? { providerId: result.providerId } : {}),
+          },
+        });
       }
       return;
     }
