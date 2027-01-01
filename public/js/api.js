@@ -821,10 +821,11 @@ function applyTranscriptRecords(evt, t, replay) {
           const incomingRevision = Number(evt.record.revision) || 1;
           const currentRevision = Number(existing.revision) || 1;
           const terminal = new Set(["completed", "failed", "cancelled", "stopped", "aborted", "error"]);
+          const resume = evt.record.resuming && incomingRevision > currentRevision;
           if (incomingRevision < currentRevision
-            || (terminal.has(existing.status) && !terminal.has(evt.record.status))) break;
+            || (terminal.has(existing.status) && !terminal.has(evt.record.status) && !resume)) break;
           if (incomingRevision === currentRevision && existing.status === evt.record.status && existing.summary === evt.record.summary) break;
-          Object.assign(existing, evt.record);
+          recs[recs.indexOf(existing)] = evt.record;
         } else if (existing) Object.assign(existing, evt.record);
         else {
           const at = evt.record.kind === "agent" ? lastStreamingIndex(recs) : recs.length;

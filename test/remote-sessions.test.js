@@ -520,6 +520,20 @@ test("remote subagent_activity events stream live and merge from transcript snap
     assert.ok(liveEvt, "subagent_activity emits live activity SSE event");
     assert.equal(liveEvt.record.activity, "running tests");
     assert.equal(liveEvt.record.toolCount, 5);
+
+    relay.setTranscript({
+      sessionId: "r-sub",
+      entries: [{ type: "custom", customType: "subagents:record", id: "native-completion", data: {
+        id: "w1", description: "Audit worker", status: "completed", toolUses: 7,
+        startedAt: Date.parse("2026-01-01T00:00:04.000Z"), completedAt: Date.parse("2026-01-01T00:00:05.000Z"),
+        result: "Found the missing check.",
+      } }],
+      subagents: [{ runId: "w1", revision: 4, status: "running", eventType: "resuming", startedAt: "2026-01-01T00:00:01.000Z" }],
+    });
+    const refreshed = await rs.transcript("r-sub");
+    assert.deepEqual(refreshed.body.records.filter(r => r.runId === "w1").map(r => [r.status, r.summary]), [
+      ["completed", "Found the missing check."],
+    ]);
   } finally {
     rs.stop();
     await relay.close();

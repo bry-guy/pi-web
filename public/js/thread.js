@@ -48,17 +48,20 @@ function savedScroll(id) {
 const agentRecord = record => record?.role === "activity" && record.kind === "agent";
 const liveAgent = record => agentRecord(record) && LIVE_AGENT_STATUSES.has(record.status);
 const agentRunId = record => record?.runId || String(record?.id || record?.key || "agent").replace(/^activity:agent:/, "");
-const agentGroupId = record => record?.groupId || record?.parentMessageId || "ungrouped";
+const agentProgress = agent => agent.activity && !["working", "resuming", "waiting for a worker"].includes(agent.activity)
+  ? agent.activity : "";
+const agentLabel = agent => ({ running: "Running", queued: "Queued", completed: "Completed", failed: "Failed", cancelled: "Cancelled" })[agent.status] || "Background work";
+const agentProgressLine = agent => agentProgress(agent) || (agent.status === "queued" ? "Waiting to start" : agent.activity === "resuming" ? "Resuming…" : "No progress update yet");
 function elapsedAgent(record) {
   const start = Date.parse(String(record?.startedAt || record?.createdAt || ""));
   if (!Number.isFinite(start)) return "";
   const end = Date.parse(String(record?.endedAt || ""));
   const duration = Math.max(0, (Number.isFinite(end) ? end : Date.now()) - start);
-  if (duration < 1000) return `${Math.round(duration)}ms`;
-  return `${(duration / 1000).toFixed(1)}s`;
+  if (duration >= 3_600_000) return `${Math.floor(duration / 3_600_000)}h ${Math.floor(duration / 60_000) % 60}m`;
+  return workedFor(duration);
 }
 function agentStatusGlyph(status) {
-  return status === "completed" ? "✓" : status === "failed" || status === "aborted" ? "!" : status === "queued" ? "○" : "◐";
+  return status === "completed" ? icon("check") : status === "failed" ? "!" : icon("close");
 }
 
 /* ---------------- chat activity ---------------- */
@@ -178,6 +181,7 @@ class PiThread extends HTMLElement {
     this.render();
   }
   disconnectedCallback() {
+    this.agentDetails?.dialog.close();
     this.unsub?.();
     window.removeEventListener("popstate", this.onPopState);
     document.removeEventListener("visibilitychange", this.onVisibility);
@@ -231,6 +235,8 @@ class PiThread extends HTMLElement {
     const stepsOpen = e.target.closest("[data-steps-open]");
     if (stepsOpen) { this.openSteps(stepsOpen.dataset.stepsOpen); return; }
     if (e.target.closest("[data-steps-back]")) { this.closeSteps(); return; }
+    const agent = e.target.closest("[data-subagent-id]");
+    if (agent) { this.openAgentDetails(agent.dataset.subagentId); return; }
     const activityToggle = e.target.closest("[data-activity-toggle]");
     if (activityToggle) {
       const key = activityToggle.dataset.activityToggle;
@@ -245,6 +251,43 @@ class PiThread extends HTMLElement {
       store.state.openTools[id] = !this.isOpen(id);
       this.render();
     }
+  }
+
+  openAgentDetails(runId) {
+    if (this.agentDetails?.dialog.open) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "agent-detail";
+    dialog.setAttribute("aria-labelledby", "agent-detail-title");
+    setHTML(dialog, `<header class="agent-detail-head"><h2 id="agent-detail-title"></h2><form method="dialog"><button type="submit" autofocus>Close</button></form></header><div class="agent-detail-body"></div>`);
+    const sessionId = store.activeKey();
+    const details = { dialog, runId, sessionId };
+    this.agentDetails = details;
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (this.agentDetails === details) this.agentDetails = null;
+      if (store.activeKey() !== sessionId || store.state.view !== "chat") return;
+      [...this.querySelectorAll("[data-subagent-id]")].find(row => row.dataset.subagentId === runId)?.focus();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    this.syncAgentDetails(sessionId, store.transcript(sessionId).records);
+  }
+
+  syncAgentDetails(sessionId, records) {
+    const details = this.agentDetails;
+    if (!details?.dialog.open) return;
+    const { dialog, runId } = details;
+    const agent = records?.findLast(record => agentRecord(record) && agentRunId(record) === runId);
+    if (sessionId !== details.sessionId || store.state.view !== "chat" || !agent) { dialog.close(); return; }
+    const title = dialog.querySelector("h2");
+    if (title.textContent !== agent.title) title.textContent = agent.title || "Background agent";
+    const calls = agent.toolCount ? `${agent.toolCount} tool ${agent.toolCount === 1 ? "call" : "calls"}` : "";
+    const meta = [agentLabel(agent), elapsedAgent(agent), calls].filter(Boolean).join(" · ");
+    const outcome = agent.summary || agent.error;
+    const body = liveAgent(agent)
+      ? `<p>${esc(agentProgressLine(agent))}</p>`
+      : outcome ? renderMarkdown(outcome) : "<p>No result was reported.</p>";
+    setHTML(dialog.querySelector(".agent-detail-body"), `<div class="agent-detail-meta">${esc(meta)}</div><div class="markdown-content">${body}</div>`);
   }
 
   isOpen(id) { return store.state.openTools[id] ?? false; }
@@ -461,6 +504,7 @@ class PiThread extends HTMLElement {
     this.renderQueued = false; // a synchronous render covers any queued one
     const activeKey = store.activeKey();
     const t = activeKey ? (store.state.transcripts[activeKey] || store.transcript(activeKey)) : null;
+    this.syncAgentDetails(activeKey, t?.records);
     let anchor = null;
     let whole = false;
     if (activeKey !== this.renderedKey || t !== this.renderedTranscript) {
@@ -755,38 +799,18 @@ class PiThread extends HTMLElement {
       ? panel("todo", "Todos", `${todoDone}/${todoItems.length}`, todoRows, false)
       : "";
 
-    const groups = new Map();
-    for (const agent of agents) {
-      const key = agentGroupId(agent);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(agent);
-    }
-    const agentPanels = [...groups.entries()].map(([groupId, group]) => {
-      const key = `subagents:${groupId}`;
-      const counts = group.reduce((result, agent) => {
-        result[agent.status] = (result[agent.status] || 0) + 1;
-        return result;
-      }, {});
-      const meta = [
-        counts.running ? `${counts.running} running` : "",
-        counts.queued ? `${counts.queued} queued` : "",
-      ].filter(Boolean).join(" · ");
-      const rows = [...group]
-        .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")))
-        .map(agent => {
-          const status = agent.status;
-          const duration = elapsedAgent(agent);
-          const details = [status, agent.activity || "", agent.toolCount ? `${agent.toolCount} tool${agent.toolCount === 1 ? "" : "s"}` : "", duration].filter(Boolean).join(" · ");
-          const summary = agent.summary ? `<div class="subagent-summary markdown-content">${renderMarkdown(agent.summary)}</div>` : "";
-          return `<div class="subagent-row ${esc(status)}" data-subagent-id="${esc(agentRunId(agent))}">
-            <span class="subagent-glyph" aria-hidden="true">${agentStatusGlyph(agent.status)}</span>
-            <div class="subagent-main"><div class="subagent-title"><strong>${esc(agent.title || "Background agent")}</strong><span>${esc(details)}</span></div>${summary}</div>
-          </div>`;
-        }).join("");
-      return panel(key, "Parallel work", meta || "working", `<div class="subagent-list">${rows}</div>`, true, "subagent-panel agent-panel");
-    }).join("");
-    if (!todoPanel && !agentPanels) return "";
-    return `<div class="activity-stack">${todoPanel}${agentPanels}</div>`;
+    const running = agents.filter(agent => agent.status === "running").length;
+    const queued = agents.length - running;
+    const meta = [running && `${running} running`, queued && `${queued} queued`].filter(Boolean).join(" · ");
+    const rows = agents.sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).map(agent => `
+      <button class="subagent-row ${esc(agent.status)}" type="button" data-subagent-id="${esc(agentRunId(agent))}" aria-haspopup="dialog">
+        <span class="subagent-glyph" aria-hidden="true"></span>
+        <span class="subagent-main"><strong>${esc(agent.title || "Background agent")}</strong><span>${esc(agentProgressLine(agent))}</span></span>
+        <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
+      </button>`).join("");
+    const agentPanel = rows && panel(`subagents:${store.activeKey()}`, "Parallel work", meta, `<div class="subagent-list">${rows}</div>`, true, "subagent-panel agent-panel");
+    if (!todoPanel && !agentPanel) return "";
+    return `<div class="activity-stack">${todoPanel}${agentPanel}</div>`;
   }
 
   renderCommandNotice() {
@@ -857,15 +881,14 @@ class PiThread extends HTMLElement {
       </div></div>`;
     }
     if (m.role === "activity" && m.kind === "agent") {
-      const open = store.state.openActivity[m.key] ?? false;
       const status = m.status || "completed";
       return `<div class="msg activity-inline"><div class="block activity-card">
-        <div class="block-head" role="button" tabindex="0" aria-expanded="${open}" data-activity-toggle="${esc(m.key)}">
+        <button class="block-head" type="button" data-subagent-id="${esc(agentRunId(m))}" aria-haspopup="dialog">
           <span class="activity-inline-glyph ${esc(status)}" aria-hidden="true">${agentStatusGlyph(status)}</span>
           <span class="bh-name">${esc(m.title || "Activity")}</span>
-          <span class="bh-meta">${esc(status)}</span>
+          <span class="bh-meta">${esc(agentLabel(m))}</span>
           <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
-        </div>${open ? `<div class="activity-inline-body markdown-content">${renderMarkdown(m.summary || "")}</div>` : ""}
+        </button>
       </div></div>`;
     }
     if (m.role === "user") {

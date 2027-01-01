@@ -128,4 +128,28 @@ test("bridge handles update and resuming events", () => {
   assert.equal(entries.at(-1).data.status, "running");
   assert.equal(entries.at(-1).data.activity, "resuming");
   assert.equal(entries.at(-1).data.endedAt, undefined);
+
+  events.emit("subagents:resumed", { id: "agent-3", status: "error", error: "The check failed", toolUses: 2 });
+  assert.equal(entries.at(-1).data.status, "failed");
+  assert.equal(entries.at(-1).data.summary, "The check failed");
+  assert.equal(entries.at(-1).data.toolCount, 2);
+  assert.ok(entries.at(-1).data.endedAt);
+});
+
+test("persisted outcomes beat old snapshots without masking a newer attempt", () => {
+  const store = new SubagentActivityStore();
+  const agent = (data) => normalizeSubagentActivity({ id: "a", description: "Search", ...data });
+  const first = agent({ eventType: "resumed", status: "completed", result: "Done", endedAt: "2026-01-01T00:01:00Z" });
+  const zombie = agent({ eventType: "resuming", startedAt: "2026-01-01T00:00:00Z", revision: 5 });
+  const live = agent({ eventType: "progress", startedAt: "2026-01-01T00:02:00Z", revision: 6, activity: "Checking the new data" });
+  store.applySnapshot(first);
+  assert.equal(store.applySnapshot(zombie), null);
+  assert.equal(store.snapshot()[0].status, "completed");
+  assert.equal(store.applySnapshot(live).status, "running");
+  assert.equal(store.applySnapshot(first), null);
+  assert.equal(store.snapshot()[0].activity, "Checking the new data");
+  const second = agent({ eventType: "resumed", status: "stopped", endedAt: "2026-01-01T00:03:00Z" });
+  assert.equal(store.applySnapshot(second).status, "cancelled");
+  assert.equal(store.applySnapshot(zombie), null);
+  assert.equal(store.applySnapshot(first), null);
 });

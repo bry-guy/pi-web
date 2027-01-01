@@ -11,6 +11,7 @@ const CHANNELS = [
   "subagents:created",
   "subagents:started",
   "subagents:resuming",
+  "subagents:resumed",
   "subagents:progress",
   "subagents:update",
   "subagents:steered",

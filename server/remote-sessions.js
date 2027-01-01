@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig, syncConfig } from "./config.js";
 import { fileMimeType, sessionFileHeaders } from "./session-files.js";
-import { SubagentActivityStore } from "./subagent-activity.js";
+import { normalizeSubagentActivity, SubagentActivityStore } from "./subagent-activity.js";
 import { assistantRecordId, dmPeerFromResult, dmRecordFromToolCall, entriesToRecords, renderToolResult, summarizeArgs, summaryRecord } from "./supervisor/real.js";
 
 const CUSTOM_OPTION = "Type something…";
@@ -562,21 +562,19 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     const st = stateFor(sessionId);
     for (const record of records) {
       if (record.role === "activity" && record.kind === "agent" && record.runId) {
-        st.subagents.apply(record, { revisionProvided: true });
+        st.subagents.applySnapshot(record);
       }
     }
     if (Array.isArray(body.subagents)) {
       for (const item of body.subagents) {
-        st.subagents.applyEvent(item?.eventType || "", item, {
-          parentMessageId: item?.parentMessageId,
-          source: "pi-subagents",
-        });
+        const record = normalizeSubagentActivity(item);
+        if (record) st.subagents.applySnapshot(record);
       }
     }
     for (const record of st.subagents.snapshot()) {
-      const existing = records.find(item => item.id === record.id);
-      if (existing) Object.assign(existing, { ...record });
-      else records.push({ ...record });
+      const index = records.findIndex(item => item.id === record.id);
+      if (index < 0) records.push(record);
+      else records[index] = record;
     }
     const unsaved = body.streamingMessage;
     if (unsaved?.parentId && !records.some(record => record.id === assistantRecordId(unsaved.parentId))) {

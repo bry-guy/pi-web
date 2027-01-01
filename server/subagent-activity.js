@@ -21,7 +21,7 @@ function object(value) {
 export function redactSubagentText(value, fallback = "") {
   if (typeof value !== "string") return fallback;
   return value
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\p{Cc}/gu, char => "\t\n\r".includes(char) ? char : "")
     .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]")
     .replace(/sk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
     .replace(/gh[oprsu]_[A-Za-z0-9_]+/g, "gh_[redacted]")
@@ -64,8 +64,11 @@ function eventStatus(value, eventType, details = {}) {
   const type = String(eventType || "").trim().toLowerCase();
   if (type === "created") return normalizeSubagentStatus(value, "queued");
   if (type === "started" || type === "resuming" || type === "progress" || type === "update" || type === "compacted" || type === "steered") return "running";
-  if (type === "completed") return "completed";
-  if (type === "failed") return "failed";
+  if (type === "completed" || type === "failed" || type === "resumed") {
+    const fallback = type === "failed" || details.error ? "failed" : "completed";
+    const status = normalizeSubagentStatus(value, fallback);
+    return isTerminalSubagentStatus(status) ? status : fallback;
+  }
   if (!value && details.error !== undefined) return "failed";
   if (!value && (details.result !== undefined || details.resultPreview !== undefined)) return "completed";
   return normalizeSubagentStatus(value, "running");
@@ -73,7 +76,7 @@ function eventStatus(value, eventType, details = {}) {
 
 function terminalSummary(value, status, fallback = "") {
   if (!isTerminalSubagentStatus(status)) return "";
-  const summary = value.resultPreview ?? value.result ?? value.error ?? value.summary ?? fallback;
+  const summary = value.resultPreview || value.result || value.error || value.summary || fallback;
   let output = redactSubagentText(summary, "");
   if (String(value.status || "").toLowerCase() === "aborted" && output) {
     output = `Aborted before completion. ${output}`;
@@ -117,6 +120,7 @@ export function normalizeSubagentActivity(value, {
     ...(groupId ? { groupId } : {}),
     parentMessageId: parent,
     revision,
+    ...(String(value.event || value.eventType || eventType).toLowerCase() === "resuming" ? { resuming: true } : {}),
     status,
     title: description || "Background agent",
     activity,
@@ -151,17 +155,18 @@ export class SubagentActivityStore {
     const runId = id(value.runId || value.agentId || value.id);
     if (!runId) return null;
     const existing = this.records.get(runId);
-    const terminalEvent = type === "completed" || type === "failed";
+    const status = eventStatus(value.status, type, value);
+    const terminalEvent = isTerminalSubagentStatus(status);
     const resuming = type === "resuming";
-    if (existing && isTerminalSubagentStatus(existing.status)
-      && !resuming
-      && (!terminalEvent || existing.status !== type)) return null;
+    if (existing && isTerminalSubagentStatus(existing.status) && !resuming && existing.status !== status) return null;
 
     const merged = existing
       ? { ...existing, runId, id: runId, description: existing.title, summary: resuming ? "" : existing.summary, ...(resuming ? { endedAt: null, error: "" } : {}), ...value }
       : { ...value };
     merged.runId = runId;
     merged.eventType = type;
+    if (value.toolCount === undefined && value.toolUses !== undefined) merged.toolCount = value.toolUses;
+    if (value.activity === undefined && (value.phase || value.currentActivity)) merged.activity = value.phase || value.currentActivity;
     const suppliedRevision = Number(value.revision);
     merged.revision = Number.isSafeInteger(suppliedRevision) && suppliedRevision > 0
       ? suppliedRevision
@@ -173,7 +178,8 @@ export class SubagentActivityStore {
     }
     if (resuming) {
       if (value.activity === undefined) merged.activity = "resuming";
-      merged.startedAt ||= value.startedAt || nowIso();
+      const suppliedStart = iso(value.startedAt);
+      merged.startedAt = suppliedStart && !(Date.parse(suppliedStart) <= Date.parse(existing?.endedAt)) ? suppliedStart : nowIso();
       merged.endedAt = null;
       merged.completedAt = null;
     }
@@ -194,6 +200,26 @@ export class SubagentActivityStore {
     if (!record) return null;
     if (!resuming && !record.summary && existing?.summary) record.summary = redactSubagentText(existing.summary, "");
     return this.apply(record, { revisionProvided: true, allowResume: resuming });
+  }
+
+  applySnapshot(record) {
+    const current = this.records.get(record.runId);
+    if (!current) return this.apply(record);
+    const incomingTerminal = isTerminalSubagentStatus(record.status);
+    const currentTerminal = isTerminalSubagentStatus(current.status);
+    const start = Date.parse(record.startedAt);
+    const currentStart = Date.parse(current.startedAt);
+    const finish = Date.parse(record.endedAt);
+    const currentFinish = Date.parse(current.endedAt);
+    if (!incomingTerminal && !currentTerminal && start < currentStart) return null;
+    if (incomingTerminal) {
+      if (currentTerminal && finish > currentFinish) {
+        return this.apply(record, { allowResume: true, revisionProvided: false });
+      }
+      if (finish < (currentTerminal ? currentFinish : currentStart)) return null;
+    }
+    const newerAttempt = !incomingTerminal && currentTerminal && start > currentFinish;
+    return this.apply(record, { allowResume: newerAttempt });
   }
 
   apply(value, options = {}) {

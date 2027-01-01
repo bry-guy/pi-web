@@ -464,9 +464,6 @@ header.bar {
 .activity-head strong { color: var(--text); font-weight: 500; font-size: 12px; }
 .activity-head > span { white-space: nowrap; }
 .activity-body { padding: 0 14px 11px; }
-.activity-inline-body { padding: 10px 30px 12px; color: var(--muted); font-size: 12px; line-height: 1.55; }
-.activity-inline-body > :first-child { margin-top: 0; }
-.activity-inline-body > :last-child { margin-bottom: 0; }
 .activity-task { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; color: var(--muted); font-size: 12px; }
 .activity-task.done { color: var(--faint); text-decoration: line-through; }
 .activity-task.active { color: var(--text); }
@@ -478,19 +475,25 @@ header.bar {
 .activity-status-glyph { color: var(--accent); }
 .activity-status.completed .activity-status-glyph { color: var(--green); }
 .activity-status.failed .activity-status-glyph, .activity-status.aborted .activity-status-glyph { color: var(--red); }
-.subagent-panel .activity-head { background: color-mix(in srgb, var(--surface) 78%, var(--accent-soft)); }
-.subagent-list { display: grid; gap: 1px; overflow: hidden; border-radius: var(--radius-md); background: var(--border); }
-.subagent-row { display: flex; align-items: flex-start; gap: 9px; min-width: 0; padding: 9px 10px; background: var(--surface-2); color: var(--muted); font-size: 12px; line-height: 1.45; }
-.subagent-row.running { color: var(--text); }
-.subagent-glyph { flex: 0 0 13px; color: var(--accent); font-family: var(--mono); text-align: center; }
-.subagent-row.queued .subagent-glyph { color: var(--faint); }
+.subagent-row { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: 48px; padding: 8px 0; border: 0; border-top: 1px solid var(--hairline); background: transparent; color: var(--text); font: 13px/1.45 var(--sans); text-align: left; cursor: pointer; }
+.subagent-row:hover, .subagent-row:focus-visible { background: var(--surface-2); }
+.subagent-glyph { flex: 0 0 8px; height: 8px; border: 1px solid var(--faint); border-radius: 50%; margin: 0 2px; }
+.subagent-row.running .subagent-glyph { border-color: var(--accent); background: var(--accent); }
 .subagent-main { min-width: 0; flex: 1; }
-.subagent-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
-.subagent-title strong { min-width: 0; overflow: hidden; color: inherit; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.subagent-title span { flex: 0 0 auto; overflow: hidden; color: var(--faint); font: 10.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.subagent-summary { margin-top: 4px; color: var(--muted); font-size: 11.5px; }
-.subagent-summary > :first-child { margin-top: 0; }
-.subagent-summary > :last-child { margin-bottom: 0; }
+.subagent-main > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-main strong { font-weight: 500; }
+.subagent-main > span { color: var(--muted); font-size: 12px; }
+.activity-card > button.block-head { width: 100%; border: 0; background: transparent; color: var(--text); text-align: left; }
+.activity-card > button.block-head:hover, .activity-card > button.block-head:focus-visible { background: var(--surface-2); }
+.agent-detail { position: fixed; inset: 0; margin: auto; width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 48px); padding: 0; overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg); box-shadow: var(--elevation-2); }
+.agent-detail::backdrop { background: rgb(0 0 0 / .55); }
+.agent-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 16px 8px; }
+.agent-detail-head h2 { margin: 0; font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
+.agent-detail-head button { cursor: pointer; border: 0; min-height: 32px; padding: 4px 8px; color: var(--text); background: var(--surface-2); border-radius: var(--radius-sm); }
+.agent-detail-head button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.agent-detail-body { padding: 0 16px 16px; overflow-wrap: anywhere; }
+.agent-detail-meta { color: var(--muted); font-size: 12px; }
+.agent-detail-body .markdown-content { margin-top: 14px; }
 .delivery-status { margin-top: 4px; color: var(--red); font: 10px var(--mono); text-align: right; }
 .turn-error { width: 100%; color: var(--red); font: 12px var(--mono); line-height: 1.5; white-space: pre-wrap; }
 .delivery-failed .bubble { opacity: .72; }
@@ -966,9 +969,6 @@ main.col.settings-open > pi-header { display: none; }
   .composer textarea { font-size: 16px; }
   .msg-user-row { min-width: 0; }
   .bubble { max-width: calc(100% - 42px); }
-  .subagent-title { display: block; }
-  .subagent-title strong { display: block; }
-  .subagent-title span { display: block; margin-top: 2px; }
   .modal { width: 100%; height: 80%; max-height: none; }
   .session-picker-scrim { align-items: stretch; padding: 0; }
   .session-picker { width: 100%; height: 100%; max-height: none; border-radius: 0; padding-top: env(safe-area-inset-top); }
@@ -1790,6 +1790,7 @@ pi-prime-panel { display: contents; }
 .block.activity-card .block-head { gap: 8px; }
 .block.activity-card .bh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-inline-glyph { width: 14px; text-align: center; font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.activity-inline-glyph .icon { display: block; width: 14px; height: 14px; }
 .activity-inline-glyph.completed { color: var(--green); }
 .activity-inline-glyph.running { color: var(--accent); }
 .activity-inline-glyph.failed, .activity-inline-glyph.aborted { color: var(--red); }
@@ -1800,8 +1801,6 @@ pi-prime-panel { display: contents; }
 [aria-expanded="true"] .activity-head-right .bh-caret,
 [aria-expanded="true"] .history-status .bh-caret { transform: rotate(90deg); }
 .activity-head-right { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; }
-.subagent-panel .activity-head { background: transparent; }
-
 .steps-back { display: inline-grid; place-items: center; }
 .steps-back .icon { width: 18px; height: 18px; }
 
