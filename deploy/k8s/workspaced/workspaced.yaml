@@ -86,6 +86,8 @@ spec:
               value: /etc/pi-workspaced/primes
             - name: WORKSPACED_AGENT_GRANTS_DIR
               value: /etc/pi-workspaced/agent-grants
+            - name: WORKSPACED_CALLERS_DIR
+              value: /etc/pi-workspaced/callers
             # workspaced owns OAuth refresh (persisted in pi-web-model-auth-oauth) and requires bearer auth.
             - name: WORKSPACED_OWN_OAUTH
               value: "1"
@@ -142,6 +144,9 @@ spec:
             - name: agent-grants
               mountPath: /etc/pi-workspaced/agent-grants
               readOnly: true
+            - name: callers
+              mountPath: /etc/pi-workspaced/callers
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -160,6 +165,11 @@ spec:
           configMap:
             name: agent-grants
             optional: true
+        - name: callers
+          secret:
+            secretName: workspaced-callers
+            optional: true
+            defaultMode: 0440
 ---
 apiVersion: v1
 kind: Service

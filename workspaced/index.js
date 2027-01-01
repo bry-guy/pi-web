@@ -11,7 +11,7 @@ import { followWorkspaceImage } from "./image-ref.js";
 import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.js";
 import { createPrimeDeliverer, createWorkerDms } from "./dm.js";
 import { createPrimeDmHub } from "./prime-dm.js";
-import { tokenMatches } from "./token.js";
+import { callerAllows, createCallers, isFullCaller } from "./callers.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
 const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "content-encoding", "authorization"];
@@ -19,19 +19,158 @@ const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade"
 // workspaced: manages codeless chats, primes, and OpenShell role sandboxes,
 // holds grants, and routes API traffic to each workspace's worker.
 // auth "network" means a NetworkPolicy admits only web; otherwise a bearer token.
-export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, modelAuth = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }) }) {
-  if (auth !== "network" && !token) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
+export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, modelAuth = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }), callers = null, callersDir = "", roleGrants = null, primeGrants = null, log = console.log }) {
+  if (auth !== "network" && !token && !callers && !callersDir) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
   const currentGrants = () => (typeof grants === "function" ? grants() : grants);
+  const currentRoleGrants = () => (typeof roleGrants === "function" ? roleGrants() : roleGrants) || {};
+  const currentPrimeGrants = () => (typeof primeGrants === "function" ? primeGrants() : primeGrants) || {};
+  const authCallers = auth === "network" ? null : callers ?? createCallers({ dir: callersDir, legacyToken: token || "", log });
   const app = new Hono();
   const named = handler => async c => {
     const name = c.req.param("name");
     return validName(name) ? handler(c, name) : c.json({ error: "invalid_name" }, 400);
   };
 
+  function classifyGrant(name) {
+    if (!name) return { kind: "other", grant: null };
+    const role = currentRoleGrants()[name];
+    if (role?.role) return { kind: "role", grant: role };
+    const prime = currentPrimeGrants()[name];
+    if (prime && !prime.role) return { kind: "prime", grant: prime };
+    return { kind: "other", grant: currentGrants()[name] || null };
+  }
+
+  function primeRoleAllowed(primeHeader, grantName, { workspace = null, project = null } = {}) {
+    if (!primeHeader) return { ok: false, message: "role sandboxes require the x-pi-prime header" };
+    const loaded = primes?.get?.() || { primes: {} };
+    const prime = loaded.primes?.[primeHeader];
+    if (!prime) return { ok: false, message: "unknown prime" };
+    const classified = classifyGrant(grantName);
+    if (classified.kind !== "role" || !classified.grant?.role) return { ok: false, message: "not a role sandbox" };
+    if (!Array.isArray(prime.roles) || !prime.roles.includes(classified.grant.role)) return { ok: false, message: "role is not listed for this prime" };
+    const expectedRepo = `project:${primeHeader}-${grantName}`;
+    if (workspace) {
+      if (workspace.repository !== expectedRepo) return { ok: false, message: "workspace does not belong to this prime" };
+    } else if (project) {
+      if (project !== `${primeHeader}-${grantName}`) return { ok: false, message: "role workspace does not belong to this prime" };
+      if (Array.isArray(classified.grant.repos) && !classified.grant.repos.includes(`project:${project}`)) return { ok: false, message: "role is not granted to this project" };
+    }
+    return { ok: true };
+  }
+
+  function parseRoute(method, path, purge) {
+    if (path === "/v1/workspaces" && method === "GET") return { action: "read" };
+    if (path === "/v1/grants" && method === "GET") return { action: "read" };
+    if (path === "/v1/primes" && method === "GET") return { action: "read" };
+    if (path === "/v1/model-auth/status" && method === "GET") return { action: "read" };
+    if (path === "/v1/workspaces" && method === "POST") return { action: "create" };
+    if (path === "/v1/model-auth" && (method === "PUT" || method === "PATCH")) return { action: "model-auth" };
+    const match = /^\/v1\/workspaces\/([^/]+)(\/.*)?$/.exec(path);
+    if (!match) return { action: "unknown" };
+    let name;
+    try { name = decodeURIComponent(match[1]); } catch { return { action: "unknown" }; }
+    const rest = match[2] || "";
+    if (!rest) {
+      if (method === "DELETE") return { action: purge ? "purge" : "delete", workspaceName: name };
+      return { action: "unknown", workspaceName: name };
+    }
+    const routes = [
+      ["/wake", "POST", "wake"], ["/restart", "POST", "restart"], ["/reset", "POST", "reset"],
+      ["/reload", "POST", "reload"], ["/sleep", "POST", "sleep"], ["/pin", "PUT", "pin"],
+      ["/consolidate", "POST", "consolidate"], ["/grant", "PUT", "grant"],
+    ];
+    for (const [suffix, routeMethod, action] of routes) {
+      if (rest === suffix && method === routeMethod) return { action, workspaceName: name };
+    }
+    if (rest === "/api" || rest.startsWith("/api/")) return { action: "api", workspaceName: name, rest };
+    return { action: "unknown", workspaceName: name };
+  }
+
+  function shouldLog(route, method, status) {
+    if (status === 403) return true;
+    if (route.action === "read" || route.action === "unknown") return false;
+    if (route.action === "api") {
+      if (["GET", "HEAD", "OPTIONS"].includes(method)) return false;
+      if (route.rest && PASSIVE.test(route.rest)) return false;
+    }
+    return true;
+  }
+
   app.get("/healthz", c => c.json({ ok: true }));
   app.use("/v1/*", async (c, next) => {
-    if (auth !== "network" && !tokenMatches(c.req.header("authorization"), token)) return c.json({ error: "unauthorized" }, 401);
+    const caller = auth === "network" ? "local" : authCallers.identify(c.req.header("authorization"))?.name || null;
+    if (!caller) return c.json({ error: "unauthorized" }, 401);
+    const route = parseRoute(c.req.method, c.req.path, c.req.query("purge") === "1");
+    const prime = String(c.req.header("x-pi-prime") || "").trim() || null;
+    let workspaceName = route.workspaceName || null;
+    let grantName = null;
+    let kind = "other";
+    if (route.action === "create") {
+      const body = await c.req.raw.clone().json().catch(() => null);
+      if (body?.chats === true) {
+        workspaceName = CHATS_WORKSPACE;
+        grantName = "default";
+      } else {
+        workspaceName = typeof body?.project === "string" ? body.project.trim() || null : null;
+        grantName = typeof body?.grant === "string" && body.grant.trim() ? body.grant.trim() : "default";
+        kind = classifyGrant(grantName).kind;
+      }
+    }
+    if (!isFullCaller(caller)) {
+      let allowed = false;
+      let message = "";
+      if (route.action === "read") {
+        allowed = true;
+      } else if (route.action === "unknown") {
+        message = "unknown route";
+      } else if (route.action === "create") {
+        allowed = callerAllows(caller, "create", kind);
+        if (allowed && caller === "prime-runner" && kind === "role") {
+          const check = primeRoleAllowed(prime, grantName, { project: workspaceName });
+          allowed = check.ok;
+          message = check.message || "";
+        } else if (allowed && caller === "prime-runner" && kind === "prime") {
+          const grant = classifyGrant(grantName).grant;
+          if (!grant || workspaceName !== grant.name) { allowed = false; message = "prime workspace name does not match its grant"; }
+        }
+        if (!allowed && !message) message = `caller may not create a ${kind} sandbox`;
+      } else if (["wake", "sleep", "restart", "reload", "consolidate", "api", "delete", "purge"].includes(route.action)) {
+        let workspace = null;
+        if (workspaceName) {
+          const list = await provider.list().catch(() => null);
+          workspace = list?.find?.(w => w.name === workspaceName) || null;
+        }
+        if (!workspace) {
+          message = "workspace not found or not allowed";
+        } else {
+          grantName = workspace.grant || "default";
+          const classified = classifyGrant(grantName);
+          kind = classified.kind;
+          allowed = callerAllows(caller, route.action, kind);
+          if (allowed && caller === "prime-runner" && kind === "role") {
+            const check = primeRoleAllowed(prime, grantName, { workspace });
+            allowed = check.ok;
+            message = check.message || "";
+          }
+          if (!allowed && !message) message = `caller may not ${route.action} a ${kind} sandbox`;
+        }
+      } else {
+        message = `caller may not ${route.action}`;
+      }
+      if (!allowed) {
+        log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: grantName, status: 403 }));
+        return c.json({ error: "caller_not_allowed", message: message || `caller ${caller} is not allowed` }, 403);
+      }
+    } else if (route.workspaceName && route.action !== "read" && route.action !== "create") {
+      const list = await provider.list().catch(() => []);
+      const workspace = list.find?.(w => w.name === workspaceName);
+      if (workspace?.grant) grantName = workspace.grant;
+    }
     await next();
+    const status = c.res?.status ?? 500;
+    if (shouldLog(route, c.req.method, status)) {
+      log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: grantName, status }));
+    }
   });
 
   app.get("/v1/workspaces", async c => {
@@ -306,7 +445,12 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
     publish: content => provider.setModelAuth(content),
   });
   await modelAuth.init();
-  const app = createWorkspaced({ provider, grants: getGrants, primes, modelAuth, lifecycle, token, auth });
+  const app = createWorkspaced({
+    provider, grants: getGrants, primes, modelAuth, lifecycle, token, auth,
+    callersDir: env.WORKSPACED_CALLERS_DIR || "",
+    roleGrants: () => agentGrants?.get().grants || {},
+    primeGrants: () => primes?.get().grants || {},
+  });
   // Existing workers keep the manifest they were created with; re-apply the current one (Kubernetes
   // only rolls a worker whose template actually changed, e.g. new env).
   const refreshGrants = async () => {
