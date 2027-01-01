@@ -7,10 +7,11 @@ import YAML from "yaml";
 import {
   compilePinnedPermissions,
   createAgentGrantsLoader,
+  formatPrimeAuthorityMeta,
   loadAgentGrantsDir,
   loadClusterServiceUrls,
   matchesAuthorityTarget,
-  matchPrimeAuthority,
+  matchPrimeAuthorities,
   mergeAgentGrants,
   normalizePermission,
   pinPermission,
@@ -194,33 +195,42 @@ test("createAgentGrantsLoader reloads on file change and mergeAgentGrants supers
   assert.deepEqual(merged["legacy-op"].repos, ["project:other-legacy-op"]);
 });
 
-test("authority permissions normalize, match targets strictly, block roles, and attach to primes with zero OpenShell surface", (t) => {
+test("composable authority permissions normalize, match targets strictly, compose without scope bleed, block roles, and attach to primes with zero OpenShell surface", (t) => {
   const dir = makeTempDir(t);
   const delegateYaml = `
 name: authority-delegate
 description: Scoped delegate
 authority:
-  level: delegate
+  actions:
+    - assign_work
+    - approve_decision
+    - approve_merge
   targets:
     - "tau/pi:*"
     - "mac/pi:*"
   note: "Routine approvals within Bryan's known intent."
 `;
-  const instructYaml = `
-name: bunker-director-instruct
+  const bunkerYaml = `
+name: bunker-director-swarm
 authority:
-  level: instruct
+  actions:
+    - assign_work
+    - approve_decision
+    - approve_merge
+    - approve_publish
   targets:
-    - "mac/pi:swarm"
-  note: "Direct Bunker work instructions."
+    - "mac/pi:bunker-swarm"
+  repos:
+    - "bry-guy/bunker"
+  note: "Scoped strictly to bry-guy/bunker iteration."
 `;
   const delDef = normalizePermission(YAML.parse(delegateYaml), "authority-delegate");
-  const insDef = normalizePermission(YAML.parse(instructYaml), "bunker-director-instruct");
+  const bunkerDef = normalizePermission(YAML.parse(bunkerYaml), "bunker-director-swarm");
   const delPin = pinPermission(delDef);
-  const insPin = pinPermission(insDef);
+  const bunkerPin = pinPermission(bunkerDef);
   const catalog = new Map([
     [delDef.name, delDef],
-    [insDef.name, insDef],
+    [bunkerDef.name, bunkerDef],
   ]);
 
   assert.throws(
@@ -240,27 +250,63 @@ authority:
 
   const parsedPrime = parsePrimeSpec(
     "bunker-director",
-    { primeYamlText: YAML.stringify({ name: "bunker-director", permissions: [insPin] }) },
+    { primeYamlText: YAML.stringify({ name: "bunker-director", permissions: [bunkerPin] }) },
     { permissionCatalog: catalog },
   );
   assert.equal(parsedPrime.prime.authorities.length, 1);
-  assert.equal(parsedPrime.prime.authorities[0].level, "instruct");
-  assert.equal(parsedPrime.prime.authorities[0].grant, `bunker-director-instruct@${insPin.split("@")[1].slice(0, 12)}`);
+  assert.deepEqual(parsedPrime.prime.authorities[0].actions, [
+    "approve_decision",
+    "approve_merge",
+    "approve_publish",
+    "assign_work",
+  ]);
+  assert.deepEqual(parsedPrime.prime.authorities[0].repos, ["bry-guy/bunker"]);
+  assert.equal(parsedPrime.prime.authorities[0].grant, `bunker-director-swarm@${bunkerPin.split("@")[1].slice(0, 12)}`);
   assert.deepEqual(parsedPrime.grant.providers, []);
   assert.deepEqual(parsedPrime.grant.egress, []);
   assert.equal(parsedPrime.grant.authorities, undefined);
 
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm"), true);
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "MAC/pi:Swarm"), true);
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-a1b2c3d4"), true);
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-frontend"), false);
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/pi:swarm-other"), false);
-  assert.equal(matchesAuthorityTarget("mac/pi:swarm", "mac/cc:swarm"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "MAC/pi:Bunker-Swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm-a1b2c3d4"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:swarm"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm-frontend"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/cc:bunker-swarm"), false);
   assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/pi:pi-web-polish"), true);
   assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/cc:claude"), false);
   assert.equal(matchesAuthorityTarget("mac/pi:*", "tau/pi:homelab"), false);
 
-  const compiledBoth = compilePinnedPermissions([insPin, delPin], catalog, { label: "prime both", allowAuthority: true });
-  assert.equal(matchPrimeAuthority(compiledBoth.authorities, "mac/pi:swarm").level, "delegate");
-  assert.equal(matchPrimeAuthority(compiledBoth.authorities, "worker:labrat"), null);
+  const compiledBoth = compilePinnedPermissions([bunkerPin, delPin], catalog, { label: "prime both", allowAuthority: true });
+  const bothMatches = matchPrimeAuthorities(compiledBoth.authorities, "mac/pi:bunker-swarm");
+  assert.deepEqual(bothMatches.map((m) => m.name), ["authority-delegate", "bunker-director-swarm"]);
+  const composedMeta = formatPrimeAuthorityMeta(bothMatches);
+  assert.deepEqual(Object.keys(composedMeta), ["grant.1", "grant.2"]);
+  assert.match(composedMeta["grant.1"], /^authority-delegate@[a-f0-9]{12} \| actions=approve_decision,approve_merge,assign_work \| scope=general/);
+  assert.match(composedMeta["grant.2"], /^bunker-director-swarm@[a-f0-9]{12} \| actions=approve_decision,approve_merge,approve_publish,assign_work \| repos=bry-guy\/bunker/);
+  assert.deepEqual(matchPrimeAuthorities(compiledBoth.authorities, "worker:labrat"), []);
+  assert.equal(formatPrimeAuthorityMeta([]), undefined);
+
+  const overLimitPins = [];
+  const bigCatalog = new Map();
+  for (let i = 0; i < 7; i++) {
+    const def = normalizePermission(
+      { name: `auth-${i}`, authority: { actions: ["assign_work"], targets: ["mac/pi:*"] } },
+      `auth-${i}`,
+    );
+    bigCatalog.set(def.name, def);
+    overLimitPins.push(pinPermission(def));
+  }
+  assert.throws(
+    () => compilePinnedPermissions(overLimitPins, bigCatalog, { label: "over-limit", allowAuthority: true }),
+    /may pin at most 6 authority permissions/,
+  );
+
+  assert.throws(
+    () => normalizePermission({ name: "bad-deploy", authority: { actions: ["approve_deploy"], targets: ["mac/pi:*"], repos: ["bry-guy/bunker"] } }, "bad-deploy"),
+    /unsupported authority action/,
+  );
+  assert.throws(
+    () => normalizePermission({ name: "bad-publish", authority: { actions: ["approve_publish"], targets: ["mac/pi:bunker-swarm"] } }, "bad-publish"),
+    /requires non-empty repos scope/,
+  );
 });

@@ -11,25 +11,59 @@ const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HTTP_METHOD = /^(GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE)$/;
 const AUTHORITY_TARGET = /^[a-z0-9][a-z0-9-]{0,31}\/pi:(?:\*|[a-z0-9][a-z0-9._-]{0,127})$/;
-const AUTHORITY_NOTE_MAX = 400;
+const AUTHORITY_REPO = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+const AUTHORITY_MAX_REPOS = 8;
+const AUTHORITY_NOTE_MAX = 240;
+const AUTHORITY_META_VAL_MAX = 512;
+export const MAX_AUTHORITIES_PER_PRIME = 6;
+export const AUTHORITY_ACTIONS = [
+  "approve_decision",
+  "approve_merge",
+  "approve_publish",
+  "assign_work",
+];
+const AUTHORITY_ACTION_SET = new Set(AUTHORITY_ACTIONS);
+const AUTHORITY_REPO_SCOPED_ACTIONS = new Set(["approve_publish"]);
+const ALLOWED_AUTHORITY_KEYS = new Set(["actions", "targets", "repos", "note"]);
 const COLLISION_HEX_RE = /^-[0-9a-f]{8}$/;
-const AUTHORITY_RANK = { instruct: 1, delegate: 2 };
 
 function hasControlChar(value) {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
   }
   return false;
+}
+
+export function formatAuthorityMetaValue({ grant, actions, repos, note }) {
+  const parts = [
+    grant,
+    `actions=${actions.join(",")}`,
+    repos?.length ? `repos=${repos.join(",")}` : "scope=general (non-deploy, non-CODEOWNERS)",
+  ];
+  if (note) parts.push(`note=${note}`);
+  return parts.join(" | ");
 }
 
 function normalizeAuthority(rawAuthority, permName) {
   if (!rawAuthority || typeof rawAuthority !== "object" || Array.isArray(rawAuthority)) {
     throw new Error(`Permission "${permName}": authority must be a mapping`);
   }
-  const level = String(rawAuthority.level ?? "").trim();
-  if (level !== "instruct" && level !== "delegate") {
-    throw new Error(`Permission "${permName}": unsupported authority level "${rawAuthority.level}"`);
+  for (const key of Object.keys(rawAuthority)) {
+    if (!ALLOWED_AUTHORITY_KEYS.has(key)) {
+      throw new Error(`Permission "${permName}": unsupported authority key "${key}"`);
+    }
+  }
+  const actions = [
+    ...new Set(asArray(rawAuthority.actions).map((a) => String(a).trim().toLowerCase()).filter(Boolean)),
+  ].sort();
+  if (!actions.length) {
+    throw new Error(`Permission "${permName}": authority requires at least one action`);
+  }
+  for (const action of actions) {
+    if (!AUTHORITY_ACTION_SET.has(action)) {
+      throw new Error(`Permission "${permName}": unsupported authority action "${action}"`);
+    }
   }
   const targets = [
     ...new Set(asArray(rawAuthority.targets).map((t) => String(t).trim().toLowerCase()).filter(Boolean)),
@@ -44,16 +78,58 @@ function normalizeAuthority(rawAuthority, permName) {
       );
     }
   }
-  if (typeof rawAuthority.note !== "string") {
-    throw new Error(`Permission "${permName}": authority requires a string note`);
+  let repos;
+  if (rawAuthority.repos !== undefined && rawAuthority.repos !== null) {
+    repos = [
+      ...new Set(asArray(rawAuthority.repos).map((r) => String(r).trim().toLowerCase()).filter(Boolean)),
+    ].sort();
+    if (!repos.length) {
+      throw new Error(`Permission "${permName}": authority.repos must be non-empty when specified`);
+    }
+    if (repos.length > AUTHORITY_MAX_REPOS) {
+      throw new Error(`Permission "${permName}": authority.repos exceeds max ${AUTHORITY_MAX_REPOS}`);
+    }
+    for (const repo of repos) {
+      if (!AUTHORITY_REPO.test(repo)) {
+        throw new Error(`Permission "${permName}": invalid authority repo "${repo}" (expected <owner>/<repo>)`);
+      }
+    }
   }
-  const note = rawAuthority.note.trim();
-  if (!note || note.length > AUTHORITY_NOTE_MAX || hasControlChar(note)) {
+  for (const action of actions) {
+    if (AUTHORITY_REPO_SCOPED_ACTIONS.has(action) && !repos?.length) {
+      throw new Error(`Permission "${permName}": authority action "${action}" requires non-empty repos scope`);
+    }
+  }
+  let note;
+  if (rawAuthority.note !== undefined && rawAuthority.note !== null) {
+    if (typeof rawAuthority.note !== "string") {
+      throw new Error(`Permission "${permName}": authority.note must be a string`);
+    }
+    const trimmed = rawAuthority.note.trim();
+    if (!trimmed || trimmed.length > AUTHORITY_NOTE_MAX || hasControlChar(trimmed)) {
+      throw new Error(
+        `Permission "${permName}": authority.note must be a single line of 1-${AUTHORITY_NOTE_MAX} printable characters`,
+      );
+    }
+    note = trimmed;
+  }
+  const sampleMeta = formatAuthorityMetaValue({
+    grant: `${permName}@000000000000`,
+    actions,
+    repos,
+    note,
+  });
+  if (sampleMeta.length > AUTHORITY_META_VAL_MAX) {
     throw new Error(
-      `Permission "${permName}": authority.note must be a single line of 1-${AUTHORITY_NOTE_MAX} printable characters`,
+      `Permission "${permName}": formatted authority metadata exceeds ${AUTHORITY_META_VAL_MAX} characters`,
     );
   }
-  return { level, targets, note };
+  return {
+    actions,
+    targets,
+    ...(repos ? { repos } : {}),
+    ...(note ? { note } : {}),
+  };
 }
 
 export const DEFAULT_CLUSTER_SERVICE_URLS = {
@@ -258,18 +334,21 @@ export function matchesAuthorityTarget(pattern, to) {
   return tSlug.startsWith(prefix) && COLLISION_HEX_RE.test(tSlug.slice(prefix.length));
 }
 
-export function matchPrimeAuthority(authorities, to) {
-  if (!Array.isArray(authorities) || !authorities.length) return null;
-  const matches = authorities.filter(
-    (a) => a && Array.isArray(a.targets) && a.targets.some((pattern) => matchesAuthorityTarget(pattern, to)),
-  );
-  if (!matches.length) return null;
-  matches.sort((a, b) => {
-    const rankDiff = (AUTHORITY_RANK[b.level] || 0) - (AUTHORITY_RANK[a.level] || 0);
-    if (rankDiff !== 0) return rankDiff;
-    return String(a.name || "").localeCompare(String(b.name || ""));
-  });
-  return matches[0];
+export function matchPrimeAuthorities(authorities, to) {
+  if (!Array.isArray(authorities) || !authorities.length) return [];
+  return authorities
+    .filter((a) => a && Array.isArray(a.targets) && a.targets.some((pattern) => matchesAuthorityTarget(pattern, to)))
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+}
+
+export function formatPrimeAuthorityMeta(matches) {
+  if (!Array.isArray(matches) || !matches.length) return undefined;
+  const meta = {};
+  const capped = matches.slice(0, MAX_AUTHORITIES_PER_PRIME);
+  for (let i = 0; i < capped.length; i++) {
+    meta[`grant.${i + 1}`] = formatAuthorityMetaValue(capped[i]);
+  }
+  return meta;
 }
 
 export function permissionDigest(def) {
@@ -338,14 +417,20 @@ export function compilePinnedPermissions(
       if (!allowAuthority) {
         throw new Error(`${label}: roles may not pin authority permission "${name}" (primes only)`);
       }
-      authorities.push({
-        grant: `${def.name}@${actual.slice(0, 12)}`,
-        name: def.name,
-        digest: actual,
-        level: def.authority.level,
-        targets: [...def.authority.targets],
-        note: def.authority.note,
-      });
+      if (!authorities.some((a) => a.name === def.name)) {
+        authorities.push({
+          grant: `${def.name}@${actual.slice(0, 12)}`,
+          name: def.name,
+          digest: actual,
+          actions: [...def.authority.actions],
+          targets: [...def.authority.targets],
+          ...(def.authority.repos ? { repos: [...def.authority.repos] } : {}),
+          ...(def.authority.note ? { note: def.authority.note } : {}),
+        });
+        if (authorities.length > MAX_AUTHORITIES_PER_PRIME) {
+          throw new Error(`${label}: may pin at most ${MAX_AUTHORITIES_PER_PRIME} authority permissions`);
+        }
+      }
     }
     resolvedPerms.push(def);
   }

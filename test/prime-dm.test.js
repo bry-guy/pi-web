@@ -255,23 +255,32 @@ test("a DM creates the Prime's conversation when it has none, and fails when it 
   stuck.lifecycle.stop();
 });
 
-test("createPrimeDmHub derives requestedPolicy and host-verified meta from prime authorities and logs audit events", async () => {
+test("createPrimeDmHub derives requestedPolicy and multi-grant meta from prime authorities, blocks cc targets, and logs audit events", async () => {
   const logs = [];
   const authoritiesByPrime = {
     secretary: [{
       grant: "authority-delegate@0123456789ab",
       name: "authority-delegate",
-      level: "delegate",
+      actions: ["approve_decision", "approve_merge", "assign_work"],
       targets: ["mac/pi:*", "tau/pi:*"],
       note: "Routine approvals within Bryan's intent.",
     }],
-    "bunker-director": [{
-      grant: "bunker-director-instruct@fedcba987654",
-      name: "bunker-director-instruct",
-      level: "instruct",
-      targets: ["mac/pi:swarm"],
-      note: "Direct Bunker work instructions.",
-    }],
+    "bunker-director": [
+      {
+        grant: "bunker-director-swarm@fedcba987654",
+        name: "bunker-director-swarm",
+        actions: ["approve_decision", "approve_merge", "approve_publish", "assign_work"],
+        targets: ["mac/pi:bunker-swarm"],
+        repos: ["bry-guy/bunker"],
+        note: "Scoped strictly to bry-guy/bunker iteration.",
+      },
+      {
+        grant: "bunker-director-notes@112233445566",
+        name: "bunker-director-notes",
+        actions: ["assign_work"],
+        targets: ["mac/pi:bunker-swarm"],
+      },
+    ],
     labrat: [],
   };
   const hub = createPrimeDmHub({
@@ -300,36 +309,42 @@ test("createPrimeDmHub derives requestedPolicy and host-verified meta from prime
   assert.equal(secFrame.toSessionKey, "");
   assert.equal(secFrame.requestedPolicy, "tools");
   assert.deepEqual(secFrame.meta, {
-    grant: "authority-delegate@0123456789ab",
-    authority: "delegate",
-    scope: "Routine approvals within Bryan's intent.",
+    "grant.1": "authority-delegate@0123456789ab | actions=approve_decision,approve_merge,assign_work | scope=general (non-deploy, non-CODEOWNERS) | note=Routine approvals within Bryan's intent.",
   });
 
-  const dirMatch = await sendAndAck("bunker-director", "mac/pi:swarm-a1b2c3d4", "Build scene 2.");
+  const dirMatch = await sendAndAck("bunker-director", "mac/pi:bunker-swarm-a1b2c3d4", "Build scene 2.");
   assert.equal(dirMatch.requestedPolicy, "tools");
-  assert.equal(dirMatch.meta.authority, "instruct");
-  assert.equal(dirMatch.meta.grant, "bunker-director-instruct@fedcba987654");
+  assert.deepEqual(dirMatch.meta, {
+    "grant.1": "bunker-director-notes@112233445566 | actions=assign_work | scope=general (non-deploy, non-CODEOWNERS)",
+    "grant.2": "bunker-director-swarm@fedcba987654 | actions=approve_decision,approve_merge,approve_publish,assign_work | repos=bry-guy/bunker | note=Scoped strictly to bry-guy/bunker iteration.",
+  });
 
-  const dirOutside = await sendAndAck("bunker-director", "mac/pi:swarm-frontend", "Out of scope.");
+  const dirOutside = await sendAndAck("bunker-director", "mac/pi:swarm", "Out of scope.");
   assert.equal(dirOutside.requestedPolicy, "reply-only");
   assert.equal(dirOutside.meta, undefined);
 
-  const dirClaude = await sendAndAck("secretary", "mac/cc:claude", "Should not elevate cc.");
-  assert.equal(dirClaude.requestedPolicy, "reply-only");
-  assert.equal(dirClaude.meta, undefined);
+  const ccRejected = await hub.sendFromPrime("secretary", { to: "mac/cc:claude", text: "Should reject cc." });
+  assert.equal(ccRejected.ok, false);
+  assert.equal(ccRejected.status, 400);
+  assert.equal(ccRejected.error, "invalid_target");
 
-  const labFrame = await sendAndAck("labrat", "mac/pi:swarm", "Health report.");
+  const labFrame = await sendAndAck("labrat", "mac/pi:bunker-swarm", "Health report.");
   assert.equal(labFrame.requestedPolicy, "reply-only");
   assert.equal(labFrame.meta, undefined);
 
   const auditEvents = logs
     .map(l => { try { return JSON.parse(l); } catch { return null; } })
     .filter(e => e?.event === "prime_dm_authority");
-  assert.equal(auditEvents.length, 5);
-  assert.equal(auditEvents[0].grant, "authority-delegate@0123456789ab");
+  assert.equal(auditEvents.length, 4);
+  assert.deepEqual(auditEvents[0].grants, [{
+    grant: "authority-delegate@0123456789ab",
+    actions: ["approve_decision", "approve_merge", "assign_work"],
+  }]);
   assert.equal(auditEvents[0].requestedPolicy, "tools");
-  assert.equal(auditEvents[4].grant, null);
-  assert.equal(auditEvents[4].requestedPolicy, "reply-only");
+  assert.equal(auditEvents[1].grants.length, 2);
+  assert.deepEqual(auditEvents[1].grants[1].repos, ["bry-guy/bunker"]);
+  assert.deepEqual(auditEvents[3].grants, []);
+  assert.equal(auditEvents[3].requestedPolicy, "reply-only");
 
   hub.stop();
 });

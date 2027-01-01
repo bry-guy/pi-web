@@ -4,7 +4,7 @@
 // persistent conversation session, and exposes per-Prime authenticated HTTP endpoints on the DM port
 // so Prime sandboxes can call `dm_peers` and `dm_send` without holding relay credentials.
 import { createHmac, randomUUID } from "node:crypto";
-import { matchPrimeAuthority } from "./agent-grants.js";
+import { formatPrimeAuthorityMeta, matchPrimeAuthorities } from "./agent-grants.js";
 import { validName } from "./manifests.js";
 import { tokenMatches } from "./token.js";
 
@@ -12,7 +12,7 @@ const MAX_TEXT = 32_000;
 const QUEUE_MODES = new Set(["off", "blip", "always"]);
 const MAX_SEEN = 512;
 const SENDER_RE = /^[a-z0-9][a-z0-9-]{0,31}\/(?:pi|cc):[\w.-]{1,128}$/;
-const TARGET_RE = /^[a-z0-9][a-z0-9-]{0,31}\/(?:pi|cc):[\w.-]{1,128}$|^worker:[a-z0-9][a-z0-9-]{0,62}(?::[A-Za-z0-9_-]{8,128})?$/;
+const TARGET_RE = /^[a-z0-9][a-z0-9-]{0,31}\/pi:[\w.-]{1,128}$|^worker:[a-z0-9][a-z0-9-]{0,62}(?::[A-Za-z0-9_-]{8,128})?$/;
 
 // The relay accepts only [A-Za-z0-9_-] in session keys.
 const sessionKeyFor = primeName => `prime-${primeName}`;
@@ -270,11 +270,9 @@ export function createPrimeDmHub({
     if (!ws || ws.readyState !== 1) return { ok: false, status: 503, error: "relay_disconnected" };
     const reqId = `req_${randomUUID().replace(/-/g, "")}`;
     const isWorkerTarget = target.startsWith("worker:");
-    const authority = isWorkerTarget ? null : matchPrimeAuthority(getPrimeAuthorities?.(fromPrime) || [], target);
-    const requestedPolicy = authority ? "tools" : "reply-only";
-    const meta = authority
-      ? { grant: authority.grant, authority: authority.level, scope: authority.note }
-      : undefined;
+    const matches = isWorkerTarget ? [] : matchPrimeAuthorities(getPrimeAuthorities?.(fromPrime) || [], target);
+    const requestedPolicy = matches.length ? "tools" : "reply-only";
+    const meta = formatPrimeAuthorityMeta(matches);
     const frame = {
       op: "send",
       reqId,
@@ -295,8 +293,11 @@ export function createPrimeDmHub({
         to: target,
         messageId,
         requestedPolicy,
-        grant: authority ? authority.grant : null,
-        authority: authority ? authority.level : "none",
+        grants: matches.map(m => ({
+          grant: m.grant,
+          actions: m.actions,
+          ...(m.repos ? { repos: m.repos } : {}),
+        })),
       }));
     }
     return await new Promise(resolve => {
