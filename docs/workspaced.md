@@ -16,8 +16,9 @@ web can also run it inside itself: with `PI_WEB_WORKSPACED_URL=local`, web build
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3150` | Listen port |
-| `WORKSPACED_TOKEN` | required | Bearer token web must send |
-| `WORKSPACED_AUTH` | `token` | `network` drops the token and trusts a NetworkPolicy that admits only web. Use it only where policies are enforced |
+| `WORKSPACED_TOKEN` | unset | Legacy shared bearer token, accepted as caller `legacy` with full rights while set. Use for the changeover only |
+| `WORKSPACED_CALLERS_DIR` | unset | Directory with one Secret file per caller (`pi-web`, `prime-runner`, `mac`, `tau`), file name = caller name, content = token (at least 32 characters, unique). Read per request so rotated Secrets need no restart |
+| `WORKSPACED_AUTH` | `token` | `network` drops the token and trusts a NetworkPolicy that admits only web (caller `local`). Use it only where policies are enforced |
 | `WORKSPACED_DM_TOKEN` | unset (off) | Opens the [worker DM](#worker-dms) port and is the bearer token it requires. At least 16 characters |
 | `WORKSPACED_DM_PORT` | `3151` | Worker DM port |
 | `WORKSPACED_MAX_AWAKE` | `3` | At most this many workers run at once. Waking another puts the least recently used idle one to sleep (never a pinned or busy one). `0` disables. Sleeping keeps the volume; background processes stop unless the project is pinned *Keep awake* |
@@ -43,6 +44,12 @@ The naming variables only matter for a cluster that already has workers: Deploym
 workspaced's own ServiceAccount needs, in each worker namespace: create/get/list/patch/delete on Deployments, Services and PVCs, plus create/update on the model auth Secret `pi-web-model-auth` (with the default `WORKSPACED_SECRET_PREFIX`). When `WORKSPACED_OWN_OAUTH=1`, it also needs get/create/update on `pi-web-model-auth-oauth` in its home namespace only (never mounted into worker pods). It does not need to create ServiceAccounts, Roles or other Secrets.
 
 For live CPU and memory in the sidebar, grant one more read: `get` and `list` on `pods` in apiGroup `metrics.k8s.io`, in each worker namespace (a namespaced Role and RoleBinding). Without it, or without metrics-server, usage shows as unavailable and nothing else changes. This repository ships no RBAC manifests; add the rule to your deployment's Role.
+
+## Callers
+
+With `WORKSPACED_CALLERS_DIR`, each caller has its own token. `pi-web` and the legacy `WORKSPACED_TOKEN` may do everything. `mac` and `tau` may list/read and create, wake, sleep, restart, reload, delete (with or without purge) and use `/api/*` only for role sandboxes (grants from `agent-grants`, not primes, chats or static grants). `prime-runner` may do the same plus consolidate for prime sandboxes, and may touch a role sandbox only when it sends `x-pi-prime: <prime>` and that prime's `roles` list names the sandbox's actual role. Unknown routes or workspaces, model-auth changes, grant changes, reset, pin, consolidate (for `mac`/`tau`), and purging a prime are refused with `403` `caller_not_allowed`. Tokens shorter than 32 characters or shared between callers disable those callers and log a warning. Auth `network` (embedded/local mode) is caller `local` with full rights.
+
+Changeover: create the `workspaced-callers` Secret (keys `pi-web`, `prime-runner`, `mac`, `tau`); workspaced picks it up without a restart. Then switch each consumer to its own key (web's `PI_WEB_WORKSPACED_TOKEN` from `pi-web`, prime-runner's `WORKSPACED_TOKEN` from `prime-runner`, tau/mac from their keys), checking each works. Once all consumers use caller tokens, remove `WORKSPACED_TOKEN` from workspaced.
 
 ## Service dependencies
 
@@ -178,7 +185,7 @@ Workers are untrusted, so `accepted` is sent before the worker is contacted and 
 
 ## API
 
-All routes need `Authorization: Bearer $WORKSPACED_TOKEN`. `GET /v1/workspaces` (add `?detail=1` for `busy`, `lastUsed`, `usage` per workspace and `usageAvailable`; usage is `{cpuMillicores, memoryBytes}` from metrics-server, or from `ps` for the local provider, which reports one process and its CPU averaged over its life), `POST /v1/workspaces` (`{"repository": …, "grant"?: …}`, `{"project": "<name>"}` for a pi project's worker, or `{"chats": true}` for the repository-less `chats` worker), `DELETE /v1/workspaces/:name`, `POST …/:name/wake`, `POST …/:name/sleep` (409 `workspace_busy` for a busy worker unless `?force=1`), `PUT …/:name/pin`, `PUT …/:name/grant`,
+All routes need a caller bearer token (`WORKSPACED_CALLERS_DIR`, or the legacy `WORKSPACED_TOKEN`). `GET /v1/workspaces` (add `?detail=1` for `busy`, `lastUsed`, `usage` per workspace and `usageAvailable`; usage is `{cpuMillicores, memoryBytes}` from metrics-server, or from `ps` for the local provider, which reports one process and its CPU averaged over its life), `POST /v1/workspaces` (`{"repository": …, "grant"?: …}`, `{"project": "<name>"}` for a pi project's worker, or `{"chats": true}` for the repository-less `chats` worker), `DELETE /v1/workspaces/:name`, `POST …/:name/wake`, `POST …/:name/sleep` (409 `workspace_busy` for a busy worker unless `?force=1`), `PUT …/:name/pin`, `PUT …/:name/grant`,
 `POST …/:name/restart` (new pods, same volume; the worker stays awake and re-runs `PI_WEB_PRESTART_COMMAND`), `POST …/:name/reset` (wipes the volume: scale to 0, drop the PVC, recreate it, scale up; body must be `{"confirm": "<name>"}` or `400`; the project must be added again afterwards), `POST …/:name/reload` (re-fetches the Pi profile and dotfiles resources and reloads Pi; never wakes a sleeping worker, `409 asleep`). Restart, reset and sleep refuse a busy worker with `409 workspace_busy` unless `?force=1`; reload's busy case is the worker's `409 pi_configuration_busy`. Restart and reset also refuse sleeping workers with `409 asleep`.
  `GET /v1/grants`, `GET /v1/model-auth/status`, `PUT /v1/model-auth`, `PATCH /v1/model-auth`, and `/w/:name/*`, which proxies to the worker. Requests to a sleeping worker wake it and wait about 45 s, or return `503 workspace_starting` with `Retry-After`. A worker that cannot start (crash loop, out of memory, no node can schedule it, a worker that has not started after 3 minutes) returns `503 workspace_failed` with a `problem` right away, and `GET /v1/workspaces` reports the same `problem` per worker. Wakes run one at a time so start-up memory spikes don't stack.
 
