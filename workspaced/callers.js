@@ -65,6 +65,7 @@ export function createCallers({ dir = "", legacyToken = "", log = console.log } 
     legacyWarned = true;
     log('workspaced: WORKSPACED_TOKEN is set; accepting it as caller "legacy" with full rights until callers use their own tokens');
   }
+  let legacyDisabled = false;
   let state = { sig: "unloaded", tokens: new Map(), error: null };
 
   function load() {
@@ -114,11 +115,15 @@ export function createCallers({ dir = "", legacyToken = "", log = console.log } 
         log(`workspaced: caller ${name} disabled: token is shorter than ${MIN_TOKEN_LENGTH} characters`);
         continue;
       }
-      if (counts.get(token) > 1) {
+      if (counts.get(token) > 1 || token === legacyToken) {
         log(`workspaced: caller ${name} disabled: duplicate token shared with another caller`);
         continue;
       }
       tokens.set(name, token);
+    }
+    if (legacyToken && counts.has(legacyToken) && !legacyDisabled) {
+      legacyDisabled = true;
+      log("workspaced: legacy credential shared with a named caller; replace it before restarting");
     }
     state = { sig, tokens, error: null };
   }
@@ -127,7 +132,7 @@ export function createCallers({ dir = "", legacyToken = "", log = console.log } 
     load();
     const given = Buffer.from(String(header || "").replace(/^Bearer /, ""));
     let matched = null;
-    if (legacyToken && tokenMatches(given, legacyToken)) matched = "legacy";
+    if (legacyToken && !legacyDisabled && tokenMatches(given, legacyToken)) matched = "legacy";
     for (const [name, token] of state.tokens) {
       if (tokenMatches(given, token)) matched = name;
     }

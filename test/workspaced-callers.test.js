@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWorkspaced } from "../workspaced/index.js";
@@ -76,7 +76,7 @@ function setup({ dir = callersDir(), token = undefined, auth = "token", workspac
     lastUsedAt: () => null,
   };
   const app = createWorkspaced({
-    provider, grants, primes, roleGrants, primeGrants, lifecycle, token, callersDir: token ? "" : dir, auth, log,
+    provider, grants, primes, roleGrants, primeGrants, lifecycle, token, callersDir: dir, auth, log,
     fetchImpl: async (url, init) => { calls.push(["fetch", String(url), init.method || "GET"]); return Response.json({ ok: true }); },
   });
   return { app, calls, grants };
@@ -135,13 +135,48 @@ test("each caller may read and is limited to its sandbox kinds and actions", asy
   await denied(app.request("/v1/workspaces/labrat-infra-proposer/api/state", post("prime-runner", undefined, { "x-pi-prime": "secretary" })), "unlisted role api");
 
   for (const full of ["pi-web", "legacy"]) {
-    const { app: fullApp } = setup({ token: full === "legacy" ? tokens["pi-web"] : undefined, dir: full === "pi-web" ? callersDir({ ...tokens }) : undefined });
+    const { app: fullApp } = setup({ token: full === "legacy" ? tokens["pi-web"] : undefined, dir: full === "pi-web" ? callersDir() : "" });
     const headers = full === "legacy" ? { authorization: `Bearer ${tokens["pi-web"]}` } : bearer("pi-web");
     assert.equal((await fullApp.request("/v1/workspaces/labrat/wake", { method: "POST", headers })).status, 200, `${full} wakes prime`);
     assert.equal((await fullApp.request("/v1/model-auth", { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: "{}" })).status, 200, `${full} model auth`);
   }
   const { app: local } = setup({ auth: "network" });
   assert.equal((await local.request("/v1/workspaces/labrat/wake", { method: "POST" })).status, 200, "local full rights");
+});
+
+test("denials and token removal stop at middleware during mixed-mode rollout", async () => {
+  const legacyToken = "legacy-".padEnd(40, "x");
+  const roleToken = "role-".padEnd(40, "r");
+  const dir = callersDir({ ...tokens, "infra-proposer": roleToken });
+  const logs = [];
+  const { app, calls } = setup({ dir, token: legacyToken, log: line => logs.push(line) });
+  const role = "/v1/workspaces/labrat-infra-proposer/api/state";
+  const headers = { ...bearer("prime-runner"), "x-pi-prime": "labrat" };
+  for (const token of ["", roleToken, "unknown"]) {
+    const auth = token ? { authorization: `Bearer ${token}` } : {};
+    assert.equal((await app.request(role, { headers: auth })).status, 401);
+  }
+  assert.equal((await app.request(role, { headers: { ...headers, "x-pi-prime": "secretary" } })).status, 403);
+  assert.equal((await app.request("/v1/workspaces/homelab-infra-proposer/api/state", { headers })).status, 403);
+  assert.deepEqual(calls, []);
+  assert.equal((await app.request(role, { headers })).status, 200);
+  assert.equal(calls.length, 1);
+  unlinkSync(path.join(dir, "prime-runner"));
+  assert.equal((await app.request(role, { headers })).status, 401);
+  assert.equal(calls.length, 1);
+  assert.equal((await app.request(role, { headers: { authorization: `Bearer ${legacyToken}` } })).status, 200);
+  for (const token of [...Object.values(tokens), legacyToken, roleToken]) assert.ok(!logs.join("").includes(token));
+});
+
+test("a shared legacy credential is refused even after the named file disappears", () => {
+  const dir = callersDir();
+  const logs = [];
+  const callers = createCallers({ dir, legacyToken: tokens.mac, log: line => logs.push(line) });
+  assert.equal(callers.identify(bearer("mac").authorization), null);
+  unlinkSync(path.join(dir, "mac"));
+  assert.equal(callers.identify(bearer("mac").authorization), null);
+  assert.deepEqual(callers.identify(bearer("tau").authorization), { name: "tau" });
+  assert.ok(logs.every(line => !line.includes(tokens.mac)));
 });
 
 test("a workspace whose name looks like a role but has another grant is refused", async () => {
