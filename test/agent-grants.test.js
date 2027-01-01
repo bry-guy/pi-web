@@ -5,15 +5,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import {
+  compilePinnedPermissions,
   createAgentGrantsLoader,
+  formatPrimeAuthorityMeta,
   loadAgentGrantsDir,
   loadClusterServiceUrls,
+  matchesAuthorityTarget,
+  matchPrimeAuthorities,
   mergeAgentGrants,
   normalizePermission,
   pinPermission,
 } from "../workspaced/agent-grants.js";
 import { parseGrants } from "../workspaced/grants.js";
 import { sandboxPolicy } from "../workspaced/openshell.js";
+import { parsePrimeSpec } from "../workspaced/primes.js";
 
 function makeTempDir(t) {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-web-agent-grants-"));
@@ -188,4 +193,120 @@ test("createAgentGrantsLoader reloads on file change and mergeAgentGrants supers
   assert.ok(merged.default);
   assert.ok(merged["castaway-op-v2"]);
   assert.deepEqual(merged["legacy-op"].repos, ["project:other-legacy-op"]);
+});
+
+test("composable authority permissions normalize, match targets strictly, compose without scope bleed, block roles, and attach to primes with zero OpenShell surface", (t) => {
+  const dir = makeTempDir(t);
+  const delegateYaml = `
+name: authority-delegate
+description: Scoped delegate
+authority:
+  actions:
+    - assign_work
+    - approve_decision
+    - approve_merge
+  targets:
+    - "tau/pi:*"
+    - "mac/pi:*"
+  note: "Routine approvals within Bryan's known intent."
+`;
+  const bunkerYaml = `
+name: bunker-director-swarm
+authority:
+  actions:
+    - assign_work
+    - approve_decision
+    - approve_merge
+    - approve_publish
+  targets:
+    - "mac/pi:bunker-swarm"
+  repos:
+    - "bry-guy/bunker"
+  note: "Scoped strictly to bry-guy/bunker iteration."
+`;
+  const delDef = normalizePermission(YAML.parse(delegateYaml), "authority-delegate");
+  const bunkerDef = normalizePermission(YAML.parse(bunkerYaml), "bunker-director-swarm");
+  const delPin = pinPermission(delDef);
+  const bunkerPin = pinPermission(bunkerDef);
+  const catalog = new Map([
+    [delDef.name, delDef],
+    [bunkerDef.name, bunkerDef],
+  ]);
+
+  assert.throws(
+    () => compilePinnedPermissions([delPin], catalog, { label: "role test" }),
+    /roles may not pin authority permission "authority-delegate"/,
+  );
+
+  writeFileSync(path.join(dir, "permissions__authority-delegate.yaml"), delegateYaml);
+  writeFileSync(
+    path.join(dir, "grants.json"),
+    JSON.stringify({
+      version: 2,
+      projects: { homelab: { roles: { "infra/infra-proposer": { permissions: [delPin] } } } },
+    }),
+  );
+  assert.throws(() => loadAgentGrantsDir(dir), /roles may not pin authority permission/);
+
+  const parsedPrime = parsePrimeSpec(
+    "bunker-director",
+    { primeYamlText: YAML.stringify({ name: "bunker-director", permissions: [bunkerPin] }) },
+    { permissionCatalog: catalog },
+  );
+  assert.equal(parsedPrime.prime.authorities.length, 1);
+  assert.deepEqual(parsedPrime.prime.authorities[0].actions, [
+    "approve_decision",
+    "approve_merge",
+    "approve_publish",
+    "assign_work",
+  ]);
+  assert.deepEqual(parsedPrime.prime.authorities[0].repos, ["bry-guy/bunker"]);
+  assert.equal(parsedPrime.prime.authorities[0].grant, `bunker-director-swarm@${bunkerPin.split("@")[1].slice(0, 12)}`);
+  assert.deepEqual(parsedPrime.grant.providers, []);
+  assert.deepEqual(parsedPrime.grant.egress, []);
+  assert.equal(parsedPrime.grant.authorities, undefined);
+
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "MAC/pi:Bunker-Swarm"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm-a1b2c3d4"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:swarm"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/pi:bunker-swarm-frontend"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:bunker-swarm", "mac/cc:bunker-swarm"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/pi:pi-web-polish"), true);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "mac/cc:claude"), false);
+  assert.equal(matchesAuthorityTarget("mac/pi:*", "tau/pi:homelab"), false);
+
+  const compiledBoth = compilePinnedPermissions([bunkerPin, delPin], catalog, { label: "prime both", allowAuthority: true });
+  const bothMatches = matchPrimeAuthorities(compiledBoth.authorities, "mac/pi:bunker-swarm");
+  assert.deepEqual(bothMatches.map((m) => m.name), ["authority-delegate", "bunker-director-swarm"]);
+  const composedMeta = formatPrimeAuthorityMeta(bothMatches);
+  assert.deepEqual(Object.keys(composedMeta), ["grant.1", "grant.2"]);
+  assert.match(composedMeta["grant.1"], /^authority-delegate@[a-f0-9]{12} \| actions=approve_decision,approve_merge,assign_work \| scope=general/);
+  assert.match(composedMeta["grant.2"], /^bunker-director-swarm@[a-f0-9]{12} \| actions=approve_decision,approve_merge,approve_publish,assign_work \| repos=bry-guy\/bunker/);
+  assert.deepEqual(matchPrimeAuthorities(compiledBoth.authorities, "worker:labrat"), []);
+  assert.equal(formatPrimeAuthorityMeta([]), undefined);
+
+  const overLimitPins = [];
+  const bigCatalog = new Map();
+  for (let i = 0; i < 7; i++) {
+    const def = normalizePermission(
+      { name: `auth-${i}`, authority: { actions: ["assign_work"], targets: ["mac/pi:*"] } },
+      `auth-${i}`,
+    );
+    bigCatalog.set(def.name, def);
+    overLimitPins.push(pinPermission(def));
+  }
+  assert.throws(
+    () => compilePinnedPermissions(overLimitPins, bigCatalog, { label: "over-limit", allowAuthority: true }),
+    /may pin at most 6 authority permissions/,
+  );
+
+  assert.throws(
+    () => normalizePermission({ name: "bad-deploy", authority: { actions: ["approve_deploy"], targets: ["mac/pi:*"], repos: ["bry-guy/bunker"] } }, "bad-deploy"),
+    /unsupported authority action/,
+  );
+  assert.throws(
+    () => normalizePermission({ name: "bad-publish", authority: { actions: ["approve_publish"], targets: ["mac/pi:bunker-swarm"] } }, "bad-publish"),
+    /requires non-empty repos scope/,
+  );
 });
