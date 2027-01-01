@@ -21,7 +21,7 @@ web can also run it inside itself: with `PI_WEB_WORKSPACED_URL=local`, web build
 | `WORKSPACED_AUTH` | `token` | `network` drops the token and trusts a NetworkPolicy that admits only web (caller `local`). Use it only where policies are enforced |
 | `WORKSPACED_DM_TOKEN` | unset (off) | Opens the [worker DM](#worker-dms) port and is the bearer token it requires. At least 16 characters |
 | `WORKSPACED_DM_PORT` | `3151` | Worker DM port |
-| `WORKSPACED_MAX_AWAKE` | `3` | At most this many workers run at once. Waking another puts the least recently used idle one to sleep (never a pinned or busy one). `0` disables. Sleeping keeps the volume; background processes stop unless the project is pinned *Keep awake* |
+| `WORKSPACED_MAX_AWAKE` | `3` | Soft target for concurrent workers. Waking another puts the least recently used idle one to sleep (never a pinned or busy one). `0` disables this target. Separately, the minute sweep stops even busy OpenShell roles after two hours awake. It uses the Ready transition when available, otherwise first observation (which resets on workspaced restart). Primes and chats have no such deadline. Sleeping keeps the volume; background processes stop unless the project is pinned *Keep awake* |
 | `WORKSPACED_IDLE_MINUTES` | `0` (off) | Optionally also sleep any worker after this long without use |
 | `WORKSPACED_GRANTS` | `{"default":{"anyProject":true}}` | Grant shapes as JSON, see below |
 | `WORKSPACED_ROOT` | `~/.pi-workspaced` | local: where workers' state lives |
