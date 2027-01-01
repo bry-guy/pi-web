@@ -138,13 +138,14 @@ export class RealSupervisor {
 
   /** Updates the configured packages once, before the first session loads them. A failed update is logged, never thrown. */
   updatePackages() {
-    return this.packagesUpdated ||= (async () => {
+    this.packagesUpdated ||= (async () => {
       const SDKModule = await SDK();
       const agentDir = SDKModule.getAgentDir();
       // The agent dir as cwd: no project-scope settings there, so only the profile's packages are touched.
       const { settingsManager } = await this.piConfiguration.createSettingsManager(agentDir, agentDir, SDKModule.SettingsManager);
       await updatePackages(new SDKModule.DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager }), settingsManager.getGlobalSettings().packages);
     })().catch(error => console.warn(`pi-web: Pi packages were not updated: ${publicError(error)}`));
+    return this.packagesUpdated;
   }
 
   /** Whether the worker's packages (profile and PI_WEB_PACKAGES) include @estebanforge/pi-antigravity-bridge. */
@@ -539,7 +540,8 @@ export class RealSupervisor {
       ...(!actualModel && unavailableModel ? { requestedModel: unavailableModel, modelUnavailable: true } : {}),
     });
     // Once per conversation: in-place catch-ups reattach often.
-    if (unavailableModel && !(this.modelFallbackNoticed ||= new Set()).has(session.sessionId)) {
+    this.modelFallbackNoticed ??= new Set();
+    if (unavailableModel && !this.modelFallbackNoticed.has(session.sessionId)) {
       this.modelFallbackNoticed.add(session.sessionId);
       const wanted = String(unavailableModel);
       const using = actualModel || "no model";
@@ -599,7 +601,7 @@ export class RealSupervisor {
         if (activity) {
           if (activity.kind === "agent" && activity.runId) {
             st.subagents ||= new SubagentActivityStore();
-            const accepted = st.subagents.apply(activity, { revisionProvided: entryHasSubagentRevision(entry) });
+            const accepted = applySubagentEntry(st.subagents, activity, entry);
             if (!accepted) break;
             hub.emit(id, "activity", { record: accepted });
           } else {
@@ -813,7 +815,8 @@ export class RealSupervisor {
     this.info.set(id, {
       id, path: file, cwd, name: name || null, parentSessionId: null,
     });
-    (this.opened ??= new Set()).add(id);
+    this.opened ??= new Set();
+    this.opened.add(id);
     return { id };
   }
 
@@ -1785,6 +1788,12 @@ function entryHasSubagentRevision(entry) {
   return [entry?.data, entry?.details, entry?.message?.details]
     .some(value => Number.isSafeInteger(Number(value?.revision)) && Number(value.revision) > 0);
 }
+function applySubagentEntry(store, record, entry) {
+  return entryHasSubagentRevision(entry)
+    ? store.apply(record, { revisionProvided: true, allowResume: record.resuming })
+    : store.applySnapshot(record);
+}
+
 export function formatDuration(durationMs) {
   return durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(1)}s`;
 }
@@ -1800,9 +1809,9 @@ function seedSubagentState(st) {
 function snapshotRecords(st) {
   const records = entriesToRecords(st.session.sessionManager.getBranch?.() || []);
   for (const record of st.subagents?.snapshot?.() || []) {
-    const existing = records.find(item => item.id === record.id);
-    if (!existing) records.push(cloneRecord(record));
-    else Object.assign(existing, cloneRecord(record));
+    const index = records.findIndex(item => item.id === record.id);
+    if (index < 0) records.push(cloneRecord(record));
+    else records[index] = cloneRecord(record);
   }
   for (const record of st.liveRecords.values()) {
     if (record.role === "assistant" && !record.streaming) continue;
@@ -1827,7 +1836,7 @@ export function entriesToRecords(entries) {
     }
     let activity = activityFromEntry(entry);
     if (activity?.kind === "agent" && activity.runId) {
-      activity = subagents.apply(activity, { revisionProvided: entryHasSubagentRevision(entry) });
+      activity = applySubagentEntry(subagents, activity, entry);
     }
     if (activity) {
       const index = records.findIndex(record => record.id === activity.id);

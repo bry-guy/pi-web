@@ -100,7 +100,10 @@ async function boot(url = "http://pi-web.test/") {
       if (url.startsWith("/api/sessions/") && url.endsWith("/transcript")) {
         dom.window.__transcriptReads = (dom.window.__transcriptReads || 0) + 1;
         if (dom.window.__transcriptError) return json(dom.window.__transcriptError, false, dom.window.__transcriptErrorStatus || 409);
-        if (dom.window.__holdTranscript) return new Promise(resolve => { (dom.window.__transcriptResolvers ||= []).push(() => resolve(json(dom.window.__transcriptResponse || transcript))); });
+        if (dom.window.__holdTranscript) return new Promise(resolve => {
+          dom.window.__transcriptResolvers ||= [];
+          dom.window.__transcriptResolvers.push(() => resolve(json(dom.window.__transcriptResponse || transcript)));
+        });
         return json(dom.window.__transcriptResponse || transcript);
       }
       if (url.includes("/api/sessions/") && url.includes("/extension-ui/") && options.method === "POST") {
@@ -477,7 +480,6 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.match(root.querySelector(".history-entry.running .history-output").textContent, /Latest fetch event/);
   store.state.operations[0].status = "success";
   store.notify("state");
-  const currentProject = store.state.projects.find(item => item.id === "p1");
   assert.deepEqual([...root.querySelectorAll(".session-branch-actions .session-detail-row")].map(row => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]), [
     ["Repository", "demo"],
     ["Branch", "main"],
@@ -1321,18 +1323,18 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector("pi-project-menu .convo-preview"), null, "clicking the row again hides it");
   root.querySelector("pi-project-menu [data-act='remove-project']").click();
   assert.equal(store.state.confirm?.type, "removeProject");
-  const escape = () => dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  const pressEscape = () => dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   store.set({ projectMenu: { projectId: "p1" } });
-  escape();
+  pressEscape();
   assert.equal(store.state.confirm, null, "Esc closes the confirmation first");
   assert.ok(store.state.projectMenu);
-  escape();
+  pressEscape();
   assert.equal(store.state.projectMenu, null, "then the Project menu");
   root.querySelector("pi-header [data-act='session-panel']").click();
   root.querySelector("pi-session-picker").showScreen("fork");
-  escape();
+  pressEscape();
   assert.equal(store.state.sessionPicker?.screen, "main", "a session-panel step goes back first");
-  escape();
+  pressEscape();
   assert.equal(store.state.sessionPicker, null, "then the session panel closes");
   delete store.state.projects[0].closed;
 
@@ -2000,7 +2002,7 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   store.set({ view: "chat", projectId: "p1", sessionId: "s1", chatId: null });
   store.state.transcripts.s1.records = [{
     id: "activity:agent:solo", role: "activity", kind: "agent", key: "agent:solo", status: "running",
-    title: "Solo", summary: "Working without todos", items: [], source: "test",
+    title: "Solo", activity: "Working without todos", items: [], source: "test",
   }];
   store.notify("transcript");
   assert.ok(root.querySelector(".activity-stack .agent-panel .activity-body"), "parallel work starts open while running");
@@ -2029,12 +2031,18 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector(".todo-panel .activity-body"), null);
   applyEvent({ v: 1, seq: 106, sessionId: "s1", type: "activity", record: {
     id: "activity:agent:a1", role: "activity", kind: "agent", key: "agent:a1", status: "running",
-    title: "Explore", summary: "Checking files…", items: [], source: "test",
+    title: "Explore", activity: "Checking files…", items: [], source: "test",
   } });
   assert.ok(root.querySelector(".activity-stack .agent-panel .activity-body"));
   assert.match(root.querySelector(".activity-stack .agent-panel")?.textContent || "", /Checking files/);
-  root.querySelector(".activity-stack .agent-panel [data-activity-toggle]").click();
-  assert.equal(root.querySelector(".activity-stack .agent-panel .activity-body"), null);
+  const agentRow = root.querySelector(".subagent-row");
+  const dialogProto = dom.window.HTMLDialogElement.prototype;
+  dialogProto.showModal ??= function () { this.open = true; };
+  dialogProto.close ??= function () { this.open = false; this.dispatchEvent(new dom.window.Event("close")); };
+  agentRow.click();
+  let detail = dom.window.document.querySelector(".agent-detail[open]");
+  assert.equal(detail.querySelector("h2").textContent, "Explore");
+  assert.match(detail.textContent, /Checking files/);
   assert.equal(root.querySelector(".activity-inline .bh-name"), null);
   applyEvent({ v: 1, seq: 107, sessionId: "s1", type: "activity", record: {
     id: "activity:agent:a1", role: "activity", kind: "agent", key: "agent:a1", runId: "a1",
@@ -2046,9 +2054,27 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
   assert.equal(root.querySelector(".subagent-panel"), null, "completed agents leave the live activity surface");
   assert.match(root.querySelector(".activity-inline .bh-name")?.textContent || "", /Explore/);
   assert.doesNotMatch(root.querySelector(".activity-inline")?.textContent || "", /Found the files/);
-  root.querySelector(".activity-inline [data-activity-toggle]").click();
-  assert.match(root.querySelector(".activity-inline")?.textContent || "", /Found the files/);
-  assert.match(root.querySelector(".activity-inline")?.textContent || "", /completed/);
+  assert.match(detail.textContent, /Found the files/, "the open dialog updates when work completes");
+  assert.match(detail.textContent, /Completed/);
+  detail.close();
+  const historyAgent = root.querySelector(".activity-inline [data-subagent-id]");
+  assert.equal(dom.window.document.activeElement, historyAgent, "closing restores focus to the agent's new location");
+  historyAgent.click();
+  detail = dom.window.document.querySelector(".agent-detail[open]");
+  assert.match(detail.textContent, /Found the files/);
+  applyEvent({ v: 1, seq: 107.1, sessionId: "s1", type: "activity", record: {
+    ...store.state.transcripts.s1.records.find(record => record.runId === "a1"), status: "running", revision: 3, activity: "Late progress", summary: "",
+  } });
+  assert.equal(root.querySelector(".subagent-panel"), null);
+  applyEvent({ v: 1, seq: 107.2, sessionId: "s1", type: "activity", record: {
+    id: "activity:agent:a1", role: "activity", kind: "agent", key: "agent:a1", runId: "a1", status: "running", revision: 3, resuming: true,
+    title: "Explore", activity: "resuming", summary: "", startedAt: new Date().toISOString(),
+  } });
+  assert.match(root.querySelector(".subagent-row")?.textContent || "", /Resuming/);
+  assert.match(detail.textContent, /Resuming/);
+  assert.doesNotMatch(detail.textContent, /Found the files/);
+  assert.equal(store.state.transcripts.s1.records.find(record => record.runId === "a1").endedAt, undefined);
+  detail.close();
 
   store.state.transcripts.s1.records.unshift({ id: "pending-1", pendingId: "client-1", role: "user", text: "optimistic", pending: true });
   store.notify("transcript");
