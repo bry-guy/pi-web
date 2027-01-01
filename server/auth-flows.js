@@ -97,8 +97,9 @@ function safeLoginError(error) {
 }
 
 export class AuthFlow {
-  constructor(manager, providerId, authType) {
+  constructor(manager, providerId, authType, scope = null) {
     this.manager = manager;
+    this.scope = scope;
     this.id = `f_${randomUUID()}`;
     this.providerId = providerId;
     this.authType = authType;
@@ -119,6 +120,7 @@ export class AuthFlow {
       signal: this.controller.signal,
       prompt: prompt => this.waitForInput(prompt),
       notify: event => {
+        if (this.controller.signal.aborted) return;
         const notification = sanitizeNotification(event);
         if (!notification) return;
         const primary = notification.type === "auth_url" || notification.type === "device_code";
@@ -177,6 +179,10 @@ export class AuthFlow {
   }
 
   onTerminal() {
+    if (this.scope !== null) {
+      this.notification = null;
+      this.notices = [];
+    }
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.manager.remove(this.id), TERMINAL_TTL_MS);
     this.timer.unref?.();
@@ -185,7 +191,7 @@ export class AuthFlow {
   async run(login) {
     try {
       await login(this.interaction());
-      if (this.state !== "cancelled") this.state = "complete";
+      if (!this.controller.signal.aborted) this.state = "complete";
     } catch (error) {
       if (this.state === "error") {
         // fail() already recorded a timeout or other terminal error.
@@ -198,7 +204,7 @@ export class AuthFlow {
         console.error("pi-web provider login failed", {
           flowId: this.id,
           providerId: this.providerId,
-          error: redactedError(error),
+          error: this.scope === null ? redactedError(error) : this.error.code,
         });
       }
     } finally {
@@ -254,18 +260,19 @@ export class AuthFlowManager {
   constructor(supervisor) {
     this.supervisor = supervisor;
     this.flows = new Map();
-    this.activeId = null;
+    this.activeByScope = new Map();
   }
 
   clearActive(id) {
-    if (this.activeId === id) this.activeId = null;
+    const scope = this.flows.get(id)?.scope ?? null;
+    if (this.activeByScope.get(scope) === id) this.activeByScope.delete(scope);
   }
 
   remove(id) {
     const flow = this.flows.get(id);
     if (flow && !["complete", "error", "cancelled"].includes(flow.state)) flow.cancel();
-    this.flows.delete(id);
     this.clearActive(id);
+    this.flows.delete(id);
   }
 
   get(id) {
@@ -275,7 +282,7 @@ export class AuthFlowManager {
   }
 
   async start(providerId, authType) {
-    if (this.activeId) throw coded("auth_flow_active");
+    if (this.activeByScope.has(null)) throw coded("auth_flow_active");
     const provider = (await this.supervisor.listProviders()).find(item => item.id === providerId);
     if (!provider) throw coded("no_such_provider");
     if (!provider.authMethods?.some(method => method.id === authType)) {
@@ -284,11 +291,11 @@ export class AuthFlowManager {
     return this.startWith(providerId, authType, interaction => this.supervisor.loginProvider(providerId, authType, interaction));
   }
 
-  startWith(providerId, authType, login) {
-    if (this.activeId) throw coded("auth_flow_active");
-    const flow = new AuthFlow(this, providerId, authType);
+  startWith(providerId, authType, login, scope = null) {
+    if (this.activeByScope.has(scope)) throw coded("auth_flow_active");
+    const flow = new AuthFlow(this, providerId, authType, scope);
     this.flows.set(flow.id, flow);
-    this.activeId = flow.id;
+    this.activeByScope.set(scope, flow.id);
     void flow.run(login);
     return flow;
   }

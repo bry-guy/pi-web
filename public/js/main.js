@@ -5,6 +5,7 @@ import "./prime-panel.js";
 import "./session-picker.js";
 import "./project-menu.js";
 import "./machine-panel.js";
+import "./machine-provider-login.js";
 import "./role-panel.js";
 import "./new-panel.js";
 import "./browse-panel.js";

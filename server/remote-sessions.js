@@ -45,6 +45,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
     return {
       id: raw.sessionId,
       sessionId: raw.sessionId,
+      hostId: raw.hostId || "",
       device: raw.device || "device",
       cwd: raw.cwd || "",
       cwdShort: compactCwd(raw.cwd),
@@ -82,7 +83,7 @@ export function createRemoteSessions({ baseUrl, token, hub, fetchImpl = globalTh
   }
 
   function list() {
-    return [...live.values()].map(meta => ({ ...meta, waiting: !!meta.waitingDialog || steppers.has(meta.id) })).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return [...live.values()].map(({ hostId, ...meta }) => ({ ...meta, waiting: !!meta.waitingDialog || steppers.has(meta.id) })).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   }
 
   function listMachines() {
@@ -966,6 +967,9 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     const id = c.req.param("id");
     if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
     const body = await c.req.json().catch(() => ({}));
+    if (typeof body?.op === "string" && body.op.startsWith("provider_login_")) {
+      return c.json({ error: "reserved_message_op" }, 400);
+    }
     const { status, body: out } = await remoteSessions.message(id, body);
     return c.json(out, status);
   });
@@ -989,7 +993,10 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     const id = c.req.param("id");
     if (!remoteSessions.owns(id) && !remoteSessions.wasKnown(id)) return next();
     const { status, body: out } = await remoteSessions.commands(id);
-    return c.json(status === 200 ? { commands: Array.isArray(out?.commands) ? out.commands : [] } : out, status);
+    if (status !== 200 && out?.error !== "commands_unsupported") return c.json(out, status);
+    const commands = Array.isArray(out?.commands) ? out.commands.filter(command => command?.name !== "login") : [];
+    commands.push({ name: "login", description: "Sign in to a provider on this device", source: "pi" });
+    return c.json({ commands });
   });
 
   api.get("/sessions/:id/models", async (c, next) => {
@@ -1009,6 +1016,13 @@ export function registerRemoteSessionRoutes(api, remoteSessions, { sup = null, r
     const body = await c.req.json().catch(() => ({}));
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (!text.startsWith("/")) return c.json({ error: "invalid_slash_command", message: "Commands start with /." }, 400);
+    if (/^\/login(?:\s|$)/.test(text)) {
+      const session = remoteSessions.get(id);
+      const device = session?.device || "Device";
+      if (!remoteSessions.owns(id)) return c.json({ error: "host_offline", message: `${device} is offline.` }, 503);
+      if (text !== "/login") return c.json({ error: "command_usage", message: "Usage: /login" }, 400);
+      return c.json({ action: "machine-login", device, hostId: session?.hostId });
+    }
     const { status, body: out } = await remoteSessions.command(id, text, body.mode);
     return c.json(out, status);
   });

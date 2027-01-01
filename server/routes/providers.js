@@ -15,6 +15,7 @@ export function register(api, deps) {
   });
 
   api.get("/auth-flows/:id", c => {
+    c.header("Cache-Control", "no-store");
     try { return c.json({ flow: authFlows.get(c.req.param("id")).view() }); }
     catch (e) {
       if (e.code === "no_such_auth_flow") return err(c, 404, e.code);

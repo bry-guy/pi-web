@@ -5,6 +5,7 @@ import { esc, icon } from "./shell.js";
 import { disablePush, enablePush, setPushMode, testPush } from "./push.js";
 import { operationFeedback, workerErrorMessage } from "./panel-utils.js";
 import { Usage } from "./usage.js";
+import { authFlowBody } from "./auth-flow-card.js";
 import { Diagnostics } from "./diagnostics.js";
 import { workerAction as runWorkerAction, workerCard } from "./workers.js";
 
@@ -26,8 +27,6 @@ const CATEGORIES = [
 const SUBPAGES = { extensions: ["pi", "Extensions"], skills: ["pi", "Skills"] };
 const CATEGORY_IDS = new Set([...CATEGORIES.map(([id]) => id), ...Object.keys(SUBPAGES)]);
 const DEFAULT_CATEGORY = "providers";
-// A login whose redirect goes to localhost on the server: the browser can't reach it, so the user pastes the URL.
-const pastesLocalhostCallback = flow => flow.notification?.type === "auth_url" && /^https?:\/\/(?:localhost|127\.0\.0\.1)[:/]/.test(flow.prompt?.placeholder || "");
 const SUBSCRIPTION_NAMES = { anthropic: "Claude", openai: "ChatGPT", "openai-codex": "ChatGPT (Codex)", "google-ai-ultra": "Google AI Ultra", antigravity: "Antigravity" };
 const WORKERS_POLL_MS = 5_000;
 
@@ -487,25 +486,9 @@ class PiSettings extends HTMLElement {
   authFlowCard() {
     const flow = this.flow;
     if (!flow) return "";
-    const renderInfoNote = item => {
-      const links = (item.links || []).map(link => ` <a href="${esc(link.url)}" target="_blank" rel="noopener">${esc(link.label || "Open link")}</a>`).join("");
-      return `<div class="auth-note">${esc(item.message)}${links}</div>`;
-    };
-    const note = flow.notification;
-    let notification = "";
-    if (note?.type === "auth_url") notification = `<div class="auth-note">${esc(note.instructions || "Complete login in your browser.")} <a href="${esc(note.url)}" target="_blank" rel="noopener">Open authorization page</a></div>`;
-    else if (note?.type === "device_code") notification = `<div class="auth-device"><div>Open <a href="${esc(note.verificationUri)}" target="_blank" rel="noopener">${esc(note.verificationUri)}</a></div><strong>${esc(note.userCode)}</strong><div class="auth-note">The server will finish after you approve this device.</div></div>`;
-    else if (note?.message) notification = renderInfoNote(note);
-    const notices = (flow.notices || []).filter(item => item?.message).map(renderInfoNote).join("");
-    let prompt = "";
-    if (flow.prompt?.type === "select") prompt = `<select data-auth-input aria-label="${esc(flow.prompt.message)}">${(flow.prompt.options || []).map(option => `<option value="${esc(option.id)}">${esc(option.label)}</option>`).join("")}</select>`;
-    else if (flow.prompt) prompt = `<input data-auth-input type="${flow.prompt.type === "secret" ? "password" : "text"}" placeholder="${esc(flow.prompt.placeholder || "")}" aria-label="${esc(flow.prompt.message)}">`;
     return `<div class="auth-flow-card" data-auth-flow-id="${esc(flow.id || "")}" data-auth-prompt-id="${esc(flow.prompt?.id || "")}" role="dialog" aria-label="Provider login">
       <div class="auth-flow-head"><strong>Provider login</strong><button class="ghost-btn" data-auth-cancel aria-label="Cancel login">×</button></div>
-      ${notification}${notices}
-      ${flow.prompt ? `<div class="auth-prompt"><label>${esc(pastesLocalhostCallback(flow) ? "After you sign in, your browser lands on a localhost page that won't load. Copy that page's full address and paste it here." : flow.prompt.message)}</label>${prompt}<button class="settings-save" data-auth-submit>Submit</button></div>` : ""}
-      ${flow.state === "pending" ? `<div class="auth-note">Waiting for provider…</div>` : ""}
-      ${flow.error ? `<div class="provider-error">${esc(flow.error.message)}</div>` : ""}
+      ${authFlowBody(flow)}
     </div>`;
   }
   notificationsPage() {
