@@ -378,7 +378,7 @@ export function createWorkspaced({
       const grantDigest = roleGrantDigest(grant);
       const idempotencyKey = String(c.req.header("idempotency-key") || body?.idempotencyKey || "").trim() || null;
       const clientFingerprint = typeof body?.fingerprint === "string" ? body.fingerprint : (typeof body?.task === "string" ? body.task : null);
-      const fingerprint = requestFingerprint({ caller, prime, project, grant: grant.name, role: grant.role, pinnedDigest: grantDigest, clientFingerprint });
+      const fingerprint = requestFingerprint({ caller, prime, project, repository, grant: grant.name, role: grant.role, pinnedDigest: grantDigest, clientFingerprint });
       let runId = allocateRoleRunId();
       let claimedIdem = false;
 
@@ -428,12 +428,19 @@ export function createWorkspaced({
         created = await provider.create({ name: runId, repository, grant, exclusive: true });
       } catch (err) {
         if (claimedIdem) await roleRunStore.releaseIdempotency({ caller, idempotencyKey });
-        // Mark reserved record fenced with empty resources so failed starts cannot be resumed.
+        const partialPvcUid = err?.pvcUid || null;
         const fenced = casRoleRunTransition(reserved, {
           expectedRevision: reserved.revision,
           expectedControllerEpoch: reserved.controllerEpoch,
           to: "fenced",
-          mutate: draft => { draft.fencedAt = now(); return draft; },
+          mutate: draft => {
+            draft.fencedAt = now();
+            if (partialPvcUid) {
+              draft.pvcUid = partialPvcUid;
+              draft.resources = [{ kind: "pvc", name: `ws-${runId}`, uid: partialPvcUid, prime: false }];
+            }
+            return draft;
+          },
         });
         if (fenced.ok) await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: reserved.kubeResourceVersion }).catch(() => {});
         throw err;
@@ -480,6 +487,9 @@ export function createWorkspaced({
       if (purge) {
         if (!rolePurgeEnabled) {
           return c.json({ error: "role_purge_disabled", message: "role storage purge is disabled until staging proof and explicit authorization" }, 403);
+        }
+        if (await effectiveLifecycle.busy(name)) {
+          return c.json({ error: "role_run_busy", message: `cannot purge role run ${name} while a turn is active` }, 409);
         }
         const archiveVerification = roleArchive && record.archiveReceipt
           ? await roleArchive.verifyArchive(record.archiveReceipt, { record })
@@ -541,6 +551,17 @@ export function createWorkspaced({
         provider: record.provider || "openshell",
         expectedSandboxUid: record.sandboxUid || null,
       });
+      if (record.state === "active") {
+        const fenced = casRoleRunTransition(record, {
+          expectedRevision: record.revision,
+          expectedControllerEpoch: record.controllerEpoch,
+          to: "fenced",
+          mutate: draft => { draft.fencedAt = now(); return draft; },
+        });
+        if (fenced.ok) {
+          await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: record.kubeResourceVersion }).catch(() => {});
+        }
+      }
       return c.json({ ok: true });
     }
     await provider.remove(name, { purge });
@@ -791,10 +812,10 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
       }
     : null;
   const raw = await providerFromEnv(getGrants(), env, local);
-  const kubeClient = (env.WORKSPACED_PROVIDER || "local") === "kubernetes" ? (await import("./kube.js")).inClusterKube() : null;
-  // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
-  const openshell = config && openshellProvider({ kube: kubeClient || (await import("./kube.js")).inClusterKube(), config, grants: getGrants, primeDm: primeDmConfig });
+  const needsKube = (env.WORKSPACED_PROVIDER || "local") === "kubernetes" || Boolean(config);
+  const kubeClient = needsKube ? (await import("./kube.js")).inClusterKube() : null;
+  const openshell = config && openshellProvider({ kube: kubeClient, config, grants: getGrants, primeDm: primeDmConfig });
   const provider = withGrantCheck(withOpenShell(raw, openshell), getGrants);
   const roleRunStore = kubeClient
     ? createKubeRoleRunStore({ kube: kubeClient, namespace: env.WORKSPACED_NAMESPACE || "pi-workspaced", naming: workspaceNaming(env) })

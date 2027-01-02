@@ -25,11 +25,12 @@ export function idempotencyConfigMapName(caller, idempotencyKey) {
   return `role-run-idem-${hash}`;
 }
 
-export function requestFingerprint({ caller, prime = null, project, grant, role, pinnedDigest, clientFingerprint = null }) {
+export function requestFingerprint({ caller, prime = null, project, repository = null, grant, role, pinnedDigest, clientFingerprint = null }) {
   return createHash("sha256").update(JSON.stringify({
     caller: caller || null,
     prime: prime || null,
     project: project || null,
+    repository: repository || null,
     grant: grant || null,
     role: role || null,
     pinnedDigest: pinnedDigest || null,

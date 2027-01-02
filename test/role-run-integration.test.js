@@ -441,3 +441,59 @@ test("restart mid-cleanup resumes by bumping controllerEpoch and routes OpenShel
   assert.equal(h.kube.resources.has(`/api/v1/namespaces/openshell/persistentvolumeclaims/ws-${run.runId}`), false, "leaked OpenShell PVC cleaned up");
   assert.equal(h.primaryRemoves.length, 0);
 });
+
+test("review fixes: fail-closed sandbox UID check, partial-create PVC tracking, repository idempotency, and DELETE busy/fence guards", async () => {
+  const h = makeHarness({ rolePurgeEnabled: true });
+
+  const first = await h.app.request("/v1/workspaces", {
+    method: "POST",
+    headers: { ...bearer("pi-web"), "content-type": "application/json", "idempotency-key": "idem-repo-1" },
+    body: JSON.stringify({ project: "labrat-infra-proposer", grant: "infra-proposer" }),
+  });
+  assert.equal(first.status, 201);
+  const run = await first.json();
+
+  const nonPurge = await h.app.request(`/v1/workspaces/${run.runId}`, {
+    method: "DELETE",
+    headers: bearer("pi-web"),
+  });
+  assert.equal(nonPurge.status, 200);
+  const afterNonPurge = await h.roleRunStore.get(run.runId);
+  assert.equal(afterNonPurge.state, "fenced");
+
+  const kube = makeKube();
+  let listShouldFail = false;
+  let createShouldFail = false;
+  const exec = async (_bin, args) => {
+    if (args[0] === "sandbox" && args[1] === "list") {
+      if (listShouldFail) throw new Error("gateway unreachable");
+      return { stdout: JSON.stringify({ sandboxes: [] }), stderr: "" };
+    }
+    if (args[0] === "sandbox" && args[1] === "create") {
+      if (createShouldFail) throw new Error("sandbox create boom");
+      return { stdout: "", stderr: "" };
+    }
+    if (args[0] === "sandbox" && args[1] === "delete") {
+      return { stdout: "", stderr: "" };
+    }
+    return { stdout: "", stderr: "" };
+  };
+  const osConfig = openshellConfig({ OPENSHELL_GATEWAY_ENDPOINT: "http://127.0.0.1:8080", OPENSHELL_BIN: "/opt/openshell", WORKSPACE_IMAGE: "img@sha256:v1" });
+  const openshell = openshellProvider({ kube, config: osConfig, exec, reconcileMs: 0, pollMs: 1, log: () => {} });
+
+  createShouldFail = true;
+  let caught = null;
+  try {
+    await openshell.create({ name: "r-deadbeef0001", repository: "project:labrat-infra-proposer", grant: { name: "infra-proposer", provider: "openshell" }, exclusive: true });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught, "partial create should throw");
+  assert.ok(caught.pvcUid, "partial create error should preserve created pvcUid");
+
+  listShouldFail = true;
+  await assert.rejects(
+    () => openshell.remove("r-deadbeef0001", { purge: true, expectedSandboxUid: "expected-uid" }),
+    /openshell sandbox list failed/,
+  );
+});

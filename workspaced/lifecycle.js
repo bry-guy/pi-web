@@ -295,9 +295,14 @@ export function createLifecycle({
           record = saved.record;
         }
 
-        if (record.state === "fenced" && !record.archiveReceipt && roleArchive && w && w.state !== "sleeping") {
-          const archived = await archiveRoleRun(name, { reason: "fenced_drain" });
-          if (archived.ok && archived.record) record = archived.record;
+        if (record.state === "fenced" && roleArchive && w && w.state !== "sleeping") {
+          const existingArchive = record.archiveReceipt
+            ? await roleArchive.verifyArchive(record.archiveReceipt, { record }).catch(() => ({ ok: false, readable: false }))
+            : null;
+          if (!existingArchive?.ok || !existingArchive?.readable) {
+            const archived = await archiveRoleRun(name, { reason: "fenced_drain" });
+            if (archived.ok && archived.record) record = archived.record;
+          }
         }
         if (w && w.state !== "sleeping" && !activeTurn) {
           await provider.scale(name, 0).catch(e => log(`workspaced: could not stop fenced ${name}: ${e.message}`));

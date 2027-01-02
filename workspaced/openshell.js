@@ -751,22 +751,24 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
       }
       const effectiveSandboxUid = sandboxUid || randomUUID();
       const pvc = await ensurePvc(name, repository, { exclusive });
-      // First sandbox since this process started: store any valid model logins first, or attach ones already on the gateway.
-      await feedFirst(name);
-      const modelProviders = await probeGatewayProviders();
-      if (!modelProviders.length) log(`workspaced: ws-${name} starts without a model login (pi-web has not shared one with this workspaced yet)`);
-      const dir = mkdtempSync(path.join(tmpdir(), "openshell-policy-"));
       try {
-        const policyFile = path.join(dir, "policy.yaml");
-        const dm = primeDmFor(name, grant);
-        writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders, primeDmEndpoint: dm })));
-        // --detach returns once OpenShell has the sandbox (~7 s), not when the worker answers; wake waits for it.
-        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount(), primeDm: dm, sandboxUid: effectiveSandboxUid }), 600_000);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
+        await feedFirst(name);
+        const modelProviders = await probeGatewayProviders();
+        if (!modelProviders.length) log(`workspaced: ws-${name} starts without a model login (pi-web has not shared one with this workspaced yet)`);
+        const dir = mkdtempSync(path.join(tmpdir(), "openshell-policy-"));
+        try {
+          const policyFile = path.join(dir, "policy.yaml");
+          const dm = primeDmFor(name, grant);
+          writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders, primeDmEndpoint: dm })));
+          await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount(), primeDm: dm, sandboxUid: effectiveSandboxUid }), 600_000);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+        if (modelProviders.length) await within(settle(name), settleWaitMs);
+      } catch (err) {
+        if (err && typeof err === "object" && pvc?.uid && !err.pvcUid) err.pvcUid = pvc.uid;
+        throw err;
       }
-      // Before create returns (and so before the worker is listed and reported ready).
-      if (modelProviders.length) await within(settle(name), settleWaitMs);
       // What the gateway will list, until it does.
       const workspace = toWorkspace({
         phase: "Provisioning",
@@ -814,7 +816,7 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
     // The PVC holds unpushed work; it goes only when purged.
     async remove(name, { purge = false, expectedPvcUid = null, expectedSandboxUid = null } = {}) {
       if (expectedSandboxUid) {
-        const current = (await list().catch(() => [])).find(x => x.name === name);
+        const current = (await list()).find(x => x.name === name);
         if (current && current.uid !== expectedSandboxUid) {
           throw httpError("sandbox uid mismatch", 409, "uid_mismatch");
         }
