@@ -31,6 +31,8 @@ import { register as registerState } from "./routes/state.js";
 import { register as registerGithub } from "./routes/github.js";
 import { register as registerProviders } from "./routes/providers.js";
 import { register as registerEvents } from "./routes/events.js";
+import { register as registerAttach } from "./routes/attach.js";
+import { createAttachHub } from "./attach.js";
 import { register as registerExtensionUi } from "./routes/extension-ui.js";
 import { register as registerChats } from "./routes/chats.js";
 import { register as registerProjects } from "./routes/projects.js";
@@ -67,8 +69,9 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   const remoteSessions = injectedRemoteSessions ?? remoteSessionsFromEnv(process.env, { hub });
   const remote = remoteWorkspacesFromEnv(process.env, { hub, sup });
   const todos = createTodos({ hub });
+  const attach = createAttachHub({ sup, hub, extensionUi });
   const deps = {
-    todos, remote, remoteSessions, sup, extensionUi, hub, github, githubFlows, authFlows, guardedWorkspaceSessions,
+    todos, attach, remote, remoteSessions, sup, extensionUi, hub, github, githubFlows, authFlows, guardedWorkspaceSessions,
     streamSSE, fs, execFile, path, ws, API_CAPABILITIES, API_CONTRACT_VERSION, BUILD_ID,
     chatsDir, loadBindings, loadConfig, newId, normalizeHookSets, normalizeHooks, normalizePiConfig,
     normalizeSyncConfig, normalizeThinkingLevel, repositorySource, reposRoot, resolvePath,
@@ -106,6 +109,7 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerGithub(api, deps);
   registerProviders(api, deps);
   registerEvents(api, deps);
+  registerAttach(api, deps);
   registerExtensionUi(api, deps);
   registerChats(api, deps);
   registerProjects(api, deps);
@@ -124,5 +128,6 @@ export function buildApi(sup, { extensionUi = null, remoteSessions: injectedRemo
   registerInbox(api, { hub, todos });
   registerDiagnostics(api, { remote, remoteSessions, primeRunner, memSync: memSync ?? createMemSyncer() });
 
+  api.attach = attach;
   return api;
 }

@@ -519,8 +519,8 @@ export function createRemoteWorkspaces({ url, token, hub, sup = null, modelAuthP
       return c.json({ error: "workspace_unavailable", workspace: name }, 502);
     }
     if (name === CHATS && res.status >= 502) chatsAwake = false;
-    // Run reports and role runs need this worker's events even with no browser polling /api/state.
-    if (res.ok && (creating || (c.req.method === "POST" && /^\/sessions\/[^/]+\/message$/.test(rest)))) subscribe(name);
+    // Run reports, role runs, and attach clients need this worker's events even with no browser polling /api/state.
+    if (res.ok && (creating || (c.req.method === "POST" && /^\/sessions\/[^/]+\/(message|attach\/rpc)$/.test(rest)))) subscribe(name);
     const out = new Headers(res.headers);
     for (const h of DROP_HEADERS) out.delete(h);
     if (res.ok && agent) {
