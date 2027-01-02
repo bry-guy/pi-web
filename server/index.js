@@ -178,6 +178,7 @@ function addStaticRoutes(app, { uiOnly }) {
 export function createApp({ uiOnly = uiOnlyEnabled() } = {}) {
   const app = new Hono();
   let sup = null;
+  let attach = null;
   app.onError((error, c) => {
     const requestId = c.get("requestId") || randomUUID();
     const stack = publicError(error instanceof Error ? error.stack : String(error));
@@ -209,10 +210,12 @@ export function createApp({ uiOnly = uiOnlyEnabled() } = {}) {
     });
     const memSync = realMode ? createMemSyncer() : null;
     if (memSync) memSync.start();
-    app.route("/api", buildApi(sup, { extensionUi, memSync }));
+    const api = buildApi(sup, { extensionUi, memSync });
+    attach = api.attach || null;
+    app.route("/api", api);
   }
   addStaticRoutes(app, { uiOnly });
-  return { app, sup };
+  return { app, sup, attach };
 }
 
 export function startServer(port, options = {}) {
@@ -223,13 +226,20 @@ export function startServer(port, options = {}) {
   const cfg = uiOnly ? null : loadConfig();
   // Git is observed live; startup must not prune worktrees or inspect/mutate
   // application-owned transfer stashes.
-  const { app, sup } = createApp({ ...options, uiOnly });
+  const { app, sup, attach } = createApp({ ...options, uiOnly });
   const server = serve({ fetch: app.fetch, port: port ?? Number(process.env.PORT || cfg?.port || 3141) });
-  return { server, app, sup };
+  return { server, app, sup, attach };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { server, sup } = startServer();
+  const { server, sup, attach } = startServer();
+  const shutdown = (signal) => {
+    attach?.closeAll("sleeping");
+    server.close?.();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
   server.once("listening", () => {
     const repo = loadConfig().projects[0]?.repoPath;
     if (sup?.prewarm) setTimeout(() => void sup.prewarm(repo || process.cwd()), 0);

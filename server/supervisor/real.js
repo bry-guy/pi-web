@@ -134,6 +134,28 @@ export class RealSupervisor {
     this._loginAgy = loginAgy;
     this._logoutAgy = logoutAgy;
     this.piConfiguration = new PiConfiguration();
+    this._rawEventListeners = new Set();
+    this._lifecycleListeners = new Set();
+  }
+
+  onRawSessionEvent(listener) {
+    this._rawEventListeners.add(listener);
+    return () => this._rawEventListeners.delete(listener);
+  }
+
+  onSessionLifecycle(listener) {
+    this._lifecycleListeners.add(listener);
+    return () => this._lifecycleListeners.delete(listener);
+  }
+
+  _emitLifecycle(kind, id, info) {
+    for (const listener of this._lifecycleListeners) {
+      try { listener(kind, id, info); } catch {}
+    }
+  }
+
+  async attachSession(id) {
+    return await this._attachById(id);
   }
 
   /** Updates the configured packages once, before the first session loads them. A failed update is logged, never thrown. */
@@ -574,6 +596,9 @@ export class RealSupervisor {
 
   // ---- pi AgentEvent -> wire contract ----
   _onEvent(id, st, evt) {
+    for (const listener of this._rawEventListeners) {
+      try { listener(id, evt, st); } catch {}
+    }
     const hub = this.hub;
     switch (evt.type) {
       case "entry_appended": {
@@ -780,6 +805,7 @@ export class RealSupervisor {
       path: session.sessionFile,
       cwd,
     });
+    this._emitLifecycle("registered", session.sessionId, st);
     return st;
   }
 
@@ -973,6 +999,7 @@ export class RealSupervisor {
         throw Object.assign(new Error("Wait for the current response to finish before reloading."), { code: "command_busy" });
       }
       await st.session.reload();
+      this._emitLifecycle("reloaded", id, st);
       return { action: "refresh", message: "Pi resources reloaded." };
     }
     if (parsed.name === "quit") return { action: "quit" };
@@ -1029,6 +1056,7 @@ export class RealSupervisor {
   async reloadSession(id) {
     const st = await this._attachById(id);
     await st.session.reload();
+    this._emitLifecycle("reloaded", id, st);
   }
 
   async _replaceLiveSession(fromId, current, targetManager, { reason, withSession, setup, selectedText } = {}) {
@@ -1293,6 +1321,7 @@ export class RealSupervisor {
   }
 
   async _disposeLiveState(st, reason = "quit", targetSessionFile, limitMs = 5000) {
+    this._emitLifecycle("disposed", st.session.sessionId, { reason, targetSessionFile });
     this.extensionUi.cancelSession(st.session.sessionId);
     const shutdown = Promise.resolve()
       .then(() => st.session.extensionRunner?.emit?.({ type: "session_shutdown", reason, ...(targetSessionFile ? { targetSessionFile } : {}) }))
