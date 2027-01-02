@@ -112,6 +112,27 @@ spec:
                   name: switchboard-prime-relay
                   key: token
                   optional: true
+            # Garage S3 pull archive for disposable role runs (B4.5). Live PVC purge stays off until staging proof + approval.
+            - name: ROLE_ARCHIVE_S3_ENDPOINT
+              value: http://garage.garage.svc.cluster.local:3900
+            - name: ROLE_ARCHIVE_S3_REGION
+              value: garage
+            - name: ROLE_ARCHIVE_S3_BUCKET
+              value: role-run-archives
+            - name: ROLE_ARCHIVE_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pi-workspaced-archive-s3
+                  key: ROLE_ARCHIVE_S3_ACCESS_KEY_ID
+                  optional: true
+            - name: ROLE_ARCHIVE_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pi-workspaced-archive-s3
+                  key: ROLE_ARCHIVE_S3_SECRET_ACCESS_KEY
+                  optional: true
+            - name: WORKSPACED_ROLE_PURGE_ENABLED
+              value: "0"
           ports:
             - name: http
               containerPort: 3150

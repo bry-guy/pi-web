@@ -125,9 +125,13 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     if (res.status >= 300) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
   }
 
-  async function create(path, manifest) {
+  async function create(path, manifest, { exclusive = false } = {}) {
     const res = await kube.request("POST", path, manifest);
-    if (res.status === 409 || (res.status >= 200 && res.status < 300)) return;
+    if (res.status === 409) {
+      if (exclusive) throw httpError(res.body?.message || "resource already exists", 409, "resource_already_exists");
+      return res.body || null;
+    }
+    if (res.status >= 200 && res.status < 300) return res.body || null;
     throw httpError(res.body?.message || `kubernetes ${res.status}`, 502, "kubernetes_error");
   }
 
@@ -230,6 +234,7 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
           out.push({
             problem,
             name,
+            uid: d.metadata?.uid || null,
             repository: d.metadata.annotations?.[naming.repoAnnotation] || null,
             grant: d.metadata.annotations?.[naming.grantAnnotation] || DEFAULT_GRANT,
             ready: (d.status?.readyReplicas || 0) > 0,
@@ -247,18 +252,21 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
     upgrade: name => patch(name, { spec: { template: { spec: { containers: [{ name: "workspace", image: config.image, resources: config.resources }] } } } }, STRATEGIC_PATCH),
     // The annotation is the record; workspaced keeps no database.
     setPinned: (name, pinned) => patch(name, { metadata: { annotations: { [naming.pinAnnotation]: pinned ? "true" : null } } }),
-    async create({ name, repository, grant }) {
+    async create({ name, repository, grant, exclusive = false }) {
       const existing = await locate(name);
-      if (existing && (existing.deployment.metadata?.annotations?.[naming.repoAnnotation] ?? null) !== (repository ?? null)) {
+      if (existing && (exclusive || (existing.deployment.metadata?.annotations?.[naming.repoAnnotation] ?? null) !== (repository ?? null))) {
         throw httpError("workspace name taken", 409, "workspace_name_taken");
       }
       const ns = existing?.ns || nsOf(grant);
       if (ns !== nsOf(grant)) throw httpError("this workspace was created with a grant in another namespace; remove it first", 409, "grant_namespace_mismatch");
-      await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming }));
-      await create(core("services", ns), serviceManifest({ name, repository, naming }));
-      await create(apps(ns), deploymentManifest({ name, repository, image: config.image, grant,
-        envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, naming }));
+      const pvcBody = await create(core("persistentvolumeclaims", ns), pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming }), { exclusive });
+      await create(core("services", ns), serviceManifest({ name, repository, naming }), { exclusive });
+      const depBody = await create(apps(ns), deploymentManifest({ name, repository, image: config.image, grant,
+        envConfigMap: config.envConfigMap, imagePullSecret: config.imagePullSecret, resources: config.resources, naming }), { exclusive });
       located.set(name, ns);
+      const pvcUid = pvcBody?.metadata?.uid || null;
+      const deploymentUid = depBody?.metadata?.uid || null;
+      return { name, provider: "kubernetes", pvcUid, volumeUid: pvcUid, deploymentUid, sandboxUid: deploymentUid };
     },
     // Re-grant in place. The PVC can't move namespaces, so a grant with another
     // namespace means remove + re-add (a fresh clone).
@@ -267,12 +275,19 @@ export function kubernetesProvider({ kube, config = kubernetesConfig(), grants =
       if (ns !== nsOf(grant)) throw httpError("that grant runs in another namespace; remove the project and add it again with it", 409, "grant_namespace_mismatch");
       await retemplate(name, deployment, grant);
     },
-    async remove(name, { purge = false } = {}) {
+    async remove(name, { purge = false, expectedPvcUid = null, expectedDeploymentUid = null, expectedSandboxUid = null } = {}) {
       const ns = (await locate(name))?.ns || home;
+      const targetDepUid = expectedDeploymentUid || expectedSandboxUid || null;
+      const deleteOpts = uid => (uid ? { apiVersion: "v1", kind: "DeleteOptions", preconditions: { uid } } : undefined);
       // The PVC holds unpushed work; keep it unless explicitly purged.
-      const paths = [`${apps(ns)}/ws-${name}`, `${core("services", ns)}/ws-${name}`, ...(purge ? [`${core("persistentvolumeclaims", ns)}/ws-${name}`] : [])];
-      for (const path of paths) {
-        const res = await kube.request("DELETE", path);
+      const targets = [
+        [apps(ns) + `/ws-${name}`, deleteOpts(targetDepUid)],
+        [core("services", ns) + `/ws-${name}`, undefined],
+        ...(purge ? [[core("persistentvolumeclaims", ns) + `/ws-${name}`, deleteOpts(expectedPvcUid)]] : []),
+      ];
+      for (const [path, body] of targets) {
+        const res = await kube.request("DELETE", path, body);
+        if (res.status === 409 || res.status === 412) throw httpError(res.body?.message || "resource uid mismatch", 409, "uid_mismatch");
         if (res.status >= 300 && res.status !== 404) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
       }
       // Return only once the pod (and purged PVC) are gone, so a re-add starts clean.

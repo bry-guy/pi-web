@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import YAML from "yaml";
 import { createCooldownTracker, resolveConsolidateCandidates } from "./consolidate-tiers.js";
 import { DEFAULT_GRANT, GEMINI_MODEL_PROVIDER, GOOGLE_AI_ULTRA_MODEL_PROVIDER, grantError, MODEL_PROVIDER, OPENAI_CODEX_MODEL_PROVIDER, OPENROUTER_MODEL_PROVIDER } from "./grants.js";
-import { DATA, DEFAULT_NAMING, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
+import { DATA, DEFAULT_NAMING, isRoleRunName, pvcManifest, WORKSPACE_PORT, workerEnv, workspaceNaming } from "./manifests.js";
 
 // Workers as NVIDIA OpenShell sandboxes (CLI 0.1.10), driven through the `openshell` CLI. A sandbox
 // named ws-<name> runs the worker image with the PVC ws-<name> at /data, exposes the worker port
@@ -320,7 +320,7 @@ export function sandboxPolicy(grant, { model = false, modelProviders = null, pri
 
 // The argv after `openshell` that creates a worker's sandbox (flags as in the spike's run.sh t3).
 // model / modelProviders: attach fed gateway model providers and tell the worker where its placeholder files are.
-export function createArgs({ name, repository, grant, config, policyFile, model = false, modelProviders = null, codexAccount = null, primeDm = null }) {
+export function createArgs({ name, repository, grant, config, policyFile, model = false, modelProviders = null, codexAccount = null, primeDm = null, sandboxUid = null }) {
   const naming = config?.naming || DEFAULT_NAMING;
   const activeModels = resolveModelProviders({ model, modelProviders });
   const env = [
@@ -363,6 +363,7 @@ export function createArgs({ name, repository, grant, config, policyFile, model 
     "--label", `${naming.openshellManagedLabel}=${naming.managedBy}`, "--label", `${naming.openshellNameLabel}=${name}`,
     "--annotation", `${naming.openshellGrantAnnotation}=${grant?.name || DEFAULT_GRANT}`, "--annotation", `${naming.openshellImageAnnotation}=${config.image}`,
     "--annotation", `${naming.openshellSpecAnnotation}=${sandboxSpec(config.image, grant, activeModels, codexAccount, { primeDm: Boolean(primeDm?.url && primeDm?.token) })}`,
+    ...(sandboxUid ? ["--annotation", `${naming.openshellSandboxUidAnnotation}=${sandboxUid}`] : []),
     ...(repository ? ["--annotation", `${naming.openshellRepoAnnotation}=${repository}`] : []),
     ...env.flatMap(e => ["--env", `${e.name}=${e.value}`]),
     "--driver-config-json", JSON.stringify(driver),
@@ -412,8 +413,10 @@ function toWorkspace(s, current = null, naming = DEFAULT_NAMING) {
     (want !== null && s.annotations?.[naming.openshellSpecAnnotation] !== want)));
   // The first condition with a message is usually "Sandbox is not suspended"; the failing one is False.
   const failure = (s.conditions || []).find(c => c.status === "False" && c.type !== "Suspended" && c.message)?.message;
+  const uid = s.uid || s.id || s.metadata?.uid || s.annotations?.[naming.openshellSandboxUidAnnotation] || null;
   return {
     name: s.labels?.[naming.openshellNameLabel] || null,
+    ...(uid ? { uid } : {}),
     provider: "openshell",
     repository: s.annotations?.[naming.openshellRepoAnnotation] || null,
     grant: grantName,
@@ -687,20 +690,34 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
   }
   const stopped = name => waitFor(async () => (await mustFind(name)).phase === "Stopped", `ws-${name} to stop`);
 
-  // The PVC OpenShell attaches: the labels mark it attachable to this workspace. An existing one is used as is.
-  async function ensurePvc(name, repository) {
-    const got = await kube.request("GET", `${pvcs}/ws-${name}`);
-    if (got.status === 200) return;
-    if (got.status !== 404) throw httpError(`kubernetes ${got.status}`, 502, "kubernetes_error");
+  // The PVC OpenShell attaches: the labels mark it attachable to this workspace.
+  // When exclusive=true (disposable role runs), never adopt an existing PVC (fail on 409).
+  async function ensurePvc(name, repository, { exclusive = false } = {}) {
+    if (!exclusive) {
+      const got = await kube.request("GET", `${pvcs}/ws-${name}`);
+      if (got.status === 200) return { uid: got.body?.metadata?.uid || null };
+      if (got.status !== 404) throw httpError(`kubernetes ${got.status}`, 502, "kubernetes_error");
+    }
     const pvc = pvcManifest({ name, repository, storage: config.storage, storageClassName: config.storageClassName, naming });
     Object.assign(pvc.metadata.labels, { "openshell.ai/sandbox-attachable": "true", "openshell.ai/sandbox-attachable-workspace": config.workspace });
     const res = await kube.request("POST", pvcs, pvc);
-    if (res.status >= 300 && res.status !== 409) throw httpError(res.body?.message || `kubernetes ${res.status}`, 502, "kubernetes_error");
+    if (res.status === 409) {
+      if (exclusive) throw httpError(res.body?.message || `PVC ws-${name} already exists`, 409, "pvc_already_exists");
+      return { uid: res.body?.metadata?.uid || null };
+    }
+    if (res.status >= 300) throw httpError(res.body?.message || `kubernetes ${res.status}`, 502, "kubernetes_error");
+    return { uid: res.body?.metadata?.uid || null };
   }
-  async function deletePvc(name) {
-    const res = await kube.request("DELETE", `${pvcs}/ws-${name}`);
+  async function deletePvc(name, { expectedUid = null } = {}) {
+    const deleteOptions = expectedUid ? { apiVersion: "v1", kind: "DeleteOptions", preconditions: { uid: expectedUid } } : undefined;
+    const res = await kube.request("DELETE", `${pvcs}/ws-${name}`, deleteOptions);
+    if (res.status === 409 || res.status === 412) throw httpError(res.body?.message || "PVC uid mismatch", 409, "uid_mismatch");
     if (res.status >= 300 && res.status !== 404) throw httpError(`kubernetes ${res.status}`, 502, "kubernetes_error");
-    await waitFor(async () => (await kube.request("GET", `${pvcs}/ws-${name}`)).status === 404, `PVC ws-${name} to go`);
+    await waitFor(async () => {
+      const got = await kube.request("GET", `${pvcs}/ws-${name}`);
+      if (got.status === 404) return true;
+      return Boolean(expectedUid && got.status === 200 && got.body?.metadata?.uid && got.body.metadata.uid !== expectedUid);
+    }, `PVC ws-${name} to go`);
   }
 
   // Same PVC, new sandbox from the current image and grant. A failed create leaves the PVC and the
@@ -719,18 +736,21 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
   const api = {
     list,
     // Awake, idle workers (lifecycle checks idle): recreate now. Sleeping ones are recreated when next woken.
+    // Disposable role runs (r-<12hex>) keep their immutable pinned grant and UIDs, so never recreate them.
     async upgrade(name) {
+      if (isRoleRunName(name)) return;
       const w = await mustFind(name);
       if (!w.outdated || w.state === "sleeping" || w.pinned) return;
       await recreate(w);
     },
-    async create({ name, repository, grant }) {
+    async create({ name, repository, grant, exclusive = false, sandboxUid = null }) {
       const existing = (await list()).find(w => w.name === name);
       if (existing) {
-        if ((existing.repository ?? null) !== (repository ?? null)) throw httpError("workspace name taken", 409, "workspace_name_taken");
+        if (exclusive || (existing.repository ?? null) !== (repository ?? null)) throw httpError("workspace name taken", 409, "workspace_name_taken");
         return existing;
       }
-      await ensurePvc(name, repository);
+      const effectiveSandboxUid = sandboxUid || randomUUID();
+      const pvc = await ensurePvc(name, repository, { exclusive });
       // First sandbox since this process started: store any valid model logins first, or attach ones already on the gateway.
       await feedFirst(name);
       const modelProviders = await probeGatewayProviders();
@@ -741,19 +761,29 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
         const dm = primeDmFor(name, grant);
         writeFileSync(policyFile, YAML.stringify(sandboxPolicy(grant, { modelProviders, primeDmEndpoint: dm })));
         // --detach returns once OpenShell has the sandbox (~7 s), not when the worker answers; wake waits for it.
-        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount(), primeDm: dm }), 600_000);
+        await run(createArgs({ name, repository, grant, config, policyFile, modelProviders, codexAccount: codexAccount(), primeDm: dm, sandboxUid: effectiveSandboxUid }), 600_000);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
       // Before create returns (and so before the worker is listed and reported ready).
       if (modelProviders.length) await within(settle(name), settleWaitMs);
       // What the gateway will list, until it does.
-      return toWorkspace({ phase: "Provisioning", labels: { [naming.openshellNameLabel]: name }, annotations: { [naming.openshellGrantAnnotation]: grant?.name || DEFAULT_GRANT, [naming.openshellImageAnnotation]: config.image, ...(repository ? { [naming.openshellRepoAnnotation]: repository } : {}) } }, null, naming);
+      const workspace = toWorkspace({
+        phase: "Provisioning",
+        labels: { [naming.openshellNameLabel]: name },
+        annotations: {
+          [naming.openshellGrantAnnotation]: grant?.name || DEFAULT_GRANT,
+          [naming.openshellImageAnnotation]: config.image,
+          [naming.openshellSandboxUidAnnotation]: effectiveSandboxUid,
+          ...(repository ? { [naming.openshellRepoAnnotation]: repository } : {}),
+        },
+      }, null, naming);
+      return { ...workspace, pvcUid: pvc?.uid || null, volumeUid: pvc?.uid || null, sandboxUid: effectiveSandboxUid };
     },
     async scale(name, replicas) {
       const w = await mustFind(name);
       if (replicas === 0 && w.state !== "sleeping") await run(["sandbox", "stop", sandboxName(name)]);
-      if (replicas > 0 && w.state === "sleeping" && w.outdated) {
+      if (replicas > 0 && w.state === "sleeping" && w.outdated && !isRoleRunName(name)) {
         await recreate(w);
         return;
       }
@@ -782,10 +812,21 @@ export function openshellProvider({ kube, config, grants = null, primeDm = null,
       settle(name);
     },
     // The PVC holds unpushed work; it goes only when purged.
-    async remove(name, { purge = false } = {}) {
-      await run(["sandbox", "delete", sandboxName(name)]);
+    async remove(name, { purge = false, expectedPvcUid = null, expectedSandboxUid = null } = {}) {
+      if (expectedSandboxUid) {
+        const current = (await list().catch(() => [])).find(x => x.name === name);
+        if (current && current.uid !== expectedSandboxUid) {
+          throw httpError("sandbox uid mismatch", 409, "uid_mismatch");
+        }
+      }
+      try {
+        await run(["sandbox", "delete", sandboxName(name)]);
+      } catch (e) {
+        const detail = `${e?.message || ""} ${e?.stderr || ""}`;
+        if (!/\bnot found\b/i.test(detail)) throw e;
+      }
       pinned.delete(name);
-      if (purge) await deletePvc(name);
+      if (purge) await deletePvc(name, { expectedUid: expectedPvcUid });
     },
     async setPinned(name, on) {
       if (on) pinned.add(name); else pinned.delete(name);
@@ -941,13 +982,18 @@ export function withOpenShell(primary, openshell, { log = console.log, refreshMs
         if (made && !sandboxes.has(args.name)) sandboxes = new Map(sandboxes).set(args.name, made);
         changed();
       }
+      return made;
     },
     scale: routed("scale"),
     restart: routed("restart"),
     reset: routed("reset"),
     setPinned: routed("setPinned"),
     async remove(name, opts) {
-      const owner = ownerOf(name);
+      const owner = opts?.provider === "openshell"
+        ? openshell
+        : opts?.provider === "kubernetes"
+          ? primary
+          : ownerOf(name);
       await owner.remove(name, opts);
       if (owner === openshell) {
         sandboxes = new Map(sandboxes);
