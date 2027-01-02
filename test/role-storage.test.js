@@ -1,7 +1,6 @@
-// B4.4 storage contract tests for fresh role runs (docs/plans/role-run-isolation.md, B4.1).
-// These drive the real workspaced adapters (manifests.js, kubernetes.js, openshell.js, grants.js)
-// with fake Kubernetes/OpenShell transports. Missing B4.1 interfaces are noted next to the real
-// invariants that already hold today; nothing here is skipped or invented.
+// B4.4 / B4.5 storage contract tests for fresh role runs (docs/plans/role-run-isolation.md, B4.1).
+// Drives the real workspaced adapters (manifests.js, kubernetes.js, openshell.js, grants.js,
+// role-archive.js, role-run-store.js) with fake Kubernetes/OpenShell/S3 transports.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,10 +9,9 @@ import { kubernetesConfig, kubernetesProvider } from "../workspaced/kubernetes.j
 import { createArgs, openshellConfig, openshellProvider, sandboxName, sandboxPolicy } from "../workspaced/openshell.js";
 import { deploymentManifest, pvcManifest } from "../workspaced/manifests.js";
 import { parseGrants, resolveGrant } from "../workspaced/grants.js";
+import { createS3RoleArchive } from "../workspaced/role-archive.js";
+import { allocateRoleRunId } from "../workspaced/role-run-store.js";
 
-// The locked B4.1 run name shape: opaque "r-<12char>" so ws-r-<12char> stays under OpenShell's
-// 19-character limit. B4.5 must add the allocator/naming helper in workspaced (none exists yet);
-// this test uses the locked shape directly against the real adapters.
 const RUN_NAME = "r-a1b2c3d4e5f6";
 const PRIME_NAME = "labrat";
 const ROLE_REPO = "project:labrat-dev";
@@ -28,10 +26,11 @@ const ROLE_GRANT = GRANTS["labrat-dev"];
 const PRIME_GRANT = GRANTS[PRIME_NAME];
 const CONFIG = openshellConfig({ OPENSHELL_GATEWAY_ENDPOINT: "http://127.0.0.1:8080/", OPENSHELL_BIN: "/opt/openshell", WORKSPACE_IMAGE: "img@sha256:abc" });
 
-// In-memory Kubernetes API: POST/GET/DELETE by path, collection GET (?labelSelector…) by prefix.
+// In-memory Kubernetes API with UID generation, resourceVersion, and DeleteOptions.preconditions.uid enforcement.
 function fakeKube() {
   const resources = new Map();
   const calls = [];
+  let seq = 1;
   return {
     calls, resources,
     request: async (method, path, body) => {
@@ -45,11 +44,19 @@ function fakeKube() {
       if (method === "POST") {
         const key = `${path}/${body?.metadata?.name}`;
         if (resources.has(key)) return { status: 409, body: { message: "already exists" } };
-        resources.set(key, body);
-        return { status: 201, body };
+        const stored = structuredClone(body);
+        stored.metadata = { ...stored.metadata, uid: stored.metadata?.uid || `uid-${seq}`, resourceVersion: String(seq) };
+        seq++;
+        resources.set(key, stored);
+        return { status: 201, body: stored };
       }
       if (method === "DELETE") {
-        if (!resources.has(path)) return { status: 404, body: {} };
+        const existing = resources.get(path);
+        if (!existing) return { status: 404, body: {} };
+        const wantUid = body?.preconditions?.uid;
+        if (wantUid && existing.metadata?.uid && existing.metadata.uid !== wantUid) {
+          return { status: 409, body: { message: `uid mismatch: expected ${wantUid}, got ${existing.metadata.uid}` } };
+        }
         resources.delete(path);
         return { status: 200, body: {} };
       }
@@ -161,72 +168,136 @@ test("run storage keeps the exact repository and grant binding with no suffixing
   assert.equal(deployment.metadata.annotations["pi-web.dev/grant"], ROLE_GRANT.name);
   assert.equal(deployment.spec.template.spec.volumes.find(v => v.name === "data").persistentVolumeClaim.claimName, `ws-${RUN_NAME}`);
 
-  // TODO(B4.5, missing B4.1 interfaces): nothing here yet checks (a) exclusive PVC creation that
-  // fails on 409 instead of adopting an existing ws-r-<12char> PVC (ensurePvc currently reuses it),
-  // (b) binding/verifying the real sandbox UID and volume UID rather than reusable names, or
-  // (c) caller/prime/role-list binding with recheck on wake/proxy/cleanup.
+  // Exclusive PVC creation fails closed on 409 instead of adopting an existing ws-r-<12char> PVC,
+  // and captures bound sandbox/PVC UIDs.
+  const preExistingRun = allocateRoleRunId();
+  assert.match(preExistingRun, /^r-[0-9a-f]{12}$/);
+  assert.ok(sandboxName(preExistingRun).length <= 19);
+  const prePvcPath = `/api/v1/namespaces/openshell/persistentvolumeclaims/ws-${preExistingRun}`;
+  kube.resources.set(prePvcPath, { ...pvcManifest({ name: preExistingRun, repository: ROLE_REPO }), metadata: { ...pvcManifest({ name: preExistingRun, repository: ROLE_REPO }).metadata, uid: "preexisting-pvc-uid" } });
+  await assert.rejects(
+    provider.create({ name: preExistingRun, repository: ROLE_REPO, grant: ROLE_GRANT, exclusive: true }),
+    { status: 409, code: "pvc_already_exists" },
+  );
+  const freshRun = allocateRoleRunId();
+  const made = await provider.create({ name: freshRun, repository: ROLE_REPO, grant: ROLE_GRANT, exclusive: true });
+  assert.ok(made.pvcUid, "exclusive create captures PVC UID");
+  assert.ok(made.sandboxUid, "exclusive create captures sandbox UID");
+  await assert.rejects(
+    provider.create({ name: freshRun, repository: ROLE_REPO, grant: ROLE_GRANT, exclusive: true }),
+    { status: 409, code: "workspace_name_taken" },
+  );
 });
 
-test("disposable run removal is idempotent and never targets the prime's storage", async () => {
+test("disposable run removal is idempotent, UID-preconditioned, and never targets the prime's storage", async () => {
   // OpenShell: the prime sandbox and PVC predate the run.
   const cli = fakeCli([seedSandbox(PRIME_NAME, PRIME_REPO, PRIME_NAME)]);
   const kube = fakeKube();
   const primePvcPath = "/api/v1/namespaces/openshell/persistentvolumeclaims/ws-labrat";
   kube.resources.set(primePvcPath, pvcManifest({ name: PRIME_NAME, repository: PRIME_REPO }));
   const provider = openshellProvider({ kube, config: CONFIG, exec: cli.exec, reconcileMs: 0, pollMs: 1, log: () => {} });
-  await provider.create({ name: RUN_NAME, repository: ROLE_REPO, grant: ROLE_GRANT });
+  const created = await provider.create({ name: RUN_NAME, repository: ROLE_REPO, grant: ROLE_GRANT, exclusive: true });
+  assert.ok(created.pvcUid && created.sandboxUid);
 
-  // Partial cleanup after restart: the run PVC is already gone; removal still completes (404 tolerated).
-  kube.resources.delete(`/api/v1/namespaces/openshell/persistentvolumeclaims/ws-${RUN_NAME}`);
-  await provider.remove(RUN_NAME, { purge: true });
+  // UID mismatch on replacement PVC or sandbox is refused without deleting the replacement.
+  const runPvcPath = `/api/v1/namespaces/openshell/persistentvolumeclaims/ws-${RUN_NAME}`;
+  await assert.rejects(
+    provider.remove(RUN_NAME, { purge: true, expectedSandboxUid: "wrong-sandbox-uid", expectedPvcUid: created.pvcUid }),
+    { status: 409, code: "uid_mismatch" },
+  );
+  assert.ok(cli.sandboxes.some(s => s.name === `ws-${RUN_NAME}`), "sandbox untouched on UID mismatch");
+  await assert.rejects(
+    provider.remove(RUN_NAME, { purge: true, expectedSandboxUid: created.sandboxUid, expectedPvcUid: "wrong-pvc-uid" }),
+    { status: 409, code: "uid_mismatch" },
+  );
+  assert.ok(kube.resources.has(runPvcPath), "PVC untouched on UID mismatch");
+
+  // Repeated removal is idempotent (both already-deleted sandbox and 404 PVC succeed) and sends DeleteOptions.preconditions.uid.
+  await provider.remove(RUN_NAME, { purge: true, expectedSandboxUid: created.sandboxUid, expectedPvcUid: created.pvcUid });
+  await provider.remove(RUN_NAME, { purge: true, expectedSandboxUid: created.sandboxUid, expectedPvcUid: created.pvcUid });
   assert.deepEqual(cli.sandboxes.map(s => s.name), ["ws-labrat"], "only the run sandbox was deleted");
-  assert.ok(kube.calls.some(([m, p]) => m === "DELETE" && p.endsWith(`/persistentvolumeclaims/ws-${RUN_NAME}`)));
+  const pvcDelete = kube.calls.find(([m, p, b]) => m === "DELETE" && p === runPvcPath && b?.preconditions?.uid === created.pvcUid);
+  assert.ok(pvcDelete, "PVC delete sends DeleteOptions.preconditions.uid");
   assert.ok(!kube.calls.some(([m, p]) => m === "DELETE" && p.includes("ws-labrat")), "prime PVC never targeted");
   assert.ok(kube.resources.has(primePvcPath), "prime storage intact");
   assert.ok(cli.calls.filter(a => a[1] === "delete").every(a => a[2] === `ws-${RUN_NAME}`));
 
-  // Kubernetes: repeated removal is idempotent (404s tolerated) and never touches ws-<prime>.
+  // Kubernetes: exclusive create rejects 409, repeated removal is idempotent with preconditions.uid, and never touches ws-<prime>.
   const kube2 = fakeKube();
   const primeK8sPath = "/api/v1/namespaces/pi-workspaced/persistentvolumeclaims/ws-labrat";
   kube2.resources.set(primeK8sPath, pvcManifest({ name: PRIME_NAME, repository: PRIME_REPO }));
   const k8s = kubernetesProvider({ kube: kube2, config: kubernetesConfig({}), removePollMs: 1 });
-  await k8s.create({ name: RUN_NAME, repository: ROLE_REPO, grant: { name: "default", env: [] } });
-  await k8s.remove(RUN_NAME, { purge: true });
-  await k8s.remove(RUN_NAME, { purge: true });
+  const k8sCreated = await k8s.create({ name: RUN_NAME, repository: ROLE_REPO, grant: { name: "default", env: [] }, exclusive: true });
+  assert.ok(k8sCreated.pvcUid && k8sCreated.deploymentUid);
+  await assert.rejects(
+    k8s.create({ name: RUN_NAME, repository: ROLE_REPO, grant: { name: "default", env: [] }, exclusive: true }),
+    { status: 409, code: "workspace_name_taken" },
+  );
+  await assert.rejects(
+    k8s.remove(RUN_NAME, { purge: true, expectedPvcUid: "wrong-uid" }),
+    { status: 409, code: "uid_mismatch" },
+  );
+  await k8s.remove(RUN_NAME, { purge: true, expectedPvcUid: k8sCreated.pvcUid, expectedDeploymentUid: k8sCreated.deploymentUid });
+  await k8s.remove(RUN_NAME, { purge: true, expectedPvcUid: k8sCreated.pvcUid, expectedDeploymentUid: k8sCreated.deploymentUid });
   const deletes = kube2.calls.filter(([m]) => m === "DELETE").map(([, p]) => p);
   assert.ok(deletes.length >= 3);
   assert.ok(deletes.every(p => p.endsWith(`/ws-${RUN_NAME}`)), `only the run's resources deleted: ${deletes.join(", ")}`);
   assert.ok(kube2.resources.has(primeK8sPath), "prime PVC intact");
-
-  // TODO(B4.5, missing B4.1 interfaces): deletes carry no DeleteOptions.preconditions.uid, there is
-  // no controllerEpoch/CAS ownership or tombstone, and OpenShell sandbox deletion itself is not
-  // idempotent (deleting an already-deleted sandbox fails in the CLI), so only storage cleanup is
-  // idempotent today.
 });
 
-test("archived chat stays readable after disposable run storage is removed without purge", async () => {
-  // Today the real protection is that removal keeps the run's PVC (the disk holding its chats)
-  // unless explicitly purged; only the disposable sandbox/deployment is removed.
+test("archived chat stays readable from Garage archive after disposable run storage is purged", async () => {
   const cli = fakeCli([seedSandbox(PRIME_NAME, PRIME_REPO, PRIME_NAME)]);
   const kube = fakeKube();
   const provider = openshellProvider({ kube, config: CONFIG, exec: cli.exec, reconcileMs: 0, pollMs: 1, log: () => {} });
-  await provider.create({ name: RUN_NAME, repository: ROLE_REPO, grant: ROLE_GRANT });
+  const created = await provider.create({ name: RUN_NAME, repository: ROLE_REPO, grant: ROLE_GRANT, exclusive: true });
   const runPvcPath = `/api/v1/namespaces/openshell/persistentvolumeclaims/ws-${RUN_NAME}`;
 
-  await provider.remove(RUN_NAME); // no purge
+  // Fake Garage S3 bucket + fake idle worker serving session state & transcript.
+  const objects = new Map();
+  const s3Fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    assert.ok(init.headers?.authorization?.startsWith("AWS4-HMAC-SHA256 "), "S3 requests are SigV4 signed");
+    if (init.method === "PUT") {
+      objects.set(u.pathname, String(init.body));
+      return new Response("", { status: 200 });
+    }
+    if (init.method === "GET") {
+      if (!objects.has(u.pathname)) return new Response("Not Found", { status: 404 });
+      return new Response(objects.get(u.pathname), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("", { status: 405 });
+  };
+  let workerDeleted = false;
+  const workerFetch = async url => {
+    if (workerDeleted) return new Response("gone", { status: 502 });
+    const u = new URL(url);
+    if (u.pathname === "/api/health") return Response.json({ ok: true, busy: false });
+    if (u.pathname === "/api/state") return Response.json({ sessions: [{ id: "sess-1" }] });
+    if (u.pathname === "/api/sessions/sess-1/transcript") return Response.json({ id: "sess-1", records: [{ role: "assistant", text: "preserved answer" }], seq: 2 });
+    if (u.pathname === "/api/sessions/sess-1/export") return new Response('{"type":"session","id":"sess-1"}\n', { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+  const archive = createS3RoleArchive(
+    { endpoint: "http://garage.garage.svc.cluster.local:3900", bucket: "role-run-archives", region: "garage", accessKeyId: "GKtest", secretAccessKey: "secret" },
+    { fetchImpl: s3Fetch, workerFetch, now: () => 1_700_000_000_000 },
+  );
+
+  const pulled = await archive.pullArchive({ runId: RUN_NAME, workspaceName: RUN_NAME, generation: 1, knownSessions: [], upstream: { url: "http://worker.local", headers: {} } });
+  assert.equal(pulled.ok, true);
+  assert.deepEqual(pulled.sessions, ["sess-1"]);
+  const verified = await archive.verifyArchive(pulled.receipt, { record: { runId: RUN_NAME, generation: 1, sessions: ["sess-1"] } });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.readable, true);
+
+  // Purge disposable run sandbox + PVC completely.
+  await provider.remove(RUN_NAME, { purge: true, expectedSandboxUid: created.sandboxUid, expectedPvcUid: created.pvcUid });
+  workerDeleted = true;
   assert.deepEqual(cli.sandboxes.map(s => s.name), ["ws-labrat"]);
-  assert.ok(!kube.calls.some(([m, p]) => m === "DELETE" && p.includes("/persistentvolumeclaims/")), "disk not deleted without purge");
-  assert.equal(kube.resources.get(runPvcPath)?.metadata.annotations["pi-web.dev/repository"], ROLE_REPO, "retained run volume keeps its exact binding");
+  assert.equal(kube.resources.has(runPvcPath), false, "run PVC purged");
 
-  const kube2 = fakeKube();
-  const k8s = kubernetesProvider({ kube: kube2, config: kubernetesConfig({}), removePollMs: 1 });
-  await k8s.create({ name: RUN_NAME, repository: ROLE_REPO, grant: { name: "default", env: [] } });
-  await k8s.remove(RUN_NAME); // no purge
-  assert.ok(!kube2.calls.some(([m, p]) => m === "DELETE" && p.includes("/persistentvolumeclaims/")), "k8s remove keeps the run PVC");
-  assert.ok(kube2.resources.has(`/api/v1/namespaces/pi-workspaced/persistentvolumeclaims/ws-${RUN_NAME}`));
-
-  // TODO(B4.5, missing B4.1 interfaces): there is no control-plane pull archive before sleep/cleanup,
-  // no external archive store or independent archive reader, and no archive receipt on the ConfigMap
-  // record. So "archived chat stays readable after PURGED storage removal" cannot be asserted until
-  // B4.5 adds those interfaces; today only unpurged removal preserves the chat history.
+  // Independent archive reader still reads back the exact transcript after storage purge.
+  const restored = await archive.readArchivedRun(pulled.receipt.transcriptRef);
+  assert.ok(restored);
+  assert.equal(restored.manifest.runId, RUN_NAME);
+  assert.equal(restored.sessions["sess-1"].transcript.records[0].text, "preserved answer");
 });

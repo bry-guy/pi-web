@@ -7,6 +7,7 @@ import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
+import { isRoleRunName } from "./manifests.js";
 
 export const PASSIVE = /^\/api\/(events|state|health)$/;
 
@@ -50,6 +51,7 @@ export function upstreamFetch(url, init = {}) {
 
 export function createLifecycle({
   provider, fetchImpl = upstreamFetch, log = console.log, isRole = null,
+  roleRunStore = null, roleArchive = null, rolePurgeEnabled = false, controllerId = null,
   idleMs = 0, maxAwake = 3, sweepMs = 60_000, wakeTimeoutMs = 45_000, pollMs = 500, cacheMs = 3_000, now = Date.now,
 }) {
   const lastUsed = new Map();
@@ -164,11 +166,235 @@ export function createLifecycle({
     return waking.get(name);
   }
 
+  async function archiveRoleRun(name, { reason = "turn_end" } = {}) {
+    if (!roleRunStore || !roleArchive || !isRoleRunName(name)) return { ok: false, reason: "archive_not_applicable" };
+    const record = await roleRunStore.get(name);
+    if (!record) return { ok: false, reason: "missing_record" };
+    if (record.state === "deleted" || isPrimeRoleRun(record)) return { ok: false, reason: "not_archivable" };
+    if (inflight.get(name)) return { ok: false, reason: "inflight_request" };
+    const up = upstreamOf(provider, name);
+    if (!up || up.error) return { ok: false, reason: "worker_unreachable" };
+    const pulled = await roleArchive.pullArchive({
+      runId: record.runId,
+      workspaceName: record.workspaceName || name,
+      generation: record.generation,
+      knownSessions: record.sessions || [],
+      upstream: up,
+    });
+    if (!pulled.ok) {
+      log(`workspaced: archive pull for ${name} (${reason}) retained storage: ${pulled.reason}`);
+      return pulled;
+    }
+    const checkRecord = { ...record, sessions: pulled.sessions };
+    const verification = await roleArchive.verifyArchive(pulled.receipt, { record: checkRecord });
+    if (!verification?.ok || !verification?.readable) {
+      log(`workspaced: archive verify for ${name} (${reason}) failed (${verification?.reason || "unreadable"}); retaining storage`);
+      return { ok: false, reason: verification?.reason || "unreadable_receipt" };
+    }
+    const latest = await roleRunStore.get(name);
+    if (!latest || latest.state === "deleted") return { ok: false, reason: "missing_record" };
+    if (latest.generation !== record.generation) {
+      return { ok: false, reason: "stale_generation" };
+    }
+    const cas = casRoleRunTransition(latest, {
+      expectedRevision: latest.revision,
+      expectedControllerEpoch: latest.controllerEpoch,
+      to: latest.state,
+      mutate: draft => {
+        draft.sessions = pulled.sessions;
+        draft.archiveReceipt = pulled.receipt;
+        draft.transcriptRef = pulled.receipt.transcriptRef;
+        draft.archiveReadable = true;
+        draft.archiveUnreadable = false;
+        draft.archiveError = null;
+        return draft;
+      },
+    });
+    if (!cas.ok) return { ok: false, reason: cas.code };
+    const saved = await roleRunStore.replace(cas.record, { expectedKubeResourceVersion: latest.kubeResourceVersion });
+    if (!saved.ok) return { ok: false, reason: saved.code };
+    return { ok: true, receipt: pulled.receipt, record: saved.record, verification };
+  }
+
   async function sleep(name, reason) {
+    // Control-plane pull archive before sleeping a disposable role run.
+    // On the 2-hour cutoff, never commit a receipt while a turn may still be running: scale compute to 0 and retain storage.
+    if (roleRunStore && roleArchive && isRoleRunName(name) && reason !== "two-hour role limit") {
+      await archiveRoleRun(name, { reason: `pre_sleep:${reason}` }).catch(e => log(`workspaced: pre-sleep archive failed for ${name}: ${e.message}`));
+    }
     await provider.scale(name, 0);
     roleStarts.delete(name);
     cache.at = -Infinity;
     log(`workspaced: slept ${name} (${reason})`);
+  }
+
+  async function reconcileRoleRuns() {
+    if (!roleRunStore) return { fenced: [], deleted: [], retained: [] };
+    const records = await roleRunStore.list().catch(() => []);
+    const live = new Map((await refresh().catch(() => [])).map(w => [w.name, w]));
+    const summary = { fenced: [], deleted: [], retained: [] };
+    for (const initial of records) {
+      if (!initial || initial.state === "deleted" || isPrimeRoleRun(initial)) continue;
+      let record = initial;
+      const name = record.workspaceName || record.runId;
+      const w = live.get(name) || null;
+      const h = w && w.state !== "sleeping" ? await health(name) : null;
+      const inFlightCount = inflight.get(name) || 0;
+      const activeTurn = inFlightCount > 0 || h?.busy === true;
+      const activityKnown = w?.state === "sleeping" ? true : (h !== null && typeof h.busy === "boolean");
+      const disconnected = w ? (w.state !== "sleeping" && h === null) : false;
+      const observedLastUsed = Math.max(
+        isFiniteNumber(record.lastUsedAt) ? record.lastUsedAt : 0,
+        lastUsed.get(name) ?? 0,
+      ) || record.lastUsedAt;
+      const observed = {
+        ...record,
+        activeTurn,
+        activity: activityKnown ? "known" : "unknown",
+        disconnected,
+        lastUsedAt: observedLastUsed,
+      };
+
+      if (record.state === "active") {
+        const fenced = fenceRoleRun(observed, {
+          now: now(),
+          expectedRevision: record.revision,
+          expectedControllerEpoch: record.controllerEpoch,
+          controllerId,
+        });
+        if (!fenced.ok) {
+          summary.retained.push({ runId: record.runId, state: record.state, reasons: fenced.reasons });
+          continue;
+        }
+        const saved = await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+        if (!saved.ok) {
+          summary.retained.push({ runId: record.runId, state: record.state, reasons: [saved.code] });
+          continue;
+        }
+        record = saved.record;
+        summary.fenced.push(record.runId);
+      }
+
+      if (record.state === "fenced" || record.state === "deleting") {
+        if (record.controllerRestarted || record.cleanupInterrupted || record.resumeRequired ||
+            (controllerId && record.cleanupOwner && record.cleanupOwner !== controllerId)) {
+          const resumed = resumeRoleRunCleanup(record, {
+            expectedRevision: record.revision,
+            expectedControllerEpoch: record.controllerEpoch,
+            controllerId,
+          });
+          if (!resumed.ok) {
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: resumed.reasons || [resumed.code] });
+            continue;
+          }
+          const saved = await roleRunStore.replace(resumed.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+          if (!saved.ok) {
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: [saved.code] });
+            continue;
+          }
+          record = saved.record;
+        }
+
+        if (record.state === "fenced" && roleArchive && w && w.state !== "sleeping") {
+          const existingArchive = record.archiveReceipt
+            ? await roleArchive.verifyArchive(record.archiveReceipt, { record }).catch(() => ({ ok: false, readable: false }))
+            : null;
+          if (!existingArchive?.ok || !existingArchive?.readable) {
+            const archived = await archiveRoleRun(name, { reason: "fenced_drain" });
+            if (archived.ok && archived.record) record = archived.record;
+          }
+        }
+        if (w && w.state !== "sleeping" && !activeTurn) {
+          await provider.scale(name, 0).catch(e => log(`workspaced: could not stop fenced ${name}: ${e.message}`));
+          roleStarts.delete(name);
+          cache.at = -Infinity;
+        }
+
+        if (!rolePurgeEnabled) {
+          summary.retained.push({ runId: record.runId, state: record.state, reasons: ["purge_disabled"] });
+          continue;
+        }
+
+        const archiveVerification = roleArchive && record.archiveReceipt
+          ? await roleArchive.verifyArchive(record.archiveReceipt, { record })
+          : { ok: false, readable: false, reason: "missing_receipt" };
+
+        const targetCheck = {
+          ...record,
+          activeTurn: false,
+          activity: "known",
+          disconnected: false,
+          resources: (record.resources || []).map(res => {
+            if (res.kind === "sandbox" && w?.uid) return { ...res, actualUid: w.uid };
+            return res;
+          }),
+        };
+
+        if (record.state === "fenced") {
+          const begin = beginRoleRunDeletion(targetCheck, {
+            now: now(),
+            expectedRevision: record.revision,
+            expectedControllerEpoch: record.controllerEpoch,
+            archiveVerification,
+            controllerId,
+          });
+          if (!begin.ok) {
+            log(`workspaced: retaining fenced role run ${record.runId}: ${(begin.reasons || []).join(", ")}`);
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: begin.reasons });
+            continue;
+          }
+          const saved = await roleRunStore.replace(begin.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+          if (!saved.ok) {
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: [saved.code] });
+            continue;
+          }
+          record = saved.record;
+        }
+
+        if (record.state === "deleting") {
+          const delCheck = roleRunDeletionEligibility({
+            ...record,
+            activeTurn: false,
+            activity: "known",
+            disconnected: false,
+          }, { now: now(), archiveVerification, controllerId });
+          if (!delCheck.eligible) {
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: delCheck.reasons });
+            continue;
+          }
+          try {
+            await provider.remove(name, {
+              purge: true,
+              provider: record.provider || "openshell",
+              expectedPvcUid: record.pvcUid || null,
+              expectedSandboxUid: record.sandboxUid || null,
+            });
+          } catch (e) {
+            log(`workspaced: UID-bound cleanup retained ${record.runId}: ${e.message}`);
+            summary.retained.push({ runId: record.runId, state: record.state, reasons: [e.code || "delete_failed"] });
+            continue;
+          }
+          const done = completeRoleRunDeletion({
+            ...record,
+            activeTurn: false,
+            activity: "known",
+            disconnected: false,
+            deletedUids: [record.sandboxUid, record.pvcUid].filter(Boolean),
+          }, {
+            now: now(),
+            expectedRevision: record.revision,
+            expectedControllerEpoch: record.controllerEpoch,
+            archiveVerification,
+            controllerId,
+          });
+          if (done.ok) {
+            const saved = await roleRunStore.replace(done.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+            if (saved.ok) summary.deleted.push(record.runId);
+          }
+        }
+      }
+    }
+    return summary;
   }
 
   // Busy = a request in flight (hooks, setup, bang commands) or the worker
@@ -185,6 +411,7 @@ export function createLifecycle({
         await sleep(w.name, "idle").catch(e => log(`workspaced: could not sleep ${w.name}: ${e.message}`));
       }
     }
+    await reconcileRoleRuns().catch(e => log(`workspaced: role run reconcile error: ${e.message}`));
     await makeRoom(null);
     await upgrade();
   }
@@ -203,7 +430,7 @@ export function createLifecycle({
   if (timer) setTimeout(() => sweep().catch(() => {}), 0).unref?.();
 
   return {
-    info, touch, lastUsedAt, busy, ensureAwake, sleep, sweep, refresh, makeRoom,
+    info, touch, lastUsedAt, busy, ensureAwake, sleep, sweep, refresh, makeRoom, archiveRoleRun, reconcileRoleRuns,
     // Clears a failed worker and makes room first, like a wake. The route refuses asleep and busy workers.
     async restart(name) {
       if (!provider.restart) throw Object.assign(new Error("restart unsupported"), { status: 501, code: "restart_unsupported" });
@@ -344,13 +571,13 @@ function roleRunReceiptReasons(record, { verifyArchive, archiveVerification } = 
     } catch {
       unreadable = true;
     }
-    if (!unreadable && (!verified || typeof verified !== "object" ||
+    if (!unreadable && (!verified || typeof verified !== "object" || typeof verified.then === "function" ||
         verified.ok === false || verified.readable === false)) {
       unreadable = true;
     }
   } else if (archiveVerification !== undefined) {
     verified = archiveVerification;
-    if (!verified || typeof verified !== "object" ||
+    if (!verified || typeof verified !== "object" || typeof verified.then === "function" ||
         verified.ok === false || verified.readable === false) {
       unreadable = true;
     }

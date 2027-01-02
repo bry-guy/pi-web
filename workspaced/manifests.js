@@ -3,6 +3,11 @@ export const WORKSPACE_PORT = 3141;
 export const CHATS_WORKSPACE = "chats";
 export const DATA = "/data";
 const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
+const ROLE_RUN_NAME_RE = /^r-[0-9a-f]{12}$/;
+
+export function isRoleRunName(name) {
+  return typeof name === "string" && ROLE_RUN_NAME_RE.test(name);
+}
 
 export function workspaceNaming(env = {}) {
   const managedBy = env.WORKSPACED_MANAGED_BY || "pi-web-workspaced";
@@ -29,6 +34,7 @@ export function workspaceNaming(env = {}) {
     openshellGrantAnnotation: `${openshellPrefix}-grant`,
     openshellImageAnnotation: `${openshellPrefix}-image`,
     openshellSpecAnnotation: `${openshellPrefix}-spec`,
+    openshellSandboxUidAnnotation: `${openshellPrefix}-sandbox-uid`,
     homeDir,
     webDir,
     agentDir,

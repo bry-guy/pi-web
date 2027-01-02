@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
-import { createLifecycle, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle.js";
-import { CHATS_WORKSPACE, validName } from "./manifests.js";
+import { casRoleRunTransition, createLifecycle, fenceRoleRun, beginRoleRunDeletion, completeRoleRunDeletion, PASSIVE, upstreamFetch, upstreamOf } from "./lifecycle.js";
+import { CHATS_WORKSPACE, isRoleRunName, validName, workspaceNaming } from "./manifests.js";
 import { grantAllows, parseGrants, resolveGrant, withGrantCheck } from "./grants.js";
 import { createPrimesLoader, mergeGrants } from "./primes.js";
 import { createAgentGrantsLoader, loadClusterServiceUrls, mergeAgentGrants } from "./agent-grants.js";
@@ -12,6 +12,8 @@ import { openshellConfig, openshellProvider, withOpenShell } from "./openshell.j
 import { createPrimeDeliverer, createWorkerDms } from "./dm.js";
 import { createPrimeDmHub } from "./prime-dm.js";
 import { callerAllows, createCallers, isFullCaller } from "./callers.js";
+import { createS3RoleArchive, roleArchiveConfig } from "./role-archive.js";
+import { allocateRoleRunId, allocateUuid, createInitialRoleRunRecord, createKubeRoleRunStore, createMemoryRoleRunStore, requestFingerprint, roleGrantDigest } from "./role-run-store.js";
 
 // Hop-by-hop and length/encoding headers; fetch() re-frames bodies itself.
 const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "content-encoding", "authorization"];
@@ -19,8 +21,17 @@ const DROP_HEADERS = ["connection", "keep-alive", "transfer-encoding", "upgrade"
 // workspaced: manages codeless chats, primes, and OpenShell role sandboxes,
 // holds grants, and routes API traffic to each workspace's worker.
 // auth "network" means a NetworkPolicy admits only web; otherwise a bearer token.
-export function createWorkspaced({ provider, grants = parseGrants(""), primes = null, modelAuth = null, token, auth = "token", fetchImpl = upstreamFetch, lifecycle = createLifecycle({ provider, fetchImpl, idleMs: 0 }), callers = null, callersDir = "", roleGrants = null, primeGrants = null, log = console.log }) {
+export function createWorkspaced({
+  provider, grants = parseGrants(""), primes = null, modelAuth = null, token, auth = "token",
+  fetchImpl = upstreamFetch, lifecycle = null,
+  callers = null, callersDir = "", roleGrants = null, primeGrants = null,
+  roleRunStore = createMemoryRoleRunStore(), roleArchive = null, rolePurgeEnabled = false,
+  controllerId = null, now = Date.now, log = console.log,
+}) {
   if (auth !== "network" && !token && !callers && !callersDir) throw new Error("WORKSPACED_TOKEN is required unless WORKSPACED_AUTH=network");
+  const effectiveLifecycle = lifecycle || createLifecycle({
+    provider, fetchImpl, idleMs: 0, roleRunStore, roleArchive, rolePurgeEnabled, controllerId, now, log,
+  });
   const currentGrants = () => (typeof grants === "function" ? grants() : grants);
   const currentRoleGrants = () => (typeof roleGrants === "function" ? roleGrants() : roleGrants) || {};
   const currentPrimeGrants = () => (typeof primeGrants === "function" ? primeGrants() : primeGrants) || {};
@@ -37,7 +48,9 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     if (role?.role) return { kind: "role", grant: role };
     const prime = currentPrimeGrants()[name];
     if (prime && !prime.role) return { kind: "prime", grant: prime };
-    return { kind: "other", grant: currentGrants()[name] || null };
+    const fallback = currentGrants()[name] || null;
+    if (fallback?.role) return { kind: "role", grant: fallback };
+    return { kind: "other", grant: fallback };
   }
 
   function primeRoleAllowed(primeHeader, grantName, { workspace = null, project = null } = {}) {
@@ -58,6 +71,59 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     return { ok: true };
   }
 
+  function verifyRoleRunAccess(record, { caller, prime = null, requireActive = false } = {}) {
+    if (!record) return { ok: false, status: 404, error: "no_such_run", message: "role run record not found" };
+    if (record.caller !== caller) {
+      return { ok: false, status: 403, error: "role_run_forbidden", message: "role run belongs to another caller" };
+    }
+    if (caller === "prime-runner") {
+      if (!prime || record.prime !== prime) {
+        return { ok: false, status: 403, error: "role_run_forbidden", message: "role run belongs to another prime" };
+      }
+      const loaded = primes?.get?.() || { primes: {} };
+      const primeDef = loaded.primes?.[prime];
+      if (!primeDef || !Array.isArray(primeDef.roles) || !primeDef.roles.includes(record.role)) {
+        return { ok: false, status: 403, error: "role_grant_changed", message: "role is no longer listed for this prime" };
+      }
+    }
+    const liveGrant = currentGrants()[record.grant];
+    if (!liveGrant || liveGrant.role !== record.role || !grantAllows(liveGrant, record.repository) || roleGrantDigest(liveGrant) !== record.grantDigest) {
+      return { ok: false, status: 403, error: "role_grant_changed", message: "role grant was removed or changed" };
+    }
+    if (requireActive && record.state !== "active") {
+      const error = record.state === "fenced" ? "role_run_fenced" : "role_run_expired";
+      return { ok: false, status: 409, error, message: `role run ${record.runId} is ${record.state} and cannot accept new work` };
+    }
+    return { ok: true };
+  }
+
+  function handleFromRecord(record) {
+    return {
+      name: record.workspaceName || record.runId,
+      workspaceName: record.workspaceName || record.runId,
+      runId: record.runId,
+      uuid: record.uuid,
+      owner: record.owner,
+      caller: record.caller,
+      ...(record.prime ? { prime: record.prime } : {}),
+      project: record.project,
+      projectId: record.projectId,
+      repository: record.repository,
+      grant: record.grant,
+      role: record.role,
+      pinnedDigest: record.pinnedDigest,
+      digest: record.grantDigest,
+      sandboxUid: record.sandboxUid,
+      pvcUid: record.pvcUid,
+      volumeUid: record.pvcUid,
+      state: record.state,
+      generation: record.generation,
+      sessions: record.sessions || [],
+      transcriptRef: record.transcriptRef || null,
+      tombstone: Boolean(record.tombstone),
+    };
+  }
+
   function parseRoute(method, path, purge) {
     if (path === "/v1/workspaces" && method === "GET") return { action: "read" };
     if (path === "/v1/grants" && method === "GET") return { action: "read" };
@@ -65,6 +131,12 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     if (path === "/v1/model-auth/status" && method === "GET") return { action: "read" };
     if (path === "/v1/workspaces" && method === "POST") return { action: "create" };
     if (path === "/v1/model-auth" && (method === "PUT" || method === "PATCH")) return { action: "model-auth" };
+    const runMatch = /^\/v1\/role-runs\/([^/]+)(\/archive)?$/.exec(path);
+    if (runMatch && method === "GET") {
+      let runId;
+      try { runId = decodeURIComponent(runMatch[1]); } catch { return { action: "unknown" }; }
+      return { action: runMatch[2] ? "role_run_archive" : "role_run_read", runId };
+    }
     const match = /^\/v1\/workspaces\/([^/]+)(\/.*)?$/.exec(path);
     if (!match) return { action: "unknown" };
     let name;
@@ -102,9 +174,41 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     if (!caller) return c.json({ error: "unauthorized" }, 401);
     const route = parseRoute(c.req.method, c.req.path, c.req.query("purge") === "1");
     const prime = String(c.req.header("x-pi-prime") || "").trim() || null;
-    let workspaceName = route.workspaceName || null;
+    c.set("caller", caller);
+    c.set("prime", prime);
+    let workspaceName = route.workspaceName || route.runId || null;
     let grantName = null;
     let kind = "other";
+
+    // Tracked disposable role runs (r-<12hex>) fail closed on missing records, cross-owner access,
+    // or changed grants for EVERY caller (including full callers such as pi-web).
+    if (route.workspaceName && isRoleRunName(route.workspaceName)) {
+      const record = await roleRunStore.get(route.workspaceName);
+      if (!record) {
+        log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: null, status: 403 }));
+        return c.json({ error: "role_run_missing_record", message: "role run has no durable control-plane record" }, 403);
+      }
+      grantName = record.grant;
+      kind = "role";
+      if (!isFullCaller(caller) && !callerAllows(caller, route.action, "role")) {
+        log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: grantName, status: 403 }));
+        return c.json({ error: "caller_not_allowed", message: `caller may not ${route.action} a role sandbox` }, 403);
+      }
+      const requireActive = ["wake", "restart", "reload"].includes(route.action);
+      const access = verifyRoleRunAccess(record, { caller, prime, requireActive });
+      if (!access.ok) {
+        log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: grantName, status: access.status }));
+        return c.json({ error: access.error, message: access.message }, access.status);
+      }
+      c.set("roleRunRecord", record);
+      await next();
+      const status = c.res?.status ?? 500;
+      if (shouldLog(route, c.req.method, status)) {
+        log(JSON.stringify({ event: "workspaced.request", caller, prime, action: route.action, workspace: workspaceName, grant: grantName, status }));
+      }
+      return;
+    }
+
     if (route.action === "create") {
       const body = await c.req.raw.clone().json().catch(() => null);
       if (body?.chats === true) {
@@ -119,7 +223,7 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     if (!isFullCaller(caller)) {
       let allowed = false;
       let message = "";
-      if (route.action === "read") {
+      if (route.action === "read" || route.action === "role_run_read" || route.action === "role_run_archive") {
         allowed = true;
       } else if (route.action === "unknown") {
         message = "unknown route";
@@ -174,13 +278,56 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
   });
 
   app.get("/v1/workspaces", async c => {
-    const list = await provider.list();
+    const caller = c.get("caller");
+    const prime = c.get("prime");
+    const rawList = await provider.list();
+    // Hide foreign-owner or orphaned disposable role runs (r-<12hex>) so callers never poll/403 on each other's runs.
+    const records = rawList.some(w => isRoleRunName(w.name))
+      ? new Map((await roleRunStore.list().catch(() => [])).map(r => [r.runId, r]))
+      : null;
+    const list = records
+      ? rawList.filter(w => {
+          if (!isRoleRunName(w.name)) return true;
+          const rec = records.get(w.name);
+          if (!rec) return false;
+          if (rec.caller !== caller) return false;
+          if (caller === "prime-runner" && rec.prime !== prime) return false;
+          return true;
+        })
+      : rawList;
     if (c.req.query("detail") !== "1") return c.json({ workspaces: list });
     const usage = await provider.usage?.() ?? null;
     const workspaces = await Promise.all(list.map(async w => ({
-      ...w, lastUsed: lifecycle.lastUsedAt(w.name), busy: await lifecycle.busy(w.name), usage: usage?.[w.name] ?? null,
+      ...w, lastUsed: effectiveLifecycle.lastUsedAt(w.name), busy: await effectiveLifecycle.busy(w.name), usage: usage?.[w.name] ?? null,
     })));
     return c.json({ workspaces, usageAvailable: usage !== null });
+  });
+
+  app.get("/v1/role-runs/:runId", async c => {
+    const runId = c.req.param("runId");
+    if (!isRoleRunName(runId)) return c.json({ error: "invalid_run_id" }, 400);
+    const record = await roleRunStore.get(runId);
+    const access = verifyRoleRunAccess(record, { caller: c.get("caller"), prime: c.get("prime") });
+    if (!access.ok) return c.json({ error: access.error, message: access.message }, access.status);
+    return c.json(handleFromRecord(record));
+  });
+
+  app.get("/v1/role-runs/:runId/archive", async c => {
+    const runId = c.req.param("runId");
+    if (!isRoleRunName(runId)) return c.json({ error: "invalid_run_id" }, 400);
+    const record = await roleRunStore.get(runId);
+    const access = verifyRoleRunAccess(record, { caller: c.get("caller"), prime: c.get("prime") });
+    if (!access.ok) return c.json({ error: access.error, message: access.message }, access.status);
+    if (!roleArchive) return c.json({ error: "archive_unconfigured", message: "role archive store is not configured" }, 503);
+    const archived = await roleArchive.readArchivedRun(record);
+    if (!archived) return c.json({ error: "archive_not_found", message: "no readable archive exists for this run" }, 404);
+    return c.json({
+      runId: record.runId,
+      state: record.state,
+      transcriptRef: record.transcriptRef || archived.manifest?.transcriptRef || null,
+      manifest: archived.manifest,
+      sessions: archived.sessions,
+    });
   });
 
   // Grant shapes, optionally only those a repository may use (the add-project picker).
@@ -196,11 +343,13 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
   });
 
   app.post("/v1/workspaces", async c => {
+    const caller = c.get("caller");
+    const prime = c.get("prime");
     const body = await c.req.json().catch(() => null);
     // The chats worker holds plain codeless chats and only uses a grant any project may use.
     if (body?.chats === true) {
       const grant = resolveGrant(currentGrants(), body.grant, null);
-      await lifecycle.makeRoom(CHATS_WORKSPACE, 1).catch(() => {});
+      await effectiveLifecycle.makeRoom(CHATS_WORKSPACE, 1).catch(() => {});
       await provider.create({ name: CHATS_WORKSPACE, repository: null, grant });
       return c.json({ name: CHATS_WORKSPACE }, 201);
     }
@@ -222,7 +371,107 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
         message: "Interactive dev project workers are retired; use a remote machine or an OpenShell prime/role grant.",
       }, 400);
     }
-    await lifecycle.makeRoom(project, 1).catch(() => {}); // best effort; never blocks adding a sandbox
+
+    // Disposable role runs: allocate opaque r-<12hex>, bind authenticated caller (ignore caller-supplied owner),
+    // reserve durable ConfigMap BEFORE creating exclusive storage, and return the full bound handle.
+    if (classifyGrant(grant.name).kind === "role") {
+      const grantDigest = roleGrantDigest(grant);
+      const idempotencyKey = String(c.req.header("idempotency-key") || body?.idempotencyKey || "").trim() || null;
+      const clientFingerprint = typeof body?.fingerprint === "string" ? body.fingerprint : (typeof body?.task === "string" ? body.task : null);
+      const fingerprint = requestFingerprint({ caller, prime, project, repository, grant: grant.name, role: grant.role, pinnedDigest: grantDigest, clientFingerprint });
+      let runId = allocateRoleRunId();
+      let claimedIdem = false;
+
+      if (idempotencyKey) {
+        const claim = await roleRunStore.claimIdempotency({ caller, idempotencyKey, fingerprint, runId });
+        if (!claim.ok) {
+          return c.json({ error: "idempotency_conflict", message: "idempotency key was already used for a different request" }, 409);
+        }
+        if (!claim.created) {
+          const existing = await roleRunStore.get(claim.runId);
+          if (!existing) return c.json({ error: "role_run_in_progress", message: "run creation for this idempotency key is still in progress" }, 409);
+          const access = verifyRoleRunAccess(existing, { caller, prime });
+          if (!access.ok) return c.json({ error: access.error, message: access.message }, access.status);
+          return c.json(handleFromRecord(existing), 200);
+        }
+        claimedIdem = true;
+      }
+
+      // Reserve the durable ConfigMap record before creating cluster resources so partial failures stay trackable.
+      let reserved = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const initial = createInitialRoleRunRecord({
+          runId,
+          uuid: allocateUuid(),
+          caller,
+          prime,
+          project,
+          repository,
+          grant: grant.name,
+          role: grant.role,
+          grantDigest,
+          provider: grant.provider || "openshell",
+          idempotencyKey,
+          fingerprint,
+          now: now(),
+        });
+        const res = await roleRunStore.create(initial);
+        if (res.ok) { reserved = res.record; break; }
+        if (res.code === "already_exists" && !claimedIdem) { runId = allocateRoleRunId(); continue; }
+        if (claimedIdem) await roleRunStore.releaseIdempotency({ caller, idempotencyKey });
+        return c.json({ error: "run_allocation_conflict", message: "could not reserve unique role run record" }, 409);
+      }
+
+      await effectiveLifecycle.makeRoom(runId, 1).catch(() => {});
+      let created;
+      try {
+        created = await provider.create({ name: runId, repository, grant, exclusive: true });
+      } catch (err) {
+        if (claimedIdem) await roleRunStore.releaseIdempotency({ caller, idempotencyKey });
+        const partialPvcUid = err?.pvcUid || null;
+        const fenced = casRoleRunTransition(reserved, {
+          expectedRevision: reserved.revision,
+          expectedControllerEpoch: reserved.controllerEpoch,
+          to: "fenced",
+          mutate: draft => {
+            draft.fencedAt = now();
+            if (partialPvcUid) {
+              draft.pvcUid = partialPvcUid;
+              draft.resources = [{ kind: "pvc", name: `ws-${runId}`, uid: partialPvcUid, prime: false }];
+            }
+            return draft;
+          },
+        });
+        if (fenced.ok) await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: reserved.kubeResourceVersion }).catch(() => {});
+        throw err;
+      }
+
+      const pvcUid = created?.pvcUid || created?.volumeUid || null;
+      const sandboxUid = created?.sandboxUid || created?.uid || null;
+      const resources = [
+        ...(sandboxUid ? [{ kind: "sandbox", name: `ws-${runId}`, uid: sandboxUid, prime: false }] : []),
+        ...(pvcUid ? [{ kind: "pvc", name: `ws-${runId}`, uid: pvcUid, prime: false }] : []),
+      ];
+      const bound = casRoleRunTransition(reserved, {
+        expectedRevision: reserved.revision,
+        expectedControllerEpoch: reserved.controllerEpoch,
+        to: "active",
+        mutate: draft => {
+          draft.sandboxUid = sandboxUid;
+          draft.pvcUid = pvcUid;
+          draft.resources = resources;
+          return draft;
+        },
+      });
+      let finalRecord = reserved;
+      if (bound.ok) {
+        const saved = await roleRunStore.replace(bound.record, { expectedKubeResourceVersion: reserved.kubeResourceVersion });
+        if (saved.ok) finalRecord = saved.record;
+      }
+      return c.json(handleFromRecord(finalRecord), 201);
+    }
+
+    await effectiveLifecycle.makeRoom(project, 1).catch(() => {}); // best effort; never blocks adding a sandbox
     await provider.create({ name: project, repository, grant });
     return c.json({ name: project }, 201);
   });
@@ -230,26 +479,111 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
   app.delete("/v1/workspaces/:name", async c => {
     const name = c.req.param("name");
     if (!validName(name)) return c.json({ error: "invalid_name" }, 400);
-    await provider.remove(name, { purge: c.req.query("purge") === "1" });
+    const purge = c.req.query("purge") === "1";
+    if (isRoleRunName(name)) {
+      let record = await roleRunStore.get(name);
+      if (!record) return c.json({ error: "no_such_run" }, 404);
+      if (record.state === "deleted") return c.json({ ok: true, state: "deleted", tombstone: true });
+      if (purge) {
+        if (!rolePurgeEnabled) {
+          return c.json({ error: "role_purge_disabled", message: "role storage purge is disabled until staging proof and explicit authorization" }, 403);
+        }
+        if (await effectiveLifecycle.busy(name)) {
+          return c.json({ error: "role_run_busy", message: `cannot purge role run ${name} while a turn is active` }, 409);
+        }
+        const archiveVerification = roleArchive && record.archiveReceipt
+          ? await roleArchive.verifyArchive(record.archiveReceipt, { record })
+          : { ok: false, readable: false, reason: "missing_receipt" };
+        if (!archiveVerification?.ok || !archiveVerification?.readable) {
+          return c.json({ error: "archive_required", message: `cannot purge role run ${name}: ${archiveVerification?.reason || "missing verified archive"}` }, 409);
+        }
+        if (record.state === "active") {
+          const fenced = fenceRoleRun({ ...record, activeTurn: false, activity: "known", disconnected: false, lastUsedAt: 0 }, {
+            now: now(),
+            expectedRevision: record.revision,
+            expectedControllerEpoch: record.controllerEpoch,
+            controllerId,
+          });
+          if (!fenced.ok) return c.json({ error: "fence_failed", reasons: fenced.reasons }, 409);
+          const saved = await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+          if (!saved.ok) return c.json({ error: saved.code }, 409);
+          record = saved.record;
+        }
+        if (record.state === "fenced") {
+          const begin = beginRoleRunDeletion({ ...record, activeTurn: false, activity: "known", disconnected: false }, {
+            now: now(),
+            expectedRevision: record.revision,
+            expectedControllerEpoch: record.controllerEpoch,
+            archiveVerification,
+            controllerId,
+          });
+          if (!begin.ok) return c.json({ error: "deletion_not_eligible", reasons: begin.reasons }, 409);
+          const saved = await roleRunStore.replace(begin.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+          if (!saved.ok) return c.json({ error: saved.code }, 409);
+          record = saved.record;
+        }
+        await provider.remove(name, {
+          purge: true,
+          provider: record.provider || "openshell",
+          expectedPvcUid: record.pvcUid || null,
+          expectedSandboxUid: record.sandboxUid || null,
+        });
+        const done = completeRoleRunDeletion({
+          ...record,
+          activeTurn: false,
+          activity: "known",
+          disconnected: false,
+          deletedUids: [record.sandboxUid, record.pvcUid].filter(Boolean),
+        }, {
+          now: now(),
+          expectedRevision: record.revision,
+          expectedControllerEpoch: record.controllerEpoch,
+          archiveVerification,
+          controllerId,
+        });
+        if (done.ok) {
+          await roleRunStore.replace(done.record, { expectedKubeResourceVersion: record.kubeResourceVersion });
+        }
+        return c.json({ ok: true, state: "deleted", tombstone: true, transcriptRef: record.transcriptRef || record.archiveReceipt?.transcriptRef || null });
+      }
+      await provider.remove(name, {
+        purge: false,
+        provider: record.provider || "openshell",
+        expectedSandboxUid: record.sandboxUid || null,
+      });
+      if (record.state === "active") {
+        const fenced = casRoleRunTransition(record, {
+          expectedRevision: record.revision,
+          expectedControllerEpoch: record.controllerEpoch,
+          to: "fenced",
+          mutate: draft => { draft.fencedAt = now(); return draft; },
+        });
+        if (fenced.ok) {
+          await roleRunStore.replace(fenced.record, { expectedKubeResourceVersion: record.kubeResourceVersion }).catch(() => {});
+        }
+      }
+      return c.json({ ok: true });
+    }
+    await provider.remove(name, { purge });
     return c.json({ ok: true });
   });
 
   app.post("/v1/workspaces/:name/wake", named(async (c, name) => {
-    lifecycle.touch(name);
-    return await lifecycle.ensureAwake(name) ? c.json({ ok: true }) : await starting(c, name);
+    effectiveLifecycle.touch(name);
+    return await effectiveLifecycle.ensureAwake(name) ? c.json({ ok: true }) : await starting(c, name);
   }));
   // Busy workers refuse disruptive actions (sleep, restart, reset) unless ?force=1.
-  const refuseBusy = async (c, name) => c.req.query("force") !== "1" && await lifecycle.busy(name)
+  const refuseBusy = async (c, name) => c.req.query("force") !== "1" && await effectiveLifecycle.busy(name)
     ? c.json({ error: "workspace_busy", name, message: "This project is busy. Try again when it is idle, or force it." }, 409)
     : null;
   // Restart and reset need an awake worker; a sleeping one is never woken by them.
-  const refuseAsleep = async (c, name) => (await lifecycle.info(name))?.state === "sleeping"
+  const refuseAsleep = async (c, name) => (await effectiveLifecycle.info(name))?.state === "sleeping"
     ? c.json({ error: "asleep", name, message: "This project is asleep. Wake it first." }, 409)
     : null;
   app.post("/v1/workspaces/:name/restart", named(async (c, name) => {
     const refusal = await refuseAsleep(c, name) || await refuseBusy(c, name);
     if (refusal) return refusal;
-    await lifecycle.restart(name);
+    await effectiveLifecycle.restart(name);
     return c.json({ ok: true });
   }));
   app.post("/v1/workspaces/:name/reset", named(async (c, name) => {
@@ -267,14 +601,14 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     const up = upstreamOf(provider, name);
     if (!up) return c.json({ error: "workspace_unavailable", name }, 502);
     if (up.error) return c.json({ error: up.error.code, name, message: up.error.message }, 502);
-    lifecycle.begin(name);
+    effectiveLifecycle.begin(name);
     try {
       const res = await fetchImpl(`${up.url}/api/pi/reload`, { method: "POST", headers: up.headers, agent: up.agent, signal: AbortSignal.timeout(120_000) });
       return c.json(await res.json().catch(() => ({ error: "workspace_unavailable", name })), res.status);
     } catch {
       return c.json({ error: "workspace_unavailable", name }, 502);
     } finally {
-      lifecycle.end(name);
+      effectiveLifecycle.end(name);
     }
   }));
   app.post("/v1/workspaces/:name/sleep", named(async (c, name) => {
@@ -333,32 +667,59 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     const name = c.req.param("name");
     if (!validName(name)) return c.json({ error: "invalid_name" }, 400);
     const rest = c.req.path.slice(`/v1/workspaces/${name}`.length);
+    const active = !PASSIVE.test(rest);
+    const isMutating = active && !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+    const roleRun = isRoleRunName(name);
+
+    // For tracked role runs, invalidate any prior archive receipt and bump generation via durable CAS
+    // BEFORE dispatching active mutations to the worker; reject fenced/expired runs without dispatching.
+    if (roleRun && active) {
+      const rec = await roleRunStore.get(name);
+      const access = verifyRoleRunAccess(rec, { caller: c.get("caller"), prime: c.get("prime"), requireActive: true });
+      if (!access.ok) return c.json({ error: access.error, message: access.message }, access.status);
+      if (isMutating) {
+        const bumped = casRoleRunTransition(rec, {
+          expectedRevision: rec.revision,
+          expectedControllerEpoch: rec.controllerEpoch,
+          to: "active",
+          mutate: draft => {
+            draft.generation = (draft.generation || 1) + 1;
+            draft.archiveReceipt = null;
+            draft.lastUsedAt = now();
+            return draft;
+          },
+        });
+        if (!bumped.ok) return c.json({ error: "role_run_fenced", message: "role run could not accept mutation" }, 409);
+        const saved = await roleRunStore.replace(bumped.record, { expectedKubeResourceVersion: rec.kubeResourceVersion });
+        if (!saved.ok) return c.json({ error: "role_run_conflict", message: "concurrent role run state transition; retry" }, 409);
+      }
+    }
+
     // Web's own polling never wakes a worker; anything the user does does.
-    const w = PASSIVE.test(rest) ? await lifecycle.info(name) : null;
+    const w = PASSIVE.test(rest) ? await effectiveLifecycle.info(name) : null;
     if (PASSIVE.test(rest)) {
       if (w?.state === "sleeping") return c.json({ error: "workspace_sleeping", name }, 503);
       // A failed worker would otherwise pass its gateway's own 412 to web's polling.
       if (w?.provider === "openshell" && w?.problem?.fatal) return await starting(c, name);
-    } else if (!await lifecycle.ensureAwake(name)) return await starting(c, name);
+    } else if (!await effectiveLifecycle.ensureAwake(name)) return await starting(c, name);
     const up = upstreamOf(provider, name);
     if (!up) return c.json({ error: "workspace_unavailable", name }, 502);
     if (up.error) return c.json({ error: up.error.code, name, message: up.error.message }, 502);
     const raw = c.req.url;
     const search = raw.includes("?") ? raw.slice(raw.indexOf("?")) : "";
     const target = up.url + rest + search;
-    const active = !PASSIVE.test(rest);
     const headers = new Headers(c.req.raw.headers);
     for (const h of DROP_HEADERS) headers.delete(h);
     for (const [k, v] of Object.entries(up.headers)) headers.set(k, v);
     const hasBody = !["GET", "HEAD"].includes(c.req.method);
     let upstream;
-    if (active) lifecycle.begin(name);
+    if (active) effectiveLifecycle.begin(name);
     try {
       upstream = await fetchImpl(target, { method: c.req.method, headers, agent: up.agent, body: hasBody ? c.req.raw.body : undefined, duplex: "half", signal: c.req.raw.signal, redirect: "manual" });
     } catch {
       return c.json({ error: "workspace_unavailable", name }, 502);
     } finally {
-      if (active) lifecycle.end(name);
+      if (active) effectiveLifecycle.end(name);
     }
     // The gateway answers 412 for a sandbox that isn't serving yet; web's polling should see a starting worker.
     if (!active && w?.provider === "openshell" && upstream.status === 412) {
@@ -367,11 +728,34 @@ export function createWorkspaced({ provider, grants = parseGrants(""), primes = 
     }
     const out = new Headers(upstream.headers);
     for (const h of DROP_HEADERS) out.delete(h);
+
+    // Track session IDs created on a role run in its durable ConfigMap record.
+    if (roleRun && c.req.method === "POST" && /^\/api\/projects\/[^/]+\/sessions$/.test(rest) && upstream.status >= 200 && upstream.status < 300) {
+      const bodyText = await upstream.text().catch(() => "");
+      try {
+        const parsed = JSON.parse(bodyText);
+        if (typeof parsed?.id === "string" && parsed.id.trim()) {
+          const rec = await roleRunStore.get(name);
+          if (rec && rec.state === "active") {
+            const nextSessions = [...new Set([...(rec.sessions || []), parsed.id.trim()])].sort();
+            const updated = casRoleRunTransition(rec, {
+              expectedRevision: rec.revision,
+              expectedControllerEpoch: rec.controllerEpoch,
+              to: "active",
+              mutate: draft => { draft.sessions = nextSessions; draft.lastUsedAt = now(); return draft; },
+            });
+            if (updated.ok) await roleRunStore.replace(updated.record, { expectedKubeResourceVersion: rec.kubeResourceVersion }).catch(() => {});
+          }
+        }
+      } catch { /* non-JSON upstream body; pass through unchanged */ }
+      return new Response(bodyText, { status: upstream.status, headers: out });
+    }
+
     return new Response(upstream.body, { status: upstream.status, headers: out });
   });
 
   async function starting(c, name) {
-    const w = await lifecycle.info(name).catch(() => null);
+    const w = await effectiveLifecycle.info(name).catch(() => null);
     if (w?.problem?.fatal) return c.json({ error: "workspace_failed", name, problem: w.problem, message: `This project's worker is not running. ${w.problem.message}` }, 503);
     c.header("retry-after", "5");
     return c.json({ error: "workspace_starting", name, message: "This project is starting. Try again in a few seconds." }, 503);
@@ -428,15 +812,23 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
       }
     : null;
   const raw = await providerFromEnv(getGrants(), env, local);
-  // Sandboxes for grants with provider "openshell", only when its gateway is configured.
   const config = openshellConfig(env);
-  const openshell = config && openshellProvider({ kube: (await import("./kube.js")).inClusterKube(), config, grants: getGrants, primeDm: primeDmConfig });
+  const needsKube = (env.WORKSPACED_PROVIDER || "local") === "kubernetes" || Boolean(config);
+  const kubeClient = needsKube ? (await import("./kube.js")).inClusterKube() : null;
+  const openshell = config && openshellProvider({ kube: kubeClient, config, grants: getGrants, primeDm: primeDmConfig });
   const provider = withGrantCheck(withOpenShell(raw, openshell), getGrants);
+  const roleRunStore = kubeClient
+    ? createKubeRoleRunStore({ kube: kubeClient, namespace: env.WORKSPACED_NAMESPACE || "pi-workspaced", naming: workspaceNaming(env) })
+    : createMemoryRoleRunStore();
+  const roleArchive = createS3RoleArchive(roleArchiveConfig(env));
+  const rolePurgeEnabled = ["1", "true", "yes", "on"].includes(String(env.WORKSPACED_ROLE_PURGE_ENABLED || "0").trim().toLowerCase());
+  const controllerId = env.HOSTNAME || `workspaced-${allocateUuid().slice(0, 8)}`;
   const idleMinutes = Number(env.WORKSPACED_IDLE_MINUTES ?? 0);
   const maxAwake = Number(env.WORKSPACED_MAX_AWAKE ?? 3);
   const lifecycle = createLifecycle({
     provider, idleMs: idleMinutes * 60_000, maxAwake,
     isRole: w => w.provider === "openshell" && Boolean(getGrants()[w.grant]?.role),
+    roleRunStore, roleArchive, rolePurgeEnabled, controllerId,
   });
   primeDeliverer = createPrimeDeliverer({ provider, lifecycle });
   const ownOAuth = ["1", "true", "yes", "on"].includes(String(env.WORKSPACED_OWN_OAUTH || "").trim().toLowerCase());
@@ -454,6 +846,7 @@ export async function workspacedFromEnv(env = process.env, { token = env.WORKSPA
     callersDir: env.WORKSPACED_CALLERS_DIR || "",
     roleGrants: () => agentGrants?.get().grants || {},
     primeGrants: () => primes?.get().grants || {},
+    roleRunStore, roleArchive, rolePurgeEnabled, controllerId,
   });
   // Existing workers keep the manifest they were created with; re-apply the current one (Kubernetes
   // only rolls a worker whose template actually changed, e.g. new env).
