@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Hono } from "hono";
 import { EventHub } from "../server/events.js";
 import { createRemoteWorkspaces, registerRemoteRoutes } from "../server/remote-workspaces.js";
-import { createRoleRuns, roleEntries } from "../server/role-runs.js";
+import { createRoleRuns, registerRoleRoutes, roleEntries, roleGrantDigest } from "../server/role-runs.js";
 
 const GRANTS = [
   { name: "default" },
@@ -12,9 +12,14 @@ const GRANTS = [
   { name: "infra-operator", role: "infra/infra-operator", provider: "openshell", repos: ["project:homelab-infra-operator"], egress: [{ host: "k8s", port: 443, access: "read-only" }] },
 ];
 const until = async check => { for (let i = 0; i < 200 && !check(); i++) await new Promise(r => setTimeout(r, 5)); };
+const handleFor = (body, n) => {
+  const id = `r-${String(n).padStart(12, "0")}`;
+  return { name: id, runId: id, projectId: `pp-run-${n}`, sandboxUid: `sb-${n}`, pvcUid: `pvc-${n}` };
+};
 
-function service({ workers = [], wakes = [], failModel = false, coldSessions = 0 } = {}) {
+function service({ workers = [], wakes = [], failModel = false, coldSessions = 0, handles = null } = {}) {
   const calls = [];
+  let created = 0;
   const json = (body, status = 200) => Response.json(body, { status });
   return {
     calls,
@@ -22,7 +27,11 @@ function service({ workers = [], wakes = [], failModel = false, coldSessions = 0
     async call(path, init = {}) {
       const body = init.body ? JSON.parse(init.body) : null;
       calls.push([init.method || "GET", path, body]);
-      if (path === "/workspaces" && init.method === "POST") { workers.push({ name: body.project, repository: `project:${body.project}`, grant: body.grant, provider: "openshell", state: "starting" }); return json({ name: body.project }, 201); }
+      if (path === "/workspaces" && init.method === "POST") {
+        const handle = handles ? handles(body, ++created) : { name: body.project };
+        if (handle?.name) workers.push({ name: handle.name, repository: `project:${body.project}`, grant: body.grant, provider: "openshell", state: "starting" });
+        return json(handle, 201);
+      }
       if (path.endsWith("/wake")) return wakes.length ? json(wakes.shift(), 503) : json({ ok: true });
       if (path.endsWith("/models")) return json({ models: [{ id: "anthropic/x" }] });
       if (/\/projects\/[^/]+\/sessions$/.test(path)) return coldSessions-- > 0 ? json({ error: "no_such_project" }, 404) : json({ id: `s${calls.length}` });
@@ -50,16 +59,44 @@ test("roles come from role grants, and a worker counts only under its own grant"
     ["homelab/infra-proposer", null, "none"],
     ["labrat/infra-proposer", null, "conflict"],
   ]);
+  assert.equal(entries[0].repository, "project:homelab-infra-operator");
+  assert.equal(entries[0].digest, roleGrantDigest(GRANTS[3]));
+  assert.match(entries[0].digest, /^[a-f0-9]{64}$/);
+});
+
+test("primes keep their persistent per-prime identity and are never role runs", async () => {
+  const primeGrant = { name: "labrat", provider: "openshell", repos: ["project:labrat"], memory: true, description: "Prime labrat" };
+  const primeWorker = { name: "labrat", repository: "project:labrat", grant: "labrat", provider: "openshell", state: "running" };
+  assert.deepEqual(roleEntries([primeGrant], [primeWorker]), []);
+  const svc = service({ workers: [primeWorker] });
+  const run = await runner(svc).runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "check" });
+  await until(() => run.state !== "starting");
+  assert.equal(run.state, "started");
+  assert.deepEqual(svc.calls[0], ["POST", "/workspaces", { project: "homelab-infra-proposer", grant: "infra-proposer" }]);
+  assert.equal(svc.paths().some(path => path.includes("/workspaces/labrat")), false, "prime storage is never touched");
 });
 
 test("a first run creates the worker under the role's grant, waits for it, then sends the task", async () => {
   const svc = service({ wakes: [{ error: "workspace_starting" }], coldSessions: 1 });
   const { runs, sessions } = runner(svc);
-  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: " Fix DNS\nplease ", model: "anthropic/x", grant: "default" });
+  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: " Fix DNS\nplease ", model: "anthropic/x", grant: "default", owner: "forged", caller: "forged" });
   assert.equal(run.state, "starting");
+  assert.equal(run.owner, "pi-web");
+  assert.equal(run.caller, "pi-web");
+  assert.equal(run.project, "homelab");
+  assert.equal(run.role, "homelab/infra-proposer");
+  assert.equal(run.roleId, "infra/infra-proposer");
+  assert.equal(run.grant, "infra-proposer");
+  assert.equal(run.repository, "project:homelab-infra-proposer");
+  assert.equal(run.pinnedDigest, run.digest);
+  assert.match(run.digest, /^[a-f0-9]{64}$/);
+  assert.match(run.id, /^r-[a-z0-9]{12}$/);
+  assert.equal(run.runId, run.id);
   await until(() => run.state !== "starting");
   assert.equal(run.state, "started");
-  assert.deepEqual(svc.calls[0], ["POST", "/workspaces", { project: "homelab-infra-proposer", grant: "infra-proposer" }], "the browser can't choose the grant");
+  assert.equal(run.name, "homelab-infra-proposer");
+  assert.equal(run.workspace, "homelab-infra-proposer");
+  assert.deepEqual(svc.calls[0], ["POST", "/workspaces", { project: "homelab-infra-proposer", grant: "infra-proposer" }], "the browser can't choose the grant or owner");
   const created = svc.calls.filter(([, path]) => path.endsWith("/sessions")).at(-1);
   assert.equal(created[1], "/workspaces/homelab-infra-proposer/api/projects/pp-homelab-infra-proposer/sessions");
   assert.deepEqual(created[2], { name: "infra-proposer: Fix DNS", agent: "infra/infra-proposer", kind: "run" });
@@ -67,14 +104,90 @@ test("a first run creates the worker under the role's grant, waits for it, then 
   assert.deepEqual(sessions, [["homelab-infra-proposer", run.projectId, run.sessionId]]);
 });
 
-test("runs started together share one worker, and an existing one is reused", async () => {
-  const svc = service();
+test("concurrent first runs of one project+role get distinct run IDs and separate workspaces", async () => {
+  const svc = service({ handles: handleFor });
   const { runs } = runner(svc);
   const both = await Promise.all(["a", "b"].map(task => runs.begin({ project: "homelab", role: "infra/infra-proposer", task })));
   await until(() => both.every(run => run.state === "started"));
-  const again = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "c" });
-  await until(() => again.state === "started");
-  assert.equal(svc.paths().filter(p => p === "POST /workspaces").length, 1);
+  const third = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "c" });
+  await until(() => third.state === "started");
+  const all = [...both, third];
+  assert.equal(new Set(all.map(run => run.id)).size, 3);
+  assert.equal(new Set(all.map(run => run.runId)).size, 3);
+  assert.equal(new Set(all.map(run => run.workspace)).size, 3);
+  assert.deepEqual(all.map(run => run.workspace).sort(), ["r-000000000001", "r-000000000002", "r-000000000003"]);
+  assert.ok(all.every(run => run.runId === run.workspace && run.runId === run.name));
+  assert.ok(all.every(run => run.state === "started" && /^r-[a-z0-9]{12}$/.test(run.id)));
+  assert.equal(svc.paths().filter(p => p === "POST /workspaces").length, 3, "an existing project/grant worker is never reused");
+  for (const run of all) {
+    assert.ok(svc.paths().includes(`POST /workspaces/${run.workspace}/wake`));
+    assert.ok(svc.paths().includes(`POST /workspaces/${run.workspace}/api/projects/${run.projectId}/sessions`));
+    assert.equal(run.sandboxUid.startsWith("sb-"), true);
+    assert.equal(run.pvcUid.startsWith("pvc-"), true);
+  }
+});
+
+test("returned handles are preserved and bound to the caller, project, grant, and pinned digest", async () => {
+  const svc = service({
+    handles: () => ({ name: "r-abcdef012345", runId: "r-0123456789ab", projectId: "pp-run-custom", sandboxUid: "sb-123", pvcUid: "pvc-456", owner: "pi-web", grant: "infra-proposer", role: "infra/infra-proposer" }),
+  });
+  const { runs } = runner(svc);
+  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a", owner: "forged", caller: "forged", grant: "default" });
+  await until(() => run.state !== "starting");
+  assert.equal(run.state, "started");
+  assert.equal(run.name, "r-abcdef012345");
+  assert.equal(run.workspace, "r-abcdef012345");
+  assert.equal(run.runId, "r-0123456789ab");
+  assert.match(run.id, /^r-[a-z0-9]{12}$/);
+  assert.notEqual(run.id, run.runId);
+  assert.equal(runs.get(run.id), run);
+  assert.equal(runs.get(run.runId), run);
+  assert.equal(runs.get(run.id, { caller: "mac" }), null);
+  assert.equal(run.sandboxUid, "sb-123");
+  assert.equal(run.pvcUid, "pvc-456");
+  assert.equal(run.volumeUid, "pvc-456");
+  assert.equal(run.projectId, "pp-run-custom");
+  assert.equal(run.owner, "pi-web");
+  assert.equal(run.caller, "pi-web");
+  assert.equal(run.project, "homelab");
+  assert.equal(run.grant, "infra-proposer");
+  assert.equal(run.pinnedDigest, run.digest);
+  const sessionCall = svc.calls.find(([, path]) => path.endsWith("/sessions"));
+  assert.equal(sessionCall[1], "/workspaces/r-abcdef012345/api/projects/pp-run-custom/sessions");
+
+  const pinnedSvc = service({ handles: () => ({ name: "r-fedcba987654", runId: "r-fedcba987654", pinnedDigest: "sha256:pinned" }) });
+  const pinned = await runner(pinnedSvc).runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a" });
+  await until(() => pinned.state !== "starting");
+  assert.equal(pinned.state, "started");
+  assert.equal(pinned.digest, "sha256:pinned");
+  assert.equal(pinned.pinnedDigest, "sha256:pinned");
+});
+
+test("current { name } responses work, but omitted or foreign-bound handles fail closed", async () => {
+  const current = runner(service());
+  const run = await current.runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a" });
+  await until(() => run.state !== "starting");
+  assert.equal(run.state, "started");
+  assert.equal(run.workspace, "homelab-infra-proposer");
+  assert.equal(run.name, "homelab-infra-proposer");
+  assert.match(run.runId, /^r-[a-z0-9]{12}$/);
+  assert.equal(run.runId, run.id);
+  assert.equal(run.sandboxUid, null);
+  assert.equal(run.pvcUid, null);
+
+  const missingSvc = service({ handles: () => ({ ok: true }) });
+  const missing = await runner(missingSvc).runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a" });
+  await until(() => missing.state !== "starting");
+  assert.equal(missing.state, "error");
+  assert.match(missing.message, /workspace handle/i);
+  assert.deepEqual(missingSvc.paths(), ["POST /workspaces"], "nothing is woken or created without a returned handle");
+
+  const foreignSvc = service({ handles: () => ({ name: "r-aaaaaaaaaaaa", runId: "r-aaaaaaaaaaaa", owner: "prime-runner" }) });
+  const foreign = await runner(foreignSvc).runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a" });
+  await until(() => foreign.state !== "starting");
+  assert.equal(foreign.state, "error");
+  assert.match(foreign.message, /another caller/i);
+  assert.equal(foreignSvc.paths().some(path => path.endsWith("/wake") || path.endsWith("/sessions")), false);
 });
 
 test("a run that can't start says why, and never sends the task to the wrong model", async () => {
@@ -93,6 +206,83 @@ test("a run that can't start says why, and never sends the task to the wrong mod
   await assert.rejects(runs.begin({ project: "homelab", role: "infra/infra-operator", task: "a" }), { status: 409 });
   await assert.rejects(runs.begin({ project: "castaway", role: "infra/infra-operator", task: "a" }), { status: 404 });
   await assert.rejects(runs.begin({ project: "homelab", role: "infra/infra-operator", task: " " }), { status: 400 });
+});
+
+test("a follow-up resumes only the same run and session for its owner", async () => {
+  const svc = service({ handles: handleFor });
+  const store = new Map();
+  const { runs } = runner(svc, { caller: "pi-web", store });
+  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "first", model: "anthropic/x" });
+  await until(() => run.state === "started");
+  const before = svc.calls.length;
+  const resumed = await runs.followUp({ runId: run.id, task: " second ", model: "anthropic/y" });
+  assert.equal(resumed, run);
+  assert.equal(run.state, "started");
+  const added = svc.calls.slice(before);
+  assert.deepEqual(added.map(([method, path]) => `${method} ${path}`), [
+    `POST /workspaces/${run.workspace}/api/sessions/${run.sessionId}/model`,
+    `POST /workspaces/${run.workspace}/api/sessions/${run.sessionId}/message`,
+  ]);
+  assert.deepEqual(added.map(([, , body]) => body), [{ model: "anthropic/y" }, { text: "second" }]);
+  assert.equal(added.some(([, path]) => path === "/workspaces" || path.endsWith("/sessions")), false, "no new worker or session");
+
+  const callsAfterResume = svc.calls.length;
+  await assert.rejects(runs.followUp({ runId: run.id, task: "x" }, { caller: "mac" }), { status: 403, code: "role_run_forbidden" });
+  const mac = runner(svc, { caller: "mac", store }).runs;
+  await assert.rejects(mac.followUp({ runId: run.id, task: "x" }), { status: 403, code: "role_run_forbidden" });
+  await assert.rejects(mac.followUp({ runId: run.runId, task: "x" }), { status: 403, code: "role_run_forbidden" });
+  await assert.rejects(runs.followUp({ runId: "r-ffffffffffff", task: "x" }), { status: 404, code: "no_such_run" });
+  await assert.rejects(runs.followUp({ runId: run.id, task: " " }), { status: 400, code: "invalid_task" });
+  assert.equal(svc.calls.length, callsAfterResume, "refused follow-ups make no worker calls");
+});
+
+test("a follow-up is refused for fenced, failed, or grant-changed runs", async () => {
+  const failedSvc = service({ wakes: [{ error: "workspace_failed", message: "boom" }] });
+  const failedRunner = runner(failedSvc);
+  const failedRun = await failedRunner.runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "a" });
+  await until(() => failedRun.state === "error");
+  const callsAfterFail = failedSvc.calls.length;
+  await assert.rejects(failedRunner.runs.followUp({ runId: failedRun.id, task: "again" }), { status: 409, code: "role_run_not_active" });
+  assert.equal(failedSvc.calls.length, callsAfterFail);
+
+  const grants = GRANTS.map(grant => ({ ...grant }));
+  const svc = service();
+  const { runs } = runner(svc, { grants: async () => grants });
+  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "first" });
+  await until(() => run.state === "started");
+  const before = svc.calls.length;
+  for (const state of ["fenced", "deleting", "deleted", "expired", "error"]) {
+    run.state = state;
+    await assert.rejects(runs.followUp({ runId: run.id, task: "again" }), { status: 409, code: "role_run_not_active" });
+  }
+  run.state = "started";
+  run.fenced = true;
+  await assert.rejects(runs.followUp({ runId: run.id, task: "again" }), { status: 409, code: "role_run_not_active" });
+  run.fenced = false;
+  assert.equal(svc.calls.length, before, "fenced and expired refusals make no worker calls");
+
+  grants.splice(0, grants.length, ...grants.map(grant => grant.name === "infra-proposer" ? { ...grant, description: "changed access" } : grant));
+  await assert.rejects(runs.followUp({ runId: run.id, task: "again" }), { status: 409, code: "role_grant_changed" });
+  grants.splice(0, grants.length, ...grants.filter(grant => grant.name !== "infra-proposer"));
+  await assert.rejects(runs.followUp({ runId: run.id, task: "again" }), { status: 409, code: "role_grant_changed" });
+  assert.equal(svc.calls.filter(([, path]) => path.endsWith("/message")).length, 1, "refused follow-ups never send a message");
+});
+
+test("the follow-up route resumes the run by id and reports refusals", async () => {
+  const svc = service();
+  const { runs } = runner(svc);
+  const run = await runs.begin({ project: "homelab", role: "infra/infra-proposer", task: "first" });
+  await until(() => run.state === "started");
+  const api = new Hono();
+  registerRoleRoutes(api, runs);
+  const before = svc.calls.length;
+  const ok = await api.request(`/roles/runs/${run.id}/follow-up`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ task: "again" }) });
+  assert.equal(ok.status, 202);
+  assert.equal((await ok.json()).run.sessionId, run.sessionId);
+  assert.deepEqual(svc.calls.slice(before).map(([, path]) => path), [`/workspaces/${run.workspace}/api/sessions/${run.sessionId}/message`]);
+  const missing = await api.request("/roles/runs/r-ffffffffffff/follow-up", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ task: "again" }) });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error, "no_such_run");
 });
 
 test("a role's models are web's Claude ones until its worker has answered, then the worker's", async () => {
