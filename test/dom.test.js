@@ -2426,6 +2426,46 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     thread.querySelector("[data-steps-back]").click();
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(thread.querySelector(".steps-view"), null);
+
+    // Finished subagents inside a turn move into that turn's Steps view rather than stacking inline in chat.
+    const T3 = T2 + 60_000;
+    const dialogProto = dom.window.HTMLDialogElement.prototype;
+    dialogProto.showModal ??= function () { this.open = true; };
+    dialogProto.close ??= function () { this.open = false; this.dispatchEvent(new dom.window.Event("close")); };
+    store.state.transcripts.s1.records.push(
+      { id: "u3", role: "user", text: "Fan out wave checks", at: T3 },
+      {
+        id: "activity:agent:w1", role: "activity", kind: "agent", key: "agent:w1", runId: "w1",
+        status: "completed", revision: 2, title: "Wave 4 storage", summary: "All 12 storage tests passed.",
+        startedAt: new Date(T3 + 1000).toISOString(), endedAt: new Date(T3 + 12000).toISOString(), at: T3 + 12000,
+      },
+      {
+        id: "activity:agent:w2", role: "activity", kind: "agent", key: "agent:w2", runId: "w2",
+        status: "completed", revision: 2, title: "Wave 5 invariants", summary: "Verified 15 invariants.",
+        startedAt: new Date(T3 + 2000).toISOString(), endedAt: new Date(T3 + 15000).toISOString(), at: T3 + 15000,
+      },
+      { id: "a:u3", role: "assistant", text: "Both waves checked.", at: T3 + 16000 },
+    );
+    store.state.transcripts.s1 = { ...store.state.transcripts.s1 };
+    store.notify("transcript");
+    assert.equal(thread.querySelector(".activity-inline [data-subagent-id='w1']"), null, "finished turn subagents stay out of the main chat");
+    assert.equal(thread.querySelector(".activity-inline [data-subagent-id='w2']"), null);
+    const u3Done = thread.querySelector('[data-steps-open="u3"]');
+    assert.ok(u3Done, "an agent-only turn still gets a quiet done row");
+    assert.equal(u3Done.textContent.trim(), "Worked 16s · 2 agents›");
+    u3Done.click();
+    assert.ok(thread.querySelector(".steps-view"), "opening steps shows the turn's finished subagents");
+    assert.match(thread.querySelector(".steps-title")?.textContent || "", /2 agents/);
+    const w1Btn = thread.querySelector('.steps-body [data-subagent-id="w1"]');
+    assert.ok(w1Btn, "finished subagent renders inside Steps");
+    w1Btn.click();
+    const stepDetail = dom.window.document.querySelector(".agent-detail[open]");
+    assert.match(stepDetail?.textContent || "", /All 12 storage tests passed/);
+    stepDetail.close();
+    assert.equal(dom.window.document.activeElement, thread.querySelector('.steps-body [data-subagent-id="w1"]'), "closing modal restores focus to the step row");
+    thread.querySelector("[data-steps-back]").click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(thread.querySelector(".steps-view"), null);
   }
 
   // Primes: a run session stays out of the sidebar and its count; its report shows in the conversation.
@@ -2746,19 +2786,33 @@ test("DOM gate: actions, focus, models, and keyboard paths work", async () => {
     const macHeading = root.querySelector("pi-sidebar .row.machine[data-device='macbook'] .count");
     assert.equal(macHeading?.textContent, "1 · host offline", "machine with live sessions but disconnected host daemon is not labeled offline");
 
-    // Incoming and outgoing DMs render inline in the chat thread.
+    // Incoming and outgoing DMs arrive collapsed with a small preview and expand on click.
     const activeId = store.activeKey();
+    const longDm = "Handing off **UX tweaks** for [pi-web](https://example.test) — full details follow in paragraph two.\n\nSecond paragraph only visible once expanded.";
     store.transcript(activeId).records = [
-      { id: "dm-1", role: "dm", direction: "in", peer: "pi:brain", text: "Handing off UX tweaks", at: Date.now() },
+      { id: "dm-1", role: "dm", direction: "in", peer: "pi:brain", text: longDm, at: Date.now() },
       { id: "dm-2", role: "dm", direction: "out", peer: "pi:brain", text: "Opened PR #129", at: Date.now() },
     ];
     store.notify("transcript");
-    const dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
+    let dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
     assert.equal(dmCards.length, 2, "incoming and outgoing DM cards render in the thread");
     assert.match(dmCards[0].textContent, /DM from pi:brain/);
-    assert.match(dmCards[0].textContent, /Handing off UX tweaks/);
+    assert.equal(dmCards[0].querySelector(".dm-head").getAttribute("aria-expanded"), "false", "incoming DM starts collapsed");
+    assert.equal(dmCards[0].querySelector(".dm-body"), null, "collapsed DM omits full markdown body");
+    assert.match(dmCards[0].querySelector(".dm-preview")?.textContent || "", /Handing off UX tweaks for pi-web/);
     assert.match(dmCards[1].textContent, /DM to pi:brain/);
-    assert.match(dmCards[1].textContent, /Opened PR #129/);
+    assert.equal(dmCards[1].querySelector(".dm-head").getAttribute("aria-expanded"), "false", "outgoing DM starts collapsed");
+    assert.match(dmCards[1].querySelector(".dm-preview")?.textContent || "", /Opened PR #129/);
+    dmCards[0].querySelector(".dm-head").click();
+    dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
+    assert.equal(dmCards[0].querySelector(".dm-head").getAttribute("aria-expanded"), "true", "clicking DM expands it");
+    assert.equal(dmCards[0].querySelector(".dm-preview"), null, "preview hides while expanded");
+    assert.match(dmCards[0].querySelector(".dm-body")?.textContent || "", /Second paragraph only visible once expanded/);
+    assert.equal(dmCards[1].querySelector(".dm-body"), null, "other DMs stay collapsed");
+    dmCards[0].querySelector(".dm-head").click();
+    dmCards = [...root.querySelectorAll("pi-thread .block.dm")];
+    assert.equal(dmCards[0].querySelector(".dm-head").getAttribute("aria-expanded"), "false", "clicking again collapses it");
+    assert.equal(dmCards[0].querySelector(".dm-body"), null);
   }
 
   dom.window.close();

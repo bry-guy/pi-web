@@ -47,6 +47,19 @@ function savedScroll(id) {
 }
 const agentRecord = record => record?.role === "activity" && record.kind === "agent";
 const liveAgent = record => agentRecord(record) && LIVE_AGENT_STATUSES.has(record.status);
+const finishedAgent = record => agentRecord(record) && !liveAgent(record);
+const dmToggleKey = m => `dm:${m.id || `${m.direction || "in"}:${m.peer || "peer"}:${m.at || 0}`}`;
+function dmPreview(text) {
+  const cleaned = String(text || "")
+    .replace(/```[\s\S]*?```/g, match => match.replace(/```[^\n]*\n?|```/g, " "))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/[`*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clip(cleaned, 140);
+}
 const agentRunId = record => record?.runId || String(record?.id || record?.key || "agent").replace(/^activity:agent:/, "");
 const agentProgress = agent => agent.activity && !["working", "resuming", "waiting for a worker"].includes(agent.activity)
   ? agent.activity : "";
@@ -123,7 +136,11 @@ function turnStats(turn) {
   const start = Number(turn.user.at) || 0;
   const end = Math.max(start, ...turn.records.map(record => Number(record.at) || 0));
   const duration = start && end > start ? end - start : 0;
-  return { steps: turn.records.filter(record => record.role === "tool").length, duration: duration >= 1000 ? duration : 0 };
+  return {
+    steps: turn.records.filter(record => record.role === "tool").length,
+    agents: turn.records.filter(finishedAgent).length,
+    duration: duration >= 1000 ? duration : 0,
+  };
 }
 
 
@@ -249,6 +266,7 @@ class PiThread extends HTMLElement {
     if (tog) {
       const id = tog.dataset.toggle;
       store.state.openTools[id] = !this.isOpen(id);
+      if (this.scroller && !this.inSteps) this.pendingScroll = this.scroller.scrollTop;
       this.render();
     }
   }
@@ -266,7 +284,10 @@ class PiThread extends HTMLElement {
       dialog.remove();
       if (this.agentDetails === details) this.agentDetails = null;
       if (store.activeKey() !== sessionId || store.state.view !== "chat") return;
-      [...this.querySelectorAll("[data-subagent-id]")].find(row => row.dataset.subagentId === runId)?.focus();
+      const row = [...this.querySelectorAll("[data-subagent-id]")].find(el => el.dataset.subagentId === runId);
+      if (row) { row.focus(); return; }
+      const turn = turnsOf(store.transcript(sessionId).records).find(item => item.records.some(r => agentRecord(r) && agentRunId(r) === runId));
+      if (turn) [...this.querySelectorAll("[data-steps-open]")].find(el => el.dataset.stepsOpen === turnKey(turn))?.focus();
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();
@@ -487,7 +508,7 @@ class PiThread extends HTMLElement {
     if (records.length <= limit) return { records, hasEarlier: false };
     const keep = new Set(records.slice(-limit));
     for (const record of records) {
-      if (record.role === "activity" || record.pending || record.deliveryError || record.streaming) keep.add(record);
+      if ((record.role === "activity" && record.kind !== "agent") || record.pending || record.deliveryError || record.streaming) keep.add(record);
     }
     const selected = records.filter(record => keep.has(record));
     return { records: selected, hasEarlier: selected.length < records.length };
@@ -565,8 +586,9 @@ class PiThread extends HTMLElement {
     const turns = turnsOf(shown);
     const doneRows = this.doneRows(turns, running);
     const replies = replyLayout(turns, running);
+    const inTurnAgents = new Set(turns.flatMap(turn => turn.records.filter(finishedAgent)));
     const records = history.records.map(m => {
-      const html = this.renderRecordCached(m, replies.get(m.id));
+      const html = inTurnAgents.has(m) ? "" : this.renderRecordCached(m, replies.get(m.id));
       const row = m.id ? doneRows.get(m.id) || "" : "";
       return (m.id && html.startsWith("<div ") ? `<div data-rec="${esc(m.id)}" ${html.slice(5)}` : html) + row;
     }).join("");
@@ -578,10 +600,11 @@ class PiThread extends HTMLElement {
       if (body) fadeNewText(body, this.fresh, performance.now());
     }
     if (this.pendingScroll != null) {
-      // Back from the steps view: return to where the chat was, not the bottom.
+      // Keep the reader's place when returning from steps or expanding a DM card.
       const top = this.pendingScroll;
       this.pendingScroll = null;
       if (this.scroller) this.scroller.scrollTop = top;
+      this.syncScrollButton();
       return;
     }
     if (anchor) {
@@ -626,9 +649,13 @@ class PiThread extends HTMLElement {
     turns.forEach((turn, index) => {
       const last = turn.records.at(-1);
       if (!last || (streaming && index === turns.length - 1)) return;
-      const { steps, duration } = turnStats(turn);
-      if (!steps && !turn.records.some(record => record.thinking || record.role === "summary")) return;
-      const label = [duration ? `Worked ${workedFor(duration)}` : "Worked", steps ? `${steps} step${steps === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      const { steps, agents, duration } = turnStats(turn);
+      if (!steps && !agents && !turn.records.some(record => record.thinking || record.role === "summary")) return;
+      const label = [
+        duration ? `Worked ${workedFor(duration)}` : "Worked",
+        steps ? `${steps} step${steps === 1 ? "" : "s"}` : "",
+        agents ? `${agents} agent${agents === 1 ? "" : "s"}` : "",
+      ].filter(Boolean).join(" · ");
       rows.set(last.id, `<div class="msg turn-done"><button class="turn-done-row" type="button" data-steps-open="${esc(turnKey(turn))}" aria-label="${esc(`${label}. Show steps`)}">${esc(label)}<span aria-hidden="true">›</span></button></div>`);
     });
     return rows;
@@ -657,7 +684,7 @@ class PiThread extends HTMLElement {
   }
 
   renderSteps(turn) {
-    const { steps, duration } = turnStats(turn);
+    const { steps, agents, duration } = turnStats(turn);
     // A pi-summarize "continues" entry is a step merged into the breadcrumb before it: its tools join that group.
     const summaries = [];
     for (const record of turn.records) {
@@ -701,13 +728,17 @@ class PiThread extends HTMLElement {
         flushLoose();
         for (const group of anchored) sections.push(renderGroup(group));
       }
-      if (!claimed.has(record) && (record.role === "tool" || (record.role === "assistant" && record.thinking))) {
+      if (!claimed.has(record) && (record.role === "tool" || (record.role === "assistant" && record.thinking) || finishedAgent(record))) {
         looseRun.push(record);
       }
     }
     flushLoose();
     const body = sections.join("") || `<p class="steps-empty">No steps were recorded for this turn.</p>`;
-    const meta = [duration ? `Worked ${workedFor(duration)}` : "", steps ? `${steps} step${steps === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+    const meta = [
+      duration ? `Worked ${workedFor(duration)}` : "",
+      steps ? `${steps} step${steps === 1 ? "" : "s"}` : "",
+      agents ? `${agents} agent${agents === 1 ? "" : "s"}` : "",
+    ].filter(Boolean).join(" · ");
     return `<div class="steps-view">
       <header class="steps-head">
         <button class="steps-back" type="button" data-steps-back aria-label="Back to chat">${icon("chevronLeft")}</button>
@@ -720,9 +751,24 @@ class PiThread extends HTMLElement {
   stepRows(records, lookup) {
     return records.map(record => {
       if (record.role === "assistant") return this.thinkingBlock(record);
+      if (finishedAgent(record)) return this.agentStepBlock(record);
       const diff = lookup.find(item => item.role === "diff" && item.id === `${record.id}:d`);
       return this.toolBlock(record) + (diff ? this.diffBlock(diff) : "");
     }).join("");
+  }
+
+  agentStepBlock(m) {
+    const status = m.status || "completed";
+    const duration = elapsedAgent(m);
+    const meta = [agentLabel(m), duration].filter(Boolean).join(" · ");
+    return `<div class="block step-block activity-card">
+        <button class="block-head" type="button" data-subagent-id="${esc(agentRunId(m))}" aria-haspopup="dialog">
+          <span class="activity-inline-glyph ${esc(status)}" aria-hidden="true">${agentStatusGlyph(status)}</span>
+          <span class="bh-name">${esc(m.title || "Background agent")}</span>
+          <span class="bh-meta">${esc(meta)}</span>
+          <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
+        </button>
+      </div>`;
   }
 
   thinkingBlock(m) {
@@ -858,10 +904,11 @@ class PiThread extends HTMLElement {
   renderRecordCached(m, reply = null) {
     const open = m.role === "tool" || m.role === "diff"
       ? this.isOpen(m.id)
+      : m.role === "dm" ? this.isOpen(dmToggleKey(m))
       : m.role === "activity" ? (store.state.openActivity[m.key] ?? false) : false;
     const sessionId = store.activeKey();
     const cached = this.renderCache.get(m);
-    const signature = [sessionId, m.role, m.id, m.key, m.status, m.title, m.summary, m.text, m.streaming, m.pending, m.deliveryError, m.meta, m.file, m.add, m.del, m.cmd, open, open ? m.out : null, reply?.final, reply?.replies];
+    const signature = [sessionId, m.role, m.id, m.key, m.status, m.title, m.summary, m.text, m.direction, m.peer, m.streaming, m.pending, m.deliveryError, m.meta, m.file, m.add, m.del, m.cmd, open, open ? m.out : null, reply?.final, reply?.replies];
     if (cached?.signature.length === signature.length
       && cached.signature.every((value, index) => value === signature[index])) return cached.html;
     const html = this.renderRecord(m, reply);
@@ -921,13 +968,20 @@ class PiThread extends HTMLElement {
       const sessionId = store.activeKey();
       const outgoing = m.direction === "out";
       const label = outgoing ? `DM to ${m.peer || "peer"}` : `DM from ${m.peer || "peer"}`;
-      const attachments = renderFileAttachments(m.text, sessionId);
-      return `<div class="msg"><div class="block dm ${outgoing ? "dm-out" : "dm-in"}">
-        <div class="block-head">
-          <span class="dm-dir" aria-hidden="true">${outgoing ? "→" : "←"}</span>
-          <span class="bh-name">${esc(label)}</span>
-        </div>
-        <div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}
+      const key = dmToggleKey(m);
+      const open = this.isOpen(key);
+      const preview = open ? "" : dmPreview(m.text);
+      const attachments = open ? renderFileAttachments(m.text, sessionId) : "";
+      return `<div class="msg"><div class="block dm ${outgoing ? "dm-out" : "dm-in"}${open ? " open" : ""}">
+        <button class="block-head dm-head" type="button" aria-expanded="${open}" data-toggle="${esc(key)}">
+          <span class="dm-head-row">
+            <span class="bh-caret" aria-hidden="true">${icon("chevronRight")}</span>
+            <span class="dm-dir" aria-hidden="true">${outgoing ? "→" : "←"}</span>
+            <span class="bh-name">${esc(label)}</span>
+          </span>
+          ${preview ? `<span class="dm-preview">${esc(preview)}</span>` : ""}
+        </button>
+        ${open ? `<div class="dm-body"><div class="markdown-content">${renderMarkdown(m.text, { sessionId, base: BASE })}</div>${attachments}</div>` : ""}
       </div></div>`;
     }
     if (m.role === "bang") {
